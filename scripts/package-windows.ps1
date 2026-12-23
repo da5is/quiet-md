@@ -2,7 +2,8 @@ param(
     [string]$Iscc = 'ISCC.exe',
     [string]$CertificateThumbprint,
     [string]$TimestampUrl = 'http://time.certum.pl',
-    [string]$SignTool = 'signtool.exe'
+    [string]$SignTool = 'signtool.exe',
+    [ValidateSet('x64', 'arm64')] [string]$Arch = 'x64'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -35,12 +36,19 @@ try {
     $google = $env:QUIET_GOOGLE_DESKTOP_SECRET
     if (!$google -and !$env:CI) { throw 'Set QUIET_GOOGLE_DESKTOP_SECRET (Google sign-in) before packaging a release' }
     # quiet.exe is crates/cli-shim, which runs quiet_md.exe as the command line (src/main.rs `cli_args`).
-    & cargo build --profile dist --locked -p quiet_md -p quiet_cli_shim
+    $Arch = $Arch.ToLowerInvariant()
+    $targetArgs = @()
+    $bin = 'target/dist'
+    if ($Arch -eq 'arm64') {
+        $targetArgs = @('--target', 'aarch64-pc-windows-msvc')
+        $bin = 'target/aarch64-pc-windows-msvc/dist'
+    }
+    & cargo build --profile dist --locked -p quiet_md -p quiet_cli_shim @targetArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
     if ($google) {
         foreach ($exe in 'quiet_md.exe') {
             # Every 8-byte piece, not the whole string: an x86_64 build may make it from 8-byte immediates.
-            $bytes = [IO.File]::ReadAllBytes((Resolve-Path "target/dist/$exe")); $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path "$bin/$exe")); $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
             for ($i = 0; $i -lt $google.Length; $i += 8) {
                 if (!$text.Contains($google.Substring($i, [Math]::Min(8, $google.Length - $i)))) { throw "$exe was built without the Google sign-in secret (stale build cache?)" }
             }
@@ -48,13 +56,23 @@ try {
     }
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     New-Item -ItemType Directory -Force $stage | Out-Null
-    Copy-Item target/dist/quiet_md.exe $stage -Force
-    Copy-Item target/dist/quiet_shim.exe (Join-Path $stage 'quiet.exe') -Force
+    Copy-Item $bin/quiet_md.exe $stage -Force
+    Copy-Item $bin/quiet_shim.exe (Join-Path $stage 'quiet.exe') -Force
     if (!$env:VCToolsRedistDir) { throw 'Run from a Visual Studio developer shell to locate the C++ runtime' }
-    $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC*.CRT/vcruntime140.dll') | Select-Object -First 1
-    if (!$runtime) { throw 'The redistributable x64 vcruntime140.dll was not found' }
+    $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir "$Arch/Microsoft.VC*.CRT/vcruntime140.dll") | Select-Object -First 1
+    if (!$runtime) { throw "The redistributable $Arch vcruntime140.dll was not found" }
     Copy-Item $runtime.FullName $stage -Force
-    $compilerArgs = @("/DAppVersion=$version", "/DAppSource=$stage", "/O$stage")
+    # Check both Cargo outputs before labeling the installer and portable ZIP.
+    $machine = if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
+    foreach ($exe in 'quiet_md.exe', 'quiet.exe') {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead("$stage/$exe"))
+        try {
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) { throw "$exe is not a Windows $Arch binary" }
+        } finally { $reader.Dispose() }
+    }
+    $compilerArgs = @("/DAppArch=$Arch", "/DAppVersion=$version", "/DAppSource=$stage", "/O$stage")
     if ($signed) {
         $signScript = Join-Path $PSScriptRoot 'sign-windows-file.ps1'
         foreach ($exe in 'quiet_md.exe', 'quiet.exe') {
@@ -70,7 +88,7 @@ try {
     }
     & $Iscc @compilerArgs packaging/windows/quiet-md.iss
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
-    $name = "quiet-md-$version-windows-x64-setup.exe"
+    $name = "quiet-md-$version-windows-$Arch-setup.exe"
     $installer = Join-Path $stage $name
     if ($signed) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $signScript -VerifyOnly -FilePath $installer -CertificateThumbprint $CertificateThumbprint -TimestampUrl $TimestampUrl -SignTool $SignTool
@@ -82,7 +100,7 @@ try {
     # The portable ZIP (#565): the same signed programs, run where they are unpacked; portable.txt keeps
     # settings, the folder list, logs and caches in a data folder beside them (crates/core/src/app_dirs.rs).
     # It doesn't update itself (update.rs: no uninstaller beside it); a newer ZIP unpacks over it.
-    $zipName = "quiet-md-$version-windows-x64-portable.zip"
+    $zipName = "quiet-md-$version-windows-$Arch-portable.zip"
     $zipStage = Join-Path $stage 'portable'
     New-Item -ItemType Directory -Force $zipStage | Out-Null
     Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
@@ -94,7 +112,7 @@ try {
     $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText("$zip.sha256", "$zipHash  $zipName`n", [System.Text.Encoding]::ASCII)
     # Debug symbols for the logged panic addresses; kept, not published.
-    Copy-Item target/dist/quiet_md.pdb (Join-Path $output "quiet-md-$version-windows-x64.pdb") -Force
+    Copy-Item $bin/quiet_md.pdb (Join-Path $output "quiet-md-$version-windows-$Arch.pdb") -Force
     Write-Output "$mode installer: $(Join-Path $output $name)"
     Write-Output "$mode portable: $zip"
 } finally { Pop-Location }

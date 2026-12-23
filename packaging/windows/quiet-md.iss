@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #define AppVersion "0.2.16"
 #endif
+#ifndef AppArch
+  #define AppArch "x64"
+#endif
 #ifndef AppSource
   #define AppSource "..\..\target\dist"
 #endif
@@ -22,11 +25,16 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
 PrivilegesRequired=lowest
+#if AppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0.17763
 OutputDir=..\..\dist\windows
-OutputBaseFilename=quiet-md-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=quiet-md-{#AppVersion}-windows-{#AppArch}-setup
 SetupIconFile=..\..\assets\branding\app-icon.ico
 UninstallDisplayIcon={app}\quiet_md.exe
 WizardStyle=modern light
