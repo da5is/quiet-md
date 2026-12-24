@@ -150,6 +150,35 @@ fn the_baseline_names_files_by_id_and_keeps_contents_once_they_change() {
     assert_eq!(b.files_at(&cb), ["a.md", "b.md"]);
 }
 
+/// This library's own saves (`keep_named`) keep what a commit names (a baseline's contents, under the name the
+/// file had then too), and nothing of what they wrote between two commits.
+#[test]
+fn a_save_between_two_commits_keeps_nothing() {
+    let d = Dir::new("keep-named");
+    let o = d.store("a");
+    let sha = |s: &str| crate::hash::blob_sha(s.as_bytes());
+    // no history yet: kept
+    o.keep_named("a.md", b"before").unwrap();
+    assert!(o.has(&sha("before")));
+    o.baseline(&[("a.md".into(), sha("old"), 3), ("b.md".into(), sha("bee"), 3)], 0).unwrap().unwrap();
+    o.keep_named("a.md", b"old").unwrap();
+    assert!(o.has(&sha("old")), "the baseline's contents");
+    o.keep_named("a.md", b"one").unwrap();
+    assert!(!o.has(&sha("one")), "between two commits: in none");
+    d.write("a.md", "two");
+    o.note(["a.md"]).unwrap();
+    o.commit_pending(&|_| "".into(), MIN).unwrap().unwrap();
+    o.keep_named("a.md", b"two").unwrap();
+    assert_eq!(o.blob(&sha("two"), None).as_deref(), Some(&b"two"[..]));
+    // not in the newest commit under any name known: kept
+    o.keep_named("c.md", b"sea").unwrap();
+    assert!(o.has(&sha("sea")));
+    // renamed since: what the commit has under the old name
+    o.note_moves(&[("b.md".into(), "d.md".into())]).unwrap();
+    o.keep_named("d.md", b"bee").unwrap();
+    assert!(o.has(&sha("bee")));
+}
+
 #[test]
 fn removals_folders_and_big_files() {
     let d = Dir::new("remove");

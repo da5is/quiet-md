@@ -2613,15 +2613,20 @@ pub(super) struct MdWrite<'a> {
 /// `doc` as its Markdown file's text (front matter from `disk` unless `doc.props` says otherwise,
 /// unchanged blocks as `disk` has them), and the library files to copy beside it.
 pub(super) fn markdown_text(doc: &Document, disk: Option<&str>, w: &MdWrite) -> (String, Vec<(PathBuf, String)>) {
+    markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| crate::markdown::write_file_with(doc, front, opts))
+}
+
+/// `markdown_text`, the body (after the front matter it is given) written by `write`.
+pub(super) fn markdown_text_by(disk: Option<&str>, props: Option<&str>, w: &MdWrite, write: impl FnOnce(&str, &crate::markdown::Options) -> crate::markdown::Export) -> (String, Vec<(PathBuf, String)>) {
     let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
     // The page's 属性 when it says what they are; the file's own otherwise.
-    let front = match &doc.props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
+    let front = match props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
     let wiki = disk.filter(|d| d.contains("![[")).and_then(|_| Some((w.file.parent()?.to_path_buf(), crate::markdown::wiki_vault(w.file, Some(w.top), &[]))));
     // A library file's pictures are written relative to its folder too, never as absolute paths.
     let dir = w.file.parent().filter(|_| w.base.is_none());
     // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
     let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(w.top) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
-    let out = crate::markdown::write_file_with(doc, &front, &crate::markdown::Options {
+    let out = write(&front, &crate::markdown::Options {
         library_dir: Some(w.top), base: w.base, name: w.name, copied: w.copied, original: disk,
         wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions: w.mentions, attach: attach.as_ref(), tables: Some(crate::table::block_markdown), ..Default::default()
     });
@@ -3974,7 +3979,7 @@ impl Store {
                 let ours = self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == previous);
                 // The object store: a text read (not this library's own save) is a commit of its own now;
                 // its own save's earlier text is in the history already, or a baseline's (contents kept now).
-                if self.recording() { if ours { crate::objects::keep(&self.top_dir, previous.as_bytes()) } else { self.record_previous(id, previous.as_bytes(), true) } }
+                if self.recording() { if ours { crate::objects::keep(&self.top_dir, &self.rel_of(id).unwrap_or_default(), previous.as_bytes()) } else { self.record_previous(id, previous.as_bytes(), true) } }
                 else if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, !ours) {
                     self.warnings.push(format!("保存版本历史失败：{e}"));
                 }

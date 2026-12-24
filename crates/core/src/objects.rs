@@ -285,6 +285,20 @@ impl Objects {
         self.put(Kind::Blob, previous).map(|_| ())
     }
 
+    /// `keep` for this library's own save of `path`: only where the history may name what it replaces. What a
+    /// save between two commits wrote is in none (a commit reads the file as it is then), and `prune` would only
+    /// throw it away: a 3 MB page kept 1.2 MB, 130 ms to compress, each pause in typing. Kept all the same where
+    /// this device's newest commit doesn't have the file (none yet, or it came from somewhere not noted as a move).
+    pub fn keep_named(&self, path: &str, previous: &[u8]) -> Result<()> {
+        if previous.len() as u64 > BLOB_LIMIT { return Ok(()) }
+        let at = |h: &HeadFile| self.item_at(&self.commit(h.head.as_ref()?)?.tree, &moved_back(path, &h.moves)).map(|i| i.sha);
+        if at(&self.head_file(None)).is_some() {
+            let sha = object_sha(Kind::Blob, previous);
+            if !self.heads().iter().any(|(_, h)| at(h).as_ref() == Some(&sha)) { return Ok(()) }
+        }
+        self.keep(previous)
+    }
+
     fn make(&self, tree: Sha, parent: Option<Sha>, time: u64, message: &str) -> Commit {
         Commit { v: OBJECT_VERSION, tree, parent, device: self.device.clone(), device_name: self.device_name.clone(), time, message: message.into(), enc: "none".into(), format: crate::library_paths::FORMAT, app: format!("{}/{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS), migrated_from: vec![] }
     }
@@ -890,9 +904,9 @@ mod live {
         });
     }
 
-    /// A file's contents a save is about to replace (`Objects::keep`): kept when the folder keeps a history.
-    pub fn keep(root: &Path, previous: &[u8]) {
-        if on(root) { let _ = store(root).keep(previous); }
+    /// The contents of the file at `path` this library's save is about to replace (`Objects::keep_named`): kept when the folder keeps a history.
+    pub fn keep(root: &Path, path: &str, previous: &[u8]) {
+        if on(root) { let _ = store(root).keep_named(path, previous); }
     }
 }
 #[cfg(not(target_family = "wasm"))]
@@ -920,7 +934,7 @@ pub fn lost_to_sync(_root: &Path, _path: &str, _theirs: &[u8], _here: &[u8]) {}
 #[cfg(target_family = "wasm")]
 pub fn close(_root: &Path) {}
 #[cfg(target_family = "wasm")]
-pub fn keep(_root: &Path, _previous: &[u8]) {}
+pub fn keep(_root: &Path, _path: &str, _previous: &[u8]) {}
 
 /// The bytes the object store in `quiet_dir` takes (设置 › 版本历史's 历史占用).
 pub fn usage(quiet_dir: &Path) -> u64 {

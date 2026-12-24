@@ -2219,8 +2219,8 @@ impl Workspace {
         if self.autosave.busy() { self.save_task = None; return }
         // (a link a move rewrote on disk: the job finds the file not as it was, and the save here follows it)
         let Some((id, ed)) = self.save_target(false, cx) else { return };
-        let (copy, generation) = match self.autosave.copy(&ed, slowly, cx) {
-            crate::app::autosave::Copied::Copy(c, g) => (c, g),
+        let (copy, generation, last) = match self.autosave.copy(&ed, slowly, cx) {
+            crate::app::autosave::Copied::Copy(c, g, l) => (c, g, l),
             crate::app::autosave::Copied::Later(after) => {
                 self.save_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(after).await;
@@ -2229,7 +2229,8 @@ impl Workspace {
                 return
             }
         };
-        let Some(job) = self.store.with(Some(&id), |s| Ok(s.save_job(&id, move || copy.make()))).ok().flatten() else { self.flush_in_use(cx); return };
+        let Some(mut job) = self.store.with(Some(&id), |s| Ok(s.save_job(&id, move || copy.make()))).ok().flatten() else { self.flush_in_use(cx); return };
+        if let Some((near, since)) = last { job.since(near, since); }
         let (ticket, made) = self.autosave.start(id, ed, generation, job, cx);
         cx.spawn(async move |this, cx| {
             made.await;

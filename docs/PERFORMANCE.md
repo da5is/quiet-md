@@ -305,6 +305,26 @@ python3 tools/perf/gen_code_tree.py $TMPDIR/codetree        # --project-files fo
 TMPDIR=$TMPDIR cargo run --release -p fdl_core --example add_folder_bench -- $TMPDIR/codetree 3
 ```
 
+## Saving a big Markdown page
+
+Each pause in typing saved a Markdown page by reading its file twice and writing every block of it as many times, for one character. Now (2026-12-24):
+
+- From its second save on, a page of 128 KB or more is written by the sections edited (`markdown::Near`, `SaveJob::since`): the headings either side bound a part that is written alone and put back between the rest of the text. What reaches across sections (link definitions, a `$$` left open, front matter) is still written whole, as are pages with too few headings to cut at.
+- The keys of folded, wrapped and named blocks, a hash of nearly every block made three times, are only worked out for a page that has one.
+- What an autosave wrote between two commits of the history isn't compressed into `.quiet/objects/`: no version names it, and `prune` threw it away (`Objects::keep_named`).
+- A paragraph's one run of plain text takes room for one, not four (896 bytes).
+
+One character typed in the middle and saved, 20 times, through `Store::save_job` … `save_done` without a window; medians of the saves after the first two. A 2-core ARM64 Linux VM, release build, the `long` and `md-50mb` fixtures of [tools/perf/launch](../tools/perf/launch/README.md). Not yet measured in the app on sida-m1-pro (goals.md, 7b).
+
+| | 3 MB: before | after | 50 MB: before | after |
+|---|---:|---:|---:|---:|
+| A save | 326 ms | 31 ms | 3,674 ms | 510 ms |
+| Its CPU time | 290 ms | 10 ms | 3,350 ms | 190 ms |
+| Peak memory | 143 MiB | 104 MiB | 1,868 MiB | 1,086 MiB |
+| `.quiet/objects/` after 20 saves | 26 MB | 3.6 MB | 0.1 MB | 0.1 MB |
+
+About 330 ms of the 510 is the 50 MB written and synced to this disk. The first save after opening is as before: it writes the whole file and finds where it can be cut.
+
 ## Folder pages: hover, card previews and opening
 
 A folder card opens a little when the pointer is on it (the papers inside rise, springs driven by `request_animation_frame`). Users saw it drop a few frames now and then, at random. Measured 2026-11-28 on the Mac mini above against `66ee92a` (`perf/round-2026-11`), on the 15,000-note vault plus `tools/perf/gen_gallery.py` (`Gallery/`: 24 albums of four photo notes and 30 loose ones, 3024 × 2016 JPEGs), a `Data/` folder with a 1.3 MB document and a 数据库 of 30,000 records and 31 columns (3,013 of them with a photo attachment).

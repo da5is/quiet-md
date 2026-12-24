@@ -280,7 +280,12 @@ impl RichText {
         self.text.push_str(s);
         match self.runs.last_mut() {
             Some(last) if last.marks == marks => last.len += s.len(),
-            _ => self.runs.push(Run { len: s.len(), marks }),
+            _ => {
+                // Most text is one run, and a Vec's first push takes room for four: 896 bytes a paragraph
+                // (204 MB of a 50 MB file's page).
+                if self.runs.is_empty() { self.runs.reserve_exact(1); }
+                self.runs.push(Run { len: s.len(), marks });
+            }
         }
     }
 

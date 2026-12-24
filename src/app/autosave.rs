@@ -17,6 +17,7 @@ use crate::model::Document;
 use crate::shared_store::SharedStore;
 use crate::store::{Meta, SaveJob, SavedRow, Written};
 use fdl_core::editor::core::{Copying, DocCopy, SlowCopy};
+use fdl_core::markdown::{Near, Since};
 use gpui::*;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -54,16 +55,18 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Autosave {
     job: Option<Running>,
-    /// The page as the last job wrote it, at the editor's generation then (`Core::copy`).
-    copy: Option<(Entity<Editor>, u64, Document)>,
+    /// The page as the last job wrote it, at the editor's generation then (`Core::copy`), and where its
+    /// text can be cut (a big Markdown page's: `Near`).
+    copy: Option<(Entity<Editor>, u64, Document, Option<Near>)>,
     /// A copy made a slice at a time, when there is none to start from (`Core::copy_some`).
     slow: Option<(Entity<Editor>, SlowCopy)>,
 }
 
 /// What `Autosave::copy` came to.
 pub(crate) enum Copied {
-    /// A copy to hand over, of the page at this generation.
-    Copy(DocCopy, u64),
+    /// A copy to hand over, of the page at this generation, and what the last job left with what may
+    /// have changed since (`SaveJob::since`).
+    Copy(DocCopy, u64, Option<(Near, Since)>),
     /// None to start from (a block split or a paste with no typing since), and a whole one of a
     /// million characters took 30 ms at once on the window's thread: asked again after this long
     /// (a key typed meanwhile, whose undo step is one, puts it off), then copied a slice at a time.
@@ -94,18 +97,30 @@ impl Autosave {
 
     /// How to copy `ed`'s page for a save; `slowly`: a slice of a copy made here if it must be.
     pub(crate) fn copy(&mut self, ed: &Entity<Editor>, slowly: bool, cx: &App) -> Copied {
-        let (mut usable, stale) = match self.copy.take() { Some((e, g, d)) if e == *ed => (Some((g, d)), None), o => (None, o.map(|o| o.2)) };
+        let (mut usable, near, stale) = match self.copy.take() { Some((e, g, d, n)) if e == *ed => (Some((g, d)), n, None), o => (None, None, o.map(|o| o.2)) };
         let core = &ed.read(cx).core;
         let (copy, generation) = (core.copy(&mut usable, false), core.generation);
-        off_thread(stale.or(usable.map(|u| u.1)), cx);
-        if let Some(copy) = copy { off_thread(self.slow.take().map(|(_, s)| s.into_doc()), cx); return Copied::Copy(copy, generation) }
+        off_thread(stale, cx);
+        if let Some(copy) = copy {
+            off_thread(self.slow.take().map(|(_, s)| s.into_doc()), cx);
+            // Made from the last job's page, only what was typed differs from it; else (a block split, a
+            // paste) that page goes along, to be compared with on the job's thread.
+            let since = match usable {
+                None => copy.typed().map(Since::Blocks),
+                Some((_, d)) if near.is_some() => Some(Since::Page(d)),
+                Some((_, d)) => { off_thread(Some(d), cx); None }
+            };
+            return Copied::Copy(copy, generation, near.zip(since))
+        }
+        // (kept for the copy to come, where it will be compared with)
+        match usable { Some((g, d)) if near.is_some() => self.copy = Some((ed.clone(), g, d, near)), u => off_thread(u.map(|u| u.1), cx) }
         if !slowly { return Copied::Later(SLOW_COPY_AFTER) }
         let slow = match self.slow.take() {
             Some((e, s)) if e == *ed => s,
             other => { off_thread(other.map(|(_, s)| s.into_doc()), cx); core.start_copy() }
         };
         match core.copy_some(slow, SLICE) {
-            Copying::Done(copy) => Copied::Copy(copy, generation),
+            Copying::Done(copy) => Copied::Copy(copy, generation, self.copy.take().and_then(|(_, _, d, n)| Some((n?, Since::Page(d))))),
             Copying::More(s) => { self.slow = Some((ed.clone(), s)); Copied::Later(Duration::ZERO) }
             // the page changed otherwise meanwhile: copied again from the start
             Copying::Changed(d) => { off_thread(Some(d), cx); Copied::Later(Duration::ZERO) }
@@ -153,8 +168,8 @@ impl Autosave {
             Hop::Preparing | Hop::Writing => None,
         };
         let done = written.and_then(|mut w| {
-            let (row, copy) = (w.take_row(), w.take_doc());
-            if here { self.copy = copy.map(|d| (ed.clone(), generation, d)); } else { off_thread(copy, cx); }
+            let (row, copy, near) = (w.take_row(), w.take_doc(), w.take_near());
+            if here { self.copy = copy.map(|d| (ed.clone(), generation, d, near)); } else { off_thread(copy, cx); }
             let r = store.with(Some(&id), |s| s.save_done(w));
             row.zip(r.transpose())
         });

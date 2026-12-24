@@ -21,7 +21,12 @@
 //! with a 数据表 to bring up to date, the old layout, and anything [`SaveJob::run`] finds not as it
 //! was (changed outside, moved, gone) are saved on the window's thread as before
 //! (`save_editor_naming_later_since`), which merges a change made outside.
+//!
+//! A big Markdown page's second job on writes only the sections edited (`markdown::Near`): the first leaves
+//! where its text can be cut (`Written::take_near`), which the window hands to the next with what was
+//! typed since (`SaveJob::since`).
 use super::*;
+use crate::markdown::{NEAR_BYTES, Near, Since};
 
 /// What writing one page needs, taken on the window's thread (`Store::save_job`).
 pub struct SaveJob {
@@ -48,6 +53,8 @@ pub struct SaveJob {
     history: Option<Keep>,
     /// A Markdown page: what its text is written with (`markdown_text`).
     md: Option<MdJob>,
+    /// The cuts of the text it was last written as, and what may have changed since (`since`).
+    last: Option<(Near, Since)>,
 }
 
 /// A Markdown page's `MdWrite`, owned: the library, its file, the copies made beside it, its folder
@@ -58,7 +65,7 @@ struct MdJob { top: PathBuf, path: PathBuf, copied: Option<HashMap<PathBuf, Stri
 struct Keep { quiet_dir: PathBuf, top: PathBuf, recording: bool, objects: Option<(crate::objects::Objects, String)>, limit: u32, ours: bool }
 
 /// What `SaveJob::run` did, for `Store::save_done`.
-pub struct Written { id: String, title: String, outcome: Outcome, row: Option<SavedRow>, doc: Option<Document>, md: Option<MarkdownMeta> }
+pub struct Written { id: String, title: String, outcome: Outcome, row: Option<SavedRow>, doc: Option<Document>, md: Option<MarkdownMeta>, near: Option<Near> }
 
 /// What a page holds that its save must look up in the library first: its 数据表 (a moved one's
 /// reference is brought up to date on the window's thread) and the pages it mentions (written as paths).
@@ -105,6 +112,10 @@ enum Outcome {
 impl SaveJob {
     pub fn id(&self) -> &str { &self.id }
 
+    /// What the page's last job left (`Written::take_near`) and what may have changed since: a big Markdown
+    /// page is then written by the sections edited (`markdown::Near`).
+    pub fn since(&mut self, near: Near, since: Since) { self.last = Some((near, since)); }
+
     /// The first hop, on any thread: the copy made, what the lists take from it, and what in it
     /// is to be looked up (`Store::save_job_ready`).
     pub fn prepare(&mut self) {
@@ -118,13 +129,15 @@ impl SaveJob {
     pub fn run(mut self) -> Written {
         self.prepare();
         let title = self.row.as_ref().map(|r| r.title.trim().to_string()).unwrap_or_default();
-        let outcome = match &self.doc { Some(doc) => self.write(doc), None => Outcome::Again };
+        let (last, mut near) = (self.last.take(), None);
+        let outcome = match &self.doc { Some(doc) => self.write(doc, last, &mut near), None => Outcome::Again };
         // what its editor holds that its text can't, for its `Meta` (`save_done`)
         let md = (self.md.is_some() && matches!(outcome, Outcome::Wrote { .. } | Outcome::Same)).then(|| self.doc.as_ref().map(|d| MarkdownMeta::of(&d.blocks))).flatten();
-        Written { id: self.id, title, outcome, row: self.row, doc: self.doc, md }
+        Written { id: self.id, title, outcome, row: self.row, doc: self.doc, md, near }
     }
 
-    fn write(&self, doc: &Document) -> Outcome {
+    /// `last`: what `since` was given; `near`: the cuts of the text written, for the next.
+    fn write(&self, doc: &Document, last: Option<(Near, Since)>, near: &mut Option<Near>) -> Outcome {
         let mut held = vec![];
         for p in &self.locks { match lock_file(p) { Ok(f) => held.push(f), Err(e) => return Outcome::Failed(e) } }
         let _lock = WriteLock(held, self.noting.clone());
@@ -142,11 +155,21 @@ impl SaveJob {
         let plain = self.md.is_some() || self.links.is_empty() && doc.comments.is_empty() && portable_sources_in(&self.tops, doc).is_none();
         let xml = if let Some(m) = &self.md {
             let mention = |to: &str| m.mentions.get(to).cloned();
-            let (text, files) = markdown_text(doc, Some(&disk), &MdWrite { top: &m.top, file: &m.path, base: None, name: None, copied: m.copied.as_ref(), mentions: Some(&mention) });
+            let w = MdWrite { top: &m.top, file: &m.path, base: None, name: None, copied: m.copied.as_ref(), mentions: Some(&mention) };
+            let (text, files) = markdown_text_by(Some(&disk), doc.props.as_deref(), &w, |front, opts| {
+                if let Some((text, n)) = last.and_then(|(n, since)| n.write(&since, doc, front, opts)) {
+                    *near = Some(n);
+                    return crate::markdown::Export { text, ..Default::default() };
+                }
+                let out = crate::markdown::write_file_with(doc, front, opts);
+                // (a byte order mark is put back outside: the text read next is never this one)
+                if out.text.len() >= NEAR_BYTES && out.files.is_empty() && !disk.starts_with('\u{feff}') { *near = Near::of(&out.text, doc); }
+                out
+            });
             // pictures to copy beside it first (an Obsidian vault's attachment folder): the window's thread
             if !files.is_empty() { return Outcome::Again }
             // as the file read writes itself: unchanged, its formatting the user's (`write_doc_against`)
-            if disk != text && m.reads_as.as_ref().is_some_and(|r| **r == text) { return Outcome::Same }
+            if disk != text && m.reads_as.as_ref().is_some_and(|r| **r == text) { *near = None; return Outcome::Same }
             text
         } else if plain { docxml::serialize(doc) } else {
             let mut doc = doc.clone();
@@ -161,7 +184,7 @@ impl SaveJob {
             // As `write_doc_against`: best-effort, never failing the save.
             if let Some(k) = &self.history {
                 let ours = k.ours;
-                if k.recording { if ours { crate::objects::keep(&k.top, disk.as_bytes()) } else if let Some((o, rel)) = &k.objects { record_previous_in(o, &k.top, rel, disk.as_bytes(), true) } }
+                if k.recording { if ours { crate::objects::keep(&k.top, k.objects.as_ref().map_or("", |(_, rel)| rel), disk.as_bytes()) } else if let Some((o, rel)) = &k.objects { record_previous_in(o, &k.top, rel, disk.as_bytes(), true) } }
                 else if let Err(e) = crate::versions::snapshot(&k.quiet_dir, &self.id, if self.md.is_some() { "md" } else { "xml" }, &disk, crate::time::now_ms(), k.limit, !ours) {
                     warnings.push(format!("保存版本历史失败：{e}"));
                 }
@@ -175,6 +198,8 @@ impl Written {
     pub fn id(&self) -> &str { &self.id }
     /// The copy of the page the job wrote, as the editor had it: what the next copy can start from.
     pub fn take_doc(&mut self) -> Option<Document> { self.doc.take() }
+    /// Where the text the job wrote can be cut, for the next job of the page (`SaveJob::since`).
+    pub fn take_near(&mut self) -> Option<Near> { self.near.take() }
     /// What the lists take from the page saved.
     pub fn take_row(&mut self) -> Option<SavedRow> { self.row.take() }
 }
@@ -208,6 +233,7 @@ impl Store {
             id: id.to_string(), file, make: Some(Box::new(make)), doc: None, row: None, found: Found::default(), tops: self.library_tops(id), dir: self.doc_dir(id), links: HashMap::new(),
             base, locks, format: (self.internal().join("format.json"), self.v5, self.v6), noting: self.noting(), history,
             md: markdown.then(|| MdJob { top: self.top_dir.clone(), path: self.path(id), copied: self.copied.borrow().get(id).cloned(), mentions: HashMap::new(), reads_as }),
+            last: None,
         })
     }
 
@@ -492,5 +518,63 @@ mod tests {
         assert!(!b.versions(&nb).is_empty());
         // from now on its own: off the thread as before, with nothing left of what it read as
         assert!(b.reads_as.lock().unwrap().is_empty() && b.save_job(&nb, || None).is_some());
+    }
+
+    /// A big Markdown page's jobs after the first are written by the sections edited (`SaveJob::since`):
+    /// typed in, then a block added, the file is what the window writes. A text changed meanwhile by
+    /// the window's own save is written whole again.
+    #[test]
+    fn a_big_markdown_page_is_written_by_its_sections() {
+        let text: String = (0..3000).map(|i| format!("## Part {i}\n\nkept  *as*   typed {i}\n\n* one\n* two\n\n")).collect();
+        assert!(text.len() > NEAR_BYTES);
+        let (da, mut a) = lib("near-a");
+        let (db, mut b) = lib("near-b");
+        for d in [&da, &db] { crate::vfs::write(d.join("Big.md"), &text).unwrap(); }
+        let id = |s: &mut Store| s.list().into_iter().find(|e| e.title == "Big").unwrap().id;
+        let (na, nb) = (id(&mut a), id(&mut b));
+        let mut p = a.load_for_edit(&na, false).unwrap();
+        b.load_for_edit(&nb, false).unwrap();
+        p.blocks[1].text.push(" first", Default::default());
+        a.save_editor_naming_later(&na, &p).unwrap();
+        b.save_editor_naming_later(&nb, &p).unwrap();
+        let same = |a: &Store, b: &Store| assert!(crate::vfs::read_to_string(a.path(&na)).unwrap() == crate::vfs::read_to_string(b.path(&nb)).unwrap(), "the same bytes as the window's save");
+        let by_sections = || crate::markdown::PARTS_WRITTEN.with(|n| n.get());
+        let save = |b: &mut Store, p: &Document, last: Option<(Near, Since)>| {
+            let d = p.clone();
+            let mut job = b.save_job(&nb, move || Some(d)).expect("off the thread");
+            if let Some((n, s)) = last { job.since(n, s); }
+            job.prepare();
+            assert!(b.save_job_ready(&mut job));
+            let mut w = job.run();
+            let near = w.take_near();
+            b.save_done(w).unwrap().expect("written");
+            near.expect("a page to be cut")
+        };
+        p.blocks[5].text.push(" second", Default::default());
+        a.save_editor_naming_later(&na, &p).unwrap();
+        let near = save(&mut b, &p, None);
+        same(&a, &b);
+        assert_eq!(by_sections(), 0, "the first job writes it whole");
+        let at = p.blocks.len() / 2;
+        p.blocks[at].text.push(" third", Default::default());
+        a.save_editor_naming_later(&na, &p).unwrap();
+        let near = save(&mut b, &p, Some((near, Since::Blocks(vec![at]))));
+        same(&a, &b);
+        let was = p.clone();
+        p.blocks.insert(at + 1, crate::model::Block::text("a line put in"));
+        a.save_editor_naming_later(&na, &p).unwrap();
+        let near = save(&mut b, &p, Some((near, Since::Page(was))));
+        same(&a, &b);
+        assert_eq!(by_sections(), 2, "both by their sections");
+        // the window saves in between: what the last job left is no longer of the file
+        p.blocks[1].text.push(" fourth", Default::default());
+        a.save_editor_naming_later(&na, &p).unwrap();
+        b.save_editor_naming_later(&nb, &p).unwrap();
+        p.blocks[at].text.push(" fifth", Default::default());
+        a.save_editor_naming_later(&na, &p).unwrap();
+        save(&mut b, &p, Some((near, Since::Blocks(vec![at]))));
+        same(&a, &b);
+        assert!(by_sections() == 2 && crate::vfs::read_to_string(b.path(&nb)).unwrap().contains("fourth"), "whole again");
+        assert_eq!(a.versions(&na).len(), b.versions(&nb).len(), "versions kept alike");
     }
 }

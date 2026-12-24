@@ -1781,8 +1781,13 @@ fn run(seed: u64, steps: usize) {
                 fail(&log, &c, format!("changes_since({g}) says {ch:?}, but {e}"));
             }
             // The autosave's copy (`Core::copy`), from an earlier one or the undo history, is the document to the byte.
-            if c.copy(&mut Some((*g, old.clone())), false).is_some_and(|copy| copy.make().as_ref() != Some(&c.doc)) {
-                fail(&log, &c, format!("copy from generation {g} is not the document"));
+            let mut own = Some((*g, old.clone()));
+            if let Some(copy) = c.copy(&mut own, false) {
+                // Started from `old`, it differs from it only in the blocks it says (`markdown::Since::Blocks`).
+                if own.is_none() && let Some(ks) = copy.typed() && (old.blocks.len() != c.doc.blocks.len() || old.blocks.iter().zip(&c.doc.blocks).enumerate().any(|(k, (a, b))| a != b && !ks.contains(&k))) {
+                    fail(&log, &c, format!("the copy from generation {g} says only {ks:?} were typed in"));
+                }
+                if copy.make().as_ref() != Some(&c.doc) { fail(&log, &c, format!("copy from generation {g} is not the document")); }
             }
         }
         if c.copy(&mut None, true).and_then(|copy| copy.make()).as_ref() != Some(&c.doc) {

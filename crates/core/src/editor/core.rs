@@ -500,6 +500,12 @@ pub struct DocCopy { base: CopyBase, texts: Vec<(Option<Path>, BlockId, RichText
 enum CopyBase { Own(Document), Shared(std::sync::Arc<Snapshot>) }
 
 impl DocCopy {
+    /// When `Core::copy` took the copy it was given: the top-level blocks typed in since, all that differs
+    /// from it. None when it started from the undo history.
+    pub fn typed(&self) -> Option<Vec<usize>> {
+        matches!(self.base, CopyBase::Own(_)).then(|| self.texts.iter().filter_map(|t| match t.0.as_ref()?.first()? { Seg::Child(k) => Some(*k), Seg::Cell(..) => None }).collect())
+    }
+
     /// The document as it was when `Core::copy` was called. None if what it started from is not
     /// as `copy` found it (never so: then the document is saved from itself).
     pub fn make(self) -> Option<Document> {

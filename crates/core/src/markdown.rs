@@ -6,8 +6,13 @@ use crate::model::*;
 use std::path::{Path, PathBuf};
 use crate::paths::{file_url, found_source, percent_decode};
 
+mod near;
+pub use near::{NEAR_BYTES, Near, Since};
+#[cfg(test)]
+pub(crate) use near::PARTS_WRITTEN;
+
 /// 导出 Markdown 设置.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Options<'a> {
     pub library_dir: Option<&'a std::path::Path>,
     /// Titles of the document's child pages (what 子页面列表 shows).
@@ -137,6 +142,7 @@ fn pasted_name(src: &Path) -> String {
     format!("Pasted image {y:04}{mo:02}{d:02}{h:02}{mi:02}{sec:02}")
 }
 
+#[derive(Default)]
 pub struct Export {
     pub missing: usize,
     pub text: String,
@@ -836,6 +842,7 @@ pub fn apply_table_merges(blocks: &mut [Block], merges: &[Vec<[u32; 4]>], keys: 
 /// fold where it was; one to the block's own text opens it again.
 pub fn folds(blocks: &[Block]) -> Vec<String> {
     let mut out = vec![];
+    if !any_block(blocks, &|b| b.folded) { return out }
     fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if b.folded { out.push(key) });
     out
 }
@@ -855,6 +862,7 @@ pub fn apply_folds(blocks: &mut [Block], folds: &[String]) {
 /// cannot hold either: each known by its `fold_key`.
 pub fn wraps(blocks: &[Block]) -> Vec<String> {
     let mut out = vec![];
+    if !any_block(blocks, &|b| matches!(b.kind, BlockKind::Code { wrap: true, .. })) { return out }
     fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if matches!(b.kind, BlockKind::Code { wrap: true, .. }) { out.push(key) });
     out
 }
@@ -863,6 +871,7 @@ pub fn wraps(blocks: &[Block]) -> Vec<String> {
 /// (a file read wraps them all then): each known by its `fold_key`.
 pub fn unwraps(blocks: &[Block]) -> Vec<String> {
     let mut out = vec![];
+    if !any_block(blocks, &|b| matches!(b.kind, BlockKind::Code { wrap: false, .. })) { return out }
     fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if matches!(b.kind, BlockKind::Code { wrap: false, .. }) { out.push(key) });
     out
 }
@@ -893,6 +902,7 @@ fn set_wraps(blocks: &mut [Block], keys: &[String], on: bool) {
 /// hold: each name beside the block's `fold_key`.
 pub fn code_captions(blocks: &[Block]) -> Vec<(String, String)> {
     let mut out = vec![];
+    if !any_block(blocks, &|b| matches!(b.kind, BlockKind::Code { caption: Some(_), .. })) { return out }
     fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if let BlockKind::Code { caption: Some(c), .. } = &b.kind { out.push((key, c.clone())) });
     out
 }
@@ -907,6 +917,10 @@ pub fn apply_code_captions(blocks: &mut [Block], captions: &[(String, String)]) 
     }
     walk(blocks, &mut std::collections::HashMap::new(), &captions.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect());
 }
+
+/// Whether `f` says so of any block, children too. Asked before `fold_keys`, which hashes the text of nearly
+/// every block: most pages have nothing folded, wrapped or named (three times 260 ms a save of a 50 MB file).
+fn any_block(blocks: &[Block], f: &dyn Fn(&Block) -> bool) -> bool { blocks.iter().any(|b| f(b) || any_block(&b.children, f)) }
 
 /// Every block that could be folded, in reading order, with its key.
 fn fold_keys(blocks: &[Block], seen: &mut std::collections::HashMap<String, usize>, f: &mut impl FnMut(&Block, String)) {
