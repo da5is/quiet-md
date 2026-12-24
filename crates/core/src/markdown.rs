@@ -451,7 +451,9 @@ impl Writer<'_> {
                 // A label we know no language by (`dataview`) is written as it was read.
                 let lang = if lang.eq_ignore_ascii_case("plain text") { String::new() }
                     else if crate::lang::LANGS.iter().any(|(n, ..)| n == lang) { lang.to_lowercase().replace(' ', "") } else { lang.clone() };
-                let fence = if b.text.text.contains("```") { "````" } else { "```" };
+                // Longer than any the code holds: a line of as many would close it. (Four over ``` anywhere, as always.)
+                let runs = b.text.text.lines().map(|l| l.trim_start().chars().take_while(|c| *c == '`').count()).max().unwrap_or(0);
+                let fence = "`".repeat((runs + 1).max(if b.text.text.contains("```") { 4 } else { 3 }));
                 format!("{fence}{lang}\n{}\n{fence}", b.text.text)
             }
             BlockKind::Quote => indent(&self.blocks(&b.children), "> "),
@@ -2987,6 +2989,31 @@ mod tests {
 
     /// A ```mermaid fence is a Mermaid code block (drawn as a diagram); either
     /// view saves back as the same fence.
+    /// Code holding a line of four backticks or more was fenced with four, which that line closed: the rest of
+    /// the page read back as code, or the code as words. Saved, exported and in a list alike.
+    #[test]
+    fn code_holding_fences_reads_back() {
+        for code in ["````", "``````", "a\n````\nb", "````md\n```rust\nfn main() {}\n```\n````", "    `````\nx", "```", "x ``` y", "~~~~~", "`one`"] {
+            let block = || Block::new(BlockKind::code("Plain Text"), RichText::plain(code));
+            let doc = Document { blocks: vec![Block::text("before"), block(), Block::text("after"), Block::new(BlockKind::Bullet, RichText::plain("item")).with_children(vec![block()]), Block::text("end")], ..Default::default() };
+            for md in [write_file(&doc, "", None), to_markdown(&doc)] {
+                let read = parse_file(&md, "T", None).blocks;
+                let at = read.iter().position(|b| b.text.text == "before").unwrap();
+                let read = &read[at..];
+                assert_eq!(read.len(), 5, "{md}");
+                assert!(read[1].text.text == code && matches!(read[1].kind, BlockKind::Code { .. }), "{md}");
+                assert!(read[2].text.text == "after" && read[3].children.len() == 1 && read[3].children[0].text.text == code && read[4].text.text == "end", "{md}");
+            }
+            // a file's own fence, edited: `~~~` stays, as long as it has to be
+            let was = format!("~~~~~~~\n{code}\n~~~~~~~\n\nafter\n");
+            let mut doc = parse_file(&was, "T", None);
+            doc.blocks[0].text.push("\nmore", Default::default());
+            let md = write_file_with(&doc, "", &Options { in_place: true, original: Some(&was), ..Default::default() }).text;
+            let read = parse_file(&md, "T", None).blocks;
+            assert!(read.len() == 2 && read[0].text.text == format!("{code}\nmore") && read[1].text.text == "after", "{md}");
+        }
+    }
+
     #[test]
     fn mermaid_fences_round_trip() {
         let src = "---\ntitle: x\n---\n\n```mermaid\nflowchart LR\n    A[开始] --> B{判断}\n```\n";
