@@ -47,7 +47,14 @@ pub(crate) fn runs_program(p: &std::path::Path) -> bool {
     const RUN: &[&str] = &["app", "command", "tool", "terminal", "sh", "bash", "zsh", "csh", "fish", "py", "pyw", "pl", "rb", "php", "js", "jse",
         "scpt", "applescript", "workflow", "action", "pkg", "mpkg", "dmg", "jar", "exe", "com", "bat", "cmd", "msi", "msix", "ps1", "vbs", "vbe",
         "wsf", "wsh", "scr", "pif", "hta", "cpl", "reg", "lnk", "desktop", "appimage", "run", "url", "webloc", "inetloc", "fileloc",
-        "prefpane", "mobileconfig", "msp", "psm1", "appref-ms", "jnlp"];
+        "prefpane", "mobileconfig", "msp", "psm1", "appref-ms", "jnlp",
+        // Windows: consoles, help, installers, settings and search files, add-ins, disk images (what is in one opens without its web mark).
+        "msc", "chm", "hlp", "application", "xbap", "gadget", "inf", "mst", "msu", "appx", "appxbundle", "msixbundle", "appinstaller", "diagcab", "diagcfg", "diagpkg",
+        "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms", "theme", "themepack", "deskthemepack", "scf", "website", "rdp",
+        "ws", "wsc", "sct", "ps1xml", "ps2", "psc1", "psd1", "cdxml", "pyz", "pyzw", "pyc", "xll", "xlam", "wll", "ade", "adp", "mde", "accde", "dll", "ocx",
+        "iso", "img", "vhd", "vhdx",
+        // The Mac: disk images, script bundles.
+        "sparseimage", "sparsebundle", "scptd", "osax", "service", "saver", "ipa"];
     // No extension: it may be a program.
     if p.extension().and_then(|e| e.to_str()).is_none_or(|e| RUN.contains(&e.to_ascii_lowercase().as_str())) { return true }
     // Linux runs a file marked executable whatever its name.
@@ -157,7 +164,7 @@ mod tests {
     #[test]
     fn programs_only_show() {
         for p in ["a/报告.pdf", "幻灯片.PPTX", "页.html", "表.xlsx"] { assert!(!super::runs_program(std::path::Path::new(p)), "{p}"); }
-        for p in ["安装.pkg", "x.command", "run.SH", "a.app", "setup.exe", "无扩展名"] { assert!(super::runs_program(std::path::Path::new(p)), "{p}"); }
+        for p in ["安装.pkg", "x.command", "run.SH", "a.app", "setup.exe", "无扩展名", "控制台.msc", "help.CHM", "x.application", "盘.iso", "a.settingcontent-ms"] { assert!(super::runs_program(std::path::Path::new(p)), "{p}"); }
     }
 
     /// What `open_link` says, by its Chinese key.

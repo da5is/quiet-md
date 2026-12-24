@@ -147,7 +147,7 @@ impl Editor {
             return;
         }
         if let Some(f) = self.core.file_at(at) {
-            return self.open_file(super::file::local_path(&f).as_deref(), cx);
+            return self.open_file(super::file::opened_path(&f).as_deref(), cx);
         }
         if let Some(id) = self.core.footnote_at(at) {
             return self.jump_to_footnote(&id, cx);

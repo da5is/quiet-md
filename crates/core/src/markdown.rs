@@ -987,6 +987,7 @@ fn pipe_widths(text: &str) -> bool {
 /// a file (`found_source`), and with Windows' `\` taken as a separator too when no file has the
 /// name as written (a note written on Windows, #469).
 fn from_dir(dir: &Path, src: &str) -> PathBuf {
+    crate::paths::allow_share(&dir.to_string_lossy());
     found_source(src, |s| {
         let s = percent_decode(s);
         let path = crate::paths::lexical(&dir.join(&s));
@@ -1140,6 +1141,7 @@ pub fn wiki_images(blocks: &mut [Block], page_dir: &Path, root: Option<&Path>) {
     });
     let mut by_name: Option<std::sync::Arc<Names>> = None;
     wiki_walk(blocks, &mut |name| {
+        if crate::paths::blocked_share(name) { return None }
         let p = Path::new(name);
         let found = [Some(page_dir), attachments.as_deref(), vault].into_iter().flatten().map(|d| d.join(p)).find(|p| p.fs_is_file());
         found.or_else(|| {

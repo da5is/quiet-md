@@ -83,6 +83,10 @@ pub fn virt_of(p: &Path) -> String {
     if cfg!(windows) { format!("/{}", s.replace('\\', "/")) } else { s.into_owned() }
 }
 
+/// Whether `rest`, below a mount, stays below it once joined: on Windows a drive (`D:/x`) or a share (`\\server\x`)
+/// in it would take the mount's place, and `a.md:b` is another stream of a file.
+fn inside(rest: &str, windows: bool) -> bool { !windows || !rest.contains([':', '\\']) }
+
 /// Whether the changes of every mount come through one queue, in order: on one disk. Not on Windows, where each
 /// folder watched has its own.
 fn one_queue(mounts: &[Mount]) -> bool {
@@ -200,6 +204,7 @@ impl Mirror {
         let p = p.trim_end_matches('/');
         let m = self.mounts.iter().filter(|m| p == m.virt || p.strip_prefix(m.virt.as_str()).is_some_and(|r| r.starts_with('/'))).max_by_key(|m| m.virt.len()).ok_or(Fail::Forbidden)?;
         let rest = p[m.virt.len()..].trim_start_matches('/');
+        if !inside(rest, cfg!(windows)) { return Err(Fail::Forbidden); }
         Ok((m, if rest.is_empty() { m.real.clone() } else { m.real.join(rest) }))
     }
 
@@ -661,6 +666,21 @@ mod tests {
         fs::write(top.join("a.md"), "a").unwrap();
         let Ok(Some((b, _))) = m.lock("x", "/tmp/quiet-md/locks/other.lock", 0, Duration::ZERO) else { panic!("no lock") };
         assert!(paths(&b).contains(&(1, format!("{}/a.md", virt_of(&top)))));
+    }
+
+    #[test]
+    fn a_path_never_leaves_its_mount() {
+        for p in ["", "a.md", "工作/a b.md", ".quiet/meta/d/3f.json"] { assert!(inside(p, true) && inside(p, false), "{p}"); }
+        for p in ["D:/x.md", "a/D:/x.md", "\\\\server\\share\\x.md", "a\\b.md", "a.md:stream"] { assert!(!inside(p, true) && inside(p, false), "{p}"); }
+        let d = fdl_core::api::util::vfs::TestDir::new("quiet-mirror-inside");
+        let top = d.join("top");
+        fs::create_dir_all(&top).unwrap();
+        fs::write(top.join("a.md"), "a").unwrap();
+        let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
+        let v = virt_of(&top);
+        assert!(m.read(&format!("{v}/a.md")).is_ok_and(|b| b == b"a"));
+        for p in [format!("{v}/../local/x"), "/etc/hosts".into(), format!("{v}x/a.md")] { assert!(matches!(m.read(&p), Err(Fail::Forbidden)), "{p}"); }
+        if cfg!(windows) { for p in [format!("{v}/C:/Windows/win.ini"), format!("{v}/\\\\localhost\\c$\\x")] { assert!(matches!(m.read(&p), Err(Fail::Forbidden)), "{p}"); } }
     }
 
     /// Another panel's mark, in the same folder, says nothing about this one's changes.

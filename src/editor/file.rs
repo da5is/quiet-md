@@ -87,6 +87,9 @@ pub fn local_path(f: &FileBlock) -> Option<PathBuf> {
     (f.src_kind != "token").then(|| image_path(&f.src)).flatten()
 }
 
+/// `local_path` for an attachment the person opens: a server it is on (Windows) may be asked from here on.
+pub(super) fn opened_path(f: &FileBlock) -> Option<PathBuf> { if f.src_kind != "token" { fdl_core::paths::allow_share(&f.src) } local_path(f) }
+
 #[derive(Clone, PartialEq)]
 enum Thumb {
     Pending,
@@ -378,14 +381,14 @@ impl R<'_> {
         // A click on the selected attachment (any click when reading) opens it, and so does the
         // second click of a double click (the first selected it), unless the first one opened it.
         let open_on_click = {
-            let p = path.clone();
+            let f = f.clone();
             cx.listener(move |e: &mut Editor, ev: &MouseDownEvent, window, cx| {
                 let again = ev.click_count == 2 && e.file.opened.get().is_some_and(|(b, t)| b == id && t.elapsed() < Duration::from_millis(800));
                 if matches!(ev.click_count, 1 | 2) && !again && !ev.modifiers.shift && (e.read_only || e.active_file(e.focus.is_focused(window)) == Some(id)) {
                     cx.stop_propagation();
                     window.prevent_default();
                     e.file.opened.set(Some((id, web_time::Instant::now())));
-                    e.open_file(p.as_deref(), cx);
+                    e.open_file(opened_path(&f).as_deref(), cx);
                 }
             })
         };

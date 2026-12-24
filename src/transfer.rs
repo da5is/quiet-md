@@ -401,7 +401,7 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
         }
         let path = match fdl_core::paths::file_url(src) {
             Some(p) => p,
-            None => fdl_core::paths::found_source(src, |s| base.join(percent_decode(s))),
+            None => { fdl_core::paths::allow_share(&base.to_string_lossy()); fdl_core::paths::found_source(src, |s| base.join(percent_decode(s))) }
         };
         *src = path.to_string_lossy().to_string();
     }

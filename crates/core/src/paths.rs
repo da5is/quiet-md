@@ -115,9 +115,44 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
+/// The server a Windows network path written in a document names (`\\server\share\a.png`, `//server/…`,
+/// `file:////server/…`, `\\?\UNC\server\…`, percent-encoded too), lowercase. None for a path on this computer,
+/// WSL's folders among them. Only opening such a path signs in to the server, with this person's login.
+fn share_server(src: &str) -> Option<String> {
+    let src = percent_decode(src.trim());
+    let src = src.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map_or(&src[..], |_| &src[7..]);
+    let sep = |c: char| c == '/' || c == '\\';
+    let mut parts = src.strip_prefix(sep)?.strip_prefix(sep)?.split(sep).filter(|p| !p.is_empty());
+    let mut server = parts.next()?;
+    if server == "?" || server == "." {
+        server = parts.next()?;
+        // `\\?\C:\…`, a volume by its id: here. Anything else but a share is no picture's path.
+        if server.as_bytes().get(1) == Some(&b':') || server.get(..7).is_some_and(|v| v.eq_ignore_ascii_case("Volume{")) { return None }
+        if server.eq_ignore_ascii_case("UNC") { server = parts.next()?; }
+    }
+    let server = server.to_lowercase();
+    (!matches!(server.as_str(), "wsl$" | "wsl.localhost")).then_some(server)
+}
+
+/// The servers whose files a document may show: where a library or a page opened from is, and those the
+/// person asked for (`allow_share`). For this run.
+static SHARES: std::sync::RwLock<std::collections::BTreeSet<String>> = std::sync::RwLock::new(std::collections::BTreeSet::new());
+
+/// Files on the server `src` names may be shown from here on (点击加载; a folder opened there).
+pub fn allow_share(src: &str) {
+    if !cfg!(windows) { return }
+    if let Some(s) = share_server(src) && !SHARES.read().unwrap().contains(&s) { SHARES.write().unwrap().insert(s); }
+}
+
+/// Whether `src`, a source written in a document, is on a server not to be asked unasked: on Windows a note
+/// with a picture at `\\anyone\x.png` would otherwise sign in there as soon as it is shown. Checked before
+/// anything looks at the path.
+pub fn blocked_share(src: &str) -> bool { cfg!(windows) && share_server(src).is_some_and(|s| !SHARES.read().unwrap().contains(&s)) }
+
 /// `src` read as a path by `path`, or with the `?lastModify=…` / `#…` that Obsidian and
 /// Typora add to a link taken off, when only the name without it is a file.
 pub fn found_source(src: &str, path: impl Fn(&str) -> PathBuf) -> PathBuf {
+    if blocked_share(src) { return PathBuf::from(src) }
     let p = path(src);
     match src.find(['?', '#']).map(|i| &src[..i]).filter(|s| !s.is_empty()) {
         Some(s) if !p.fs_exists() && path(s).fs_exists() => path(s),
@@ -138,6 +173,28 @@ pub fn file_url(src: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_network_path_names_its_server() {
+        for s in [r"\\Evil.example\share\a.png", "//evil.example/share/a.png", "file:////evil.example/a.png", r"file://\\evil.example\a.png", r"\\?\UNC\evil.example\a.png",
+            "%5C%5Cevil.example%5Cshare%5Ca.png", r"/\evil.example\a.png", r" \\evil.example\a.png"] { assert_eq!(share_server(s).as_deref(), Some("evil.example"), "{s}"); }
+        assert_eq!(share_server(r"\\1.2.3.4@8080\x\a.png").as_deref(), Some("1.2.3.4@8080"));
+        for s in ["", "a.png", ".assets/a.png", "/Users/me/a.png", r"C:\a.png", "file:///C:/a.png", "file:///tmp/a.png", "https://e.com//a.png", r"\\?\C:\a.png", r"\\wsl$\Ubuntu\a.png",
+            r"\\wsl.localhost\Ubuntu\a.png", "https:%2F%2Fe.com/a.png"] { assert_eq!(share_server(s), None, "{s}"); }
+    }
+
+    /// Windows only signs in to a server a document names once the person asks for it; elsewhere such a path is a file's.
+    #[test]
+    fn a_server_is_asked_only_when_allowed() {
+        let src = r"\\quiet-test.invalid\share\a.png";
+        assert_eq!(blocked_share(src), cfg!(windows));
+        if cfg!(windows) {
+            assert_eq!(crate::library_paths::image_path_in(Path::new(r"C:\lib"), src), None);
+            assert_eq!(file_url("file:////quiet-test.invalid/share/a.png?x=1"), Some(PathBuf::from("//quiet-test.invalid/share/a.png?x=1")));
+        }
+        allow_share(r"\\quiet-test.invalid\share");
+        assert!(!blocked_share(src));
+    }
+
     #[test]
     fn relative_paths() {
         assert_eq!(relative("", "a.xml"), "a.xml");

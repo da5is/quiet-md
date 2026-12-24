@@ -86,7 +86,7 @@ fn tops(top: &Path, dir: &Path) -> Vec<PathBuf> {
 /// absolute (moved with the library: `export_path_in`); None for a link, data, or nothing there.
 fn find(src: &str, from: &[PathBuf], top: &Path) -> Option<PathBuf> {
     let src = src.trim();
-    if src.is_empty() || src.starts_with("data:") || src.starts_with('#') { return None }
+    if src.is_empty() || src.starts_with("data:") || src.starts_with('#') || crate::paths::blocked_share(src) { return None }
     if let Some(p) = crate::paths::file_url(src) { return p.fs_is_file().then_some(p) }
     if src.contains("://") || src.starts_with("mailto:") { return None }
     if crate::paths::is_absolute_anywhere(src) {

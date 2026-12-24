@@ -275,6 +275,8 @@ impl ImageUi {
             // The web demo fetches pictures on first use.
             Some(p) if fdl_core::vfs::pending(&p) => Src::Pending,
             Some(_) => Src::Missing,
+            // On a server the note names (Windows): asked only once the person says so (`retry_image`).
+            None if fdl_core::paths::blocked_share(src) => Src::Blocked,
             None => Src::Failed,
         }
     }
@@ -840,6 +842,7 @@ impl Editor {
         }
         self.img.retried.insert(src.to_string(), Instant::now());
         self.img.remote.borrow_mut().remove(src);
+        fdl_core::paths::allow_share(src);
         let p = if src.starts_with("http://") || src.starts_with("https://") { Some(self.img.remote_path(src)) } else { image_path(src) };
         if let Some(p) = p {
             self.img.dims.borrow_mut().remove(&p);
@@ -2653,6 +2656,9 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
                 fdl_core::paste::percent_decode_str(payload).into_bytes()
             };
             image_block_named(assets, &bytes, &ext, None)
+        } else if fdl_core::paths::blocked_share(src) {
+            // On a server a page or note names (Windows): its place, not asked for until 点击加载.
+            return true;
         } else if let Some(file) = local_file(src) {
             // Any absolute path, Windows' `C:\…` too: never left pointing at the folder it came from.
             image_block_from_file_in(assets, &file)
