@@ -514,13 +514,14 @@ const UPDATE_VERSION: &str = "99.0.0";
 const UPDATE_PACKAGE: &[u8] = b"quiet.md self-test package\n";
 /// A throwaway minisign key (not the release key) and its signatures of
 /// `UPDATE_PACKAGE` under each platform's package name for `UPDATE_VERSION`.
-const UPDATE_KEY: &str = "RWSAXatwncDz4nQwcTTXRM1RbeEkn/+LQLg5kPbhNrWytmawPGQTB7ha";
-const UPDATE_SIG: &str = "RUSAXatwncDz4j6nKamMtjGoHaCy11n2Iv+Ny4fuFOFJDVqup2A7n8yKuJ6ZWJKR3hU/sTtSUyC9G3PqntbEdU3nIpsmkajAsQc=";
+const UPDATE_KEY: &str = "RWSkyb+i7Wch+ldmZoos0HfamVhQVmjmVtsfrf3iFZ9kpuFezgbI7hdM";
+const UPDATE_SIG: &str = "RUSkyb+i7Wch+kSPKmjsGhmeFX9W7h6rQFZU5wKLn5fEsFn5vF1ensgC0O75Usym5YH4k8BjxkBmBrw0wDjBaT0w91CKBlmshA0=";
 const UPDATE_GLOBAL: &[(&str, &str)] = &[
-    ("quiet-md-99.0.0-macos-arm64.zip", "RTMt7kbuSwZqUNc9Aqh3hasvD8vHz6kLEzykSVnF4UVRAStTBZB8weX87n+yzsLCNLOtPJTwgwXyBdYDJZ4KAw=="),
-    ("quiet-md-99.0.0-macos-x86_64.zip", "GjUIl9SPa5CJmv6cvRiXilWjKyTGcuAnZYAXWa8MfH9bqWxESYu4/wa2f1qOSWZsKNNtrtsQ2r9VjL8PNk/LDg=="),
-    ("quiet-md-99.0.0-windows-x64-setup.exe", "eufYxDk9CukTSPEeaoeMcgVauDpJis4/2ef0MLOBi87Xm3sRvwu7GcaXTxR5p3yosrrcmwKSb/frX7ew37EPDg=="),
-    ("quiet-md-99.0.0-x86_64.AppImage", "bR7dVffRIGbO0y0RBIpHtFqnhlADJcZF8fBkpYc0atxmO3ZIkbTXxITZJhHa+im0vx9rq7z9IcEftZXzGAe+Bg=="),
+    ("quiet-md-99.0.0-macos-arm64.zip", "bAHiTUUKtIl34nwY5tgroofqdZ9dc9iVsdjyR76pK2lkLAtAX2ouiSvKalNTDS8dpFjMhgQcUTtHBPD8GY5GDA=="),
+    ("quiet-md-99.0.0-macos-x86_64.zip", "6mojTXmPPtY0/fWjtBqLKwjhYh0///gVKPJuynYLWntUnIh9zckQ3scufUOS6spy4/LyvILQNrw2DzV5GePHBA=="),
+    ("quiet-md-99.0.0-windows-x64-setup.exe", "07LE+ePcT7/Gohgrl63zO81FcqeVKVqqMFSxZ8nxY+QmZiphxTfGFIpC8pgepGorvxCEiSPQvuSYxvoxBGJiBQ=="),
+    ("quiet-md-99.0.0-windows-arm64-setup.exe", "xwyC9MxWLj1kN2mEZNAeHE6LidNMVV5h9NRZ49pVH/tIs12dEPzW2XRjcP8lLNHNrz+Uc6n2sqE3EAUU5SJuCQ=="),
+    ("quiet-md-99.0.0-x86_64.AppImage", "zr/P/9Yl7t8+uIAiKCGkE5B5fhQGH5NsDJucQilvaUYfsAcPDcGq5zvFkUK/TsZDgJzQWqe6XzocM5w29HxaAQ=="),
 ];
 
 fn update_signature(name: &str) -> Option<String> {
@@ -555,4 +556,18 @@ fn serve_update(name: &str, signature: &str) -> std::io::Result<String> {
         }
     });
     Ok(base)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The throwaway key signs a package for every platform that updates itself, or its self-test can't pass.
+    #[test]
+    fn every_platform_has_a_test_signature() {
+        let key = minisign_verify::PublicKey::from_base64(super::UPDATE_KEY).unwrap();
+        for p in ["macos-arm64", "macos-x86_64", "windows-x64", "windows-arm64", "linux-x86_64"] {
+            let name = crate::update::package_name(super::UPDATE_VERSION, p);
+            let signature = super::update_signature(&name).unwrap_or_else(|| panic!("no signature for {name}"));
+            assert!(crate::update::signed(super::UPDATE_PACKAGE, &signature, &name, &key), "{name}");
+        }
+    }
 }

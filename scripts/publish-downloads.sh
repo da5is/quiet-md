@@ -97,7 +97,7 @@ platforms = dict(p.split("=", 1) for p in platform_min.split())
 for v in [min_version, *platforms.values()]:
     if v and not version.match(v): sys.exit(f"Not a version: {v}")
 for p in platforms:
-    if p not in ("macos-arm64", "macos-x86_64", "windows-x64", "linux-x86_64"): sys.exit(f"Unknown platform: {p}")
+    if p not in ("macos-arm64", "macos-x86_64", "windows-x64", "windows-arm64", "linux-x86_64"): sys.exit(f"Unknown platform: {p}")
 policy = {"min_version": min_version, "platforms": platforms, "message_zh": zh, "message_en": en,
           "issued": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 sys.stdout.write(json.dumps(policy, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
@@ -105,10 +105,12 @@ PYTHON
   echo "Policy: $(cat "$body")"
   [ -z "${MIN_VERSION:-}${PLATFORM_MIN:-}" ] && echo "(no version required: this clears the forced update)"
   newer() { python3 -c 'import sys; p=lambda v:[int(x) for x in v.split(".")]; a,b=p(sys.argv[1]),p(sys.argv[2]); n=max(len(a),len(b)); sys.exit(0 if a+[0]*(n-len(a))>b+[0]*(n-len(b)) else 1)' "$1" "$2"; }
-  for platform in macos-arm64 macos-x86_64 windows-x64 linux-x86_64; do
+  for platform in macos-arm64 macos-x86_64 windows-x64 windows-arm64 linux-x86_64; do
     need=$(sed -n "s/.*$platform=\([0-9.]*\).*/\1/p" <<<"${PLATFORM_MIN:-}"); need=${need:-${MIN_VERSION:-}}
     [ -n "$need" ] || continue
     have=$(curl -sf "$host/latest/update-$platform.json?check=$RANDOM" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' || true)
+    # Windows on ARM has packages only once a release carries them; until then no policy waits for it.
+    if [ -z "$have" ] && [ "$platform" = windows-arm64 ] && [ "$(curl -s -o /dev/null -w '%{http_code}' "$host/latest/update-$platform.json?check=$RANDOM")" = 404 ]; then echo "$platform: no packages published yet; skipped"; continue; fi
     [ -n "$have" ] || { echo "Could not read latest/update-$platform.json" >&2; [ -n "${DRY_RUN:-}" ] && continue; exit 1; }
     if newer "$need" "$have"; then echo "$platform: latest is $have, older than the required $need; publish the packages first" >&2; exit 1; fi
     echo "$platform: copies before $need update to $have"
@@ -136,11 +138,13 @@ for file in "$@"; do
     quiet-md-*-macos-arm64.zip) platform=macos-arm64; latest=quiet-md-macos-arm64.zip; type=application/zip ;;
     quiet-md-*-macos-x86_64.zip) platform=macos-x86_64; latest=quiet-md-macos-x86_64.zip; type=application/zip ;;
     quiet-md-*-windows-x64-setup.exe) platform=windows-x64; latest=quiet-md-windows-x64-setup.exe; type=application/vnd.microsoft.portable-executable ;;
+    quiet-md-*-windows-arm64-setup.exe) platform=windows-arm64; latest=quiet-md-windows-arm64-setup.exe; type=application/vnd.microsoft.portable-executable ;;
     quiet-md-*-x86_64.AppImage) platform=linux-x86_64; latest=quiet-md-x86_64.AppImage; type=application/octet-stream ;;
     # Android's signed APK (packaging/android/apk.sh): a download only, the app has no updater there.
     quiet-md-*-android-arm64.apk) platform=; latest=quiet-md-android-arm64.apk; type=application/vnd.android.package-archive ;;
     # Windows' portable ZIP (#565) and the Debian package (#651): downloads only, neither updates itself.
     quiet-md-*-windows-x64-portable.zip) platform=; latest=quiet-md-windows-x64-portable.zip; type=application/zip ;;
+    quiet-md-*-windows-arm64-portable.zip) platform=; latest=quiet-md-windows-arm64-portable.zip; type=application/zip ;;
     quiet-md_*_amd64.deb) platform=; latest=quiet-md_amd64.deb; type=application/vnd.debian.binary-package ;;
     *) echo "Unrecognised package name: $name" >&2; exit 1 ;;
   esac

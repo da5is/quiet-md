@@ -564,6 +564,7 @@ fn check_policy(cx: &mut App) {
 /// that is with 自动检查更新 on (#771). Kept: only the day of the last ping the server answered, so a
 /// failed one is sent again an hour later and never twice.
 fn active_ping(base: &str, platform: &str) {
+    if crate::crash::build_is_silent() { return }
     let file = active_file();
     let today = (fdl_core::time::now() / 86400) as i64;
     let last = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<i64>().ok());
@@ -675,6 +676,7 @@ pub(crate) fn platform() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) { Some("macos-arm64") }
     else if cfg!(all(target_os = "macos", target_arch = "x86_64")) { Some("macos-x86_64") }
     else if cfg!(all(target_os = "windows", target_arch = "x86_64")) { Some("windows-x64") }
+    else if cfg!(all(target_os = "windows", target_arch = "aarch64")) { Some("windows-arm64") }
     else if cfg!(all(target_os = "linux", target_arch = "x86_64")) { Some("linux-x86_64") }
     else { None }
 }
@@ -1468,6 +1470,13 @@ mod tests {
     use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
+    /// Every desktop system and processor packages are made for can update itself.
+    #[test]
+    fn every_packaged_build_has_an_update_platform() {
+        let packaged = cfg!(any(target_os = "macos", target_os = "windows", all(target_os = "linux", target_arch = "x86_64")));
+        assert_eq!(super::platform().is_some(), packaged, "{:?}", super::platform());
+    }
+
     #[test]
     fn versions_compare_numerically() {
         assert!(newer("0.1.10", "0.1.9"));
@@ -1707,6 +1716,10 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         let windows = manifest("0.2.0", "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-windows-x64-setup.exe", "quiet-md-0.2.0-windows-x64-setup.exe");
         assert_eq!(validate(&windows, "windows-x64", false), Ok(()));
         assert!(validate(&windows, "macos-arm64", false).is_err());
+        // Windows on ARM takes its own package, never the x64 one (nor the other way round).
+        let arm = manifest("0.2.0", "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-windows-arm64-setup.exe", "quiet-md-0.2.0-windows-arm64-setup.exe");
+        assert_eq!(validate(&arm, "windows-arm64", false), Ok(()));
+        assert!(validate(&arm, "windows-x64", false).is_err() && validate(&windows, "windows-arm64", false).is_err());
         let linux = manifest("0.2.0", "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-x86_64.AppImage", "quiet-md-0.2.0-x86_64.AppImage");
         assert_eq!(validate(&linux, "linux-x86_64", false), Ok(()));
         assert!(validate(&linux, "windows-x64", false).is_err());

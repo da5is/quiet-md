@@ -51,7 +51,7 @@
 
 const HOST = 'download.quiet.md', SITE = 'quiet.md';
 const CRAWLER = /bot|crawl|spider|slurp|curl|wget|python|go-http|java\/|headless|preview|monitor|scan/i;
-const PLATFORMS = { 'macos-arm64.dmg': 'macos-arm64', 'macos-arm64.zip': 'macos-arm64', 'windows-x64-setup.exe': 'windows-x64', 'macos-x86_64.dmg': 'macos-x86_64', 'macos-x86_64.zip': 'macos-x86_64', 'x86_64.AppImage': 'linux-x86_64' };
+const PLATFORMS = { 'macos-arm64.dmg': 'macos-arm64', 'macos-arm64.zip': 'macos-arm64', 'windows-x64-setup.exe': 'windows-x64', 'windows-arm64-setup.exe': 'windows-arm64', 'macos-x86_64.dmg': 'macos-x86_64', 'macos-x86_64.zip': 'macos-x86_64', 'x86_64.AppImage': 'linux-x86_64' };
 const PAGE = 5000; // Bound each analytics response; split full windows below.
 
 export default {
@@ -97,7 +97,7 @@ export default {
 
 // The release a computer would update to: its platform's update manifest (src/update.rs, BASE),
 // as Cloudflare's cache keeps it for an hour. None for a platform without packages.
-const UPDATE_PLATFORMS = { 'macos/aarch64': 'macos-arm64', 'macos/x86_64': 'macos-x86_64', 'windows/x86_64': 'windows-x64', 'linux/x86_64': 'linux-x86_64' };
+const UPDATE_PLATFORMS = { 'macos/aarch64': 'macos-arm64', 'macos/x86_64': 'macos-x86_64', 'windows/x86_64': 'windows-x64', 'windows/aarch64': 'windows-arm64', 'linux/x86_64': 'linux-x86_64' };
 export function updatePlatform(os, arch) { return UPDATE_PLATFORMS[`${os}/${arch}`] ?? null; }
 async function latestFor(os, arch) {
   const platform = updatePlatform(os, arch);
@@ -316,13 +316,13 @@ async function run(env, source, day, f) {
 /// What a request to download.quiet.md is: a manifest, a package, or noise (null).
 /// A re-upload goes to v<x.y.z>-r<n>/ (published packages are cached as immutable), counted as x.y.z.
 export function classify(path, userAgent) {
-  let m = path.match(/^\/latest\/a\/(macos-arm64|macos-x86_64|windows-x64|linux-x86_64)\/((?=[dwm])d?w?m?)\/policy\.json$/);
+  let m = path.match(/^\/latest\/a\/(macos-arm64|macos-x86_64|windows-(?:x64|arm64)|linux-x86_64)\/((?=[dwm])d?w?m?)\/policy\.json$/);
   if (m) return { kind: 'active', platform: m[1], flags: m[2] };
   m = path.match(/^\/latest\/update-(.+)\.json$/);
   if (m) return { kind: 'check', platform: m[1] };
-  m = path.match(/^\/latest\/quiet-md-(macos-arm64\.(?:dmg|zip)|macos-x86_64\.(?:dmg|zip)|windows-x64-setup\.exe|x86_64\.AppImage)$/);
+  m = path.match(/^\/latest\/quiet-md-(macos-arm64\.(?:dmg|zip)|macos-x86_64\.(?:dmg|zip)|windows-(?:x64|arm64)-setup\.exe|x86_64\.AppImage)$/);
   if (m) return { kind: 'download', platform: PLATFORMS[m[1]], version: 'latest', channel: 'cdn' };
-  m = path.match(/^\/v(\d+\.\d+\.\d+)(?:-r\d+)?\/quiet-md-(\d+\.\d+\.\d+)-(macos-arm64\.(?:dmg|zip)|macos-x86_64\.(?:dmg|zip)|windows-x64-setup\.exe|x86_64\.AppImage)$/);
+  m = path.match(/^\/v(\d+\.\d+\.\d+)(?:-r\d+)?\/quiet-md-(\d+\.\d+\.\d+)-(macos-arm64\.(?:dmg|zip)|macos-x86_64\.(?:dmg|zip)|windows-(?:x64|arm64)-setup\.exe|x86_64\.AppImage)$/);
   if (m && m[1] === m[2]) return { kind: 'download', platform: PLATFORMS[m[3]], version: m[1], channel: /^curl\//.test(userAgent || '') ? 'update' : 'cdn' };
   return null;
 }

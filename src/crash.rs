@@ -39,9 +39,13 @@ fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// A build made to send nothing to Quiet's own servers (crash reports, usage, the daily ping): a fork's packages
+/// (.github/workflows/windows.yml), whose crashes would be read against another build's symbols of the same version.
+pub(crate) fn build_is_silent() -> bool { option_env!("QUIET_BUILD_NO_TELEMETRY").is_some_and(|v| !v.is_empty()) }
+
 /// Whether records may be sent: the switch on, and a real copy in real use.
 pub(crate) fn on() -> bool {
-    if cfg!(any(target_family = "wasm", target_os = "ios")) { return false }
+    if cfg!(any(target_family = "wasm", target_os = "ios")) || build_is_silent() { return false }
     let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
     if set("DO_NOT_TRACK") || set("QUIET_NO_TELEMETRY") || set("QUIET_NO_CRASH_REPORTS") || set("CI") { return false }
     if !testing() {

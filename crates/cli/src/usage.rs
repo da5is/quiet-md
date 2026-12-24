@@ -48,6 +48,8 @@ fn set(v: &str) -> bool { !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("
 /// Why counting is off, if it is; the file's own switch aside.
 fn blocked() -> Option<&'static str> {
     let env = |k: &str| std::env::var(k).is_ok_and(|v| set(&v));
+    // A fork's packages (src/crash.rs, `build_is_silent`).
+    if option_env!("QUIET_BUILD_NO_TELEMETRY").is_some_and(|v| !v.is_empty()) { return Some("this build sends none"); }
     if env("DO_NOT_TRACK") { return Some("DO_NOT_TRACK is set"); }
     if env("QUIET_NO_TELEMETRY") { return Some("QUIET_NO_TELEMETRY is set"); }
     if env("CI") { return Some("running in CI"); }

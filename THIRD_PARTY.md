@@ -977,7 +977,7 @@ pele-rs, Pele and Mermaid use the MIT terms quoted under Excalidraw above, with 
 
 ## Windows runtime
 
-The Windows installer includes an unmodified Microsoft Visual C++ Runtime, `vcruntime140.dll`, copied from the Visual Studio x64 Redistributable directory. Microsoft's redistribution terms govern this DLL separately from Quiet's MIT license. The source repository does not contain the binary. See [Visual Studio 2022 Redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
+The Windows installers and portable ZIPs include the unmodified Microsoft Visual C++ Runtime files Quiet loads (`vcruntime140.dll`, and on x64 `vcruntime140_1.dll`), copied from the Visual Studio Redistributable directory of the package's architecture (x64 or ARM64). Microsoft's redistribution terms govern these DLLs separately from Quiet's MIT license. The source repository does not contain the binary. See [Visual Studio 2022 Redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
 
 ## Fonts
 

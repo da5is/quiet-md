@@ -2,7 +2,7 @@
 # fresh folder (spaces and CJK in its path, as users' have), runs the app's
 # built-in checks (src/selftest.rs) on a temporary library, then uninstalls
 # and checks the program is gone. Never touches the real library. Usage:
-#   scripts/self-test-windows.ps1 -Installer <quiet-md-…-windows-x64-setup.exe> [-Output <dir>]
+#   scripts/self-test-windows.ps1 -Installer <quiet-md-…-windows-<arch>-setup.exe> [-Output <dir>]
 # The output dir gets report.json, logs, the install log and, for a failed
 # scenario, its screenshot. Exit code 0: every scenario passed.
 param(

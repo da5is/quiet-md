@@ -1,43 +1,69 @@
-name: Windows release builds
+name: Windows packages
 
+# Windows packages by hand (docs/RELEASE.md, step 5): the installer and portable ZIP, installed and self-tested
+# on the processor they are for. ARM64 unless told otherwise: ci.yml's full run makes and tests the x64 ones.
 on:
   workflow_dispatch:
-  push:
-    branches: ['release/**']
+    inputs:
+      arch:
+        description: Which packages to build
+        type: choice
+        options: [arm64, x64, both]
+        default: arm64
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.arch }}
+  cancel-in-progress: true
+
 jobs:
   package:
-    name: Windows ${{ matrix.arch }}
+    name: Package ${{ matrix.arch }}
     runs-on: windows-2022
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            tools: x86.x64
-          - arch: arm64
-            tools: ARM64
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x64"]' || format('["{0}"]', inputs.arch)) }}
+    env:
+      # Google sign-in's desktop secret (signin.rs), as ci.yml's Linux job builds it in.
+      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+      # The commit a crash report names (src/crash.rs).
+      QUIET_COMMIT: ${{ github.sha }}
+      # A fork's packages report nothing to Quiet's servers (src/crash.rs, `build_is_silent`).
+      QUIET_BUILD_NO_TELEMETRY: ${{ github.repository != 's1dashu/quiet-md' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Say when Google sign-in is left out
+        if: env.QUIET_GOOGLE_DESKTOP_SECRET == ''
+        shell: bash
+        run: echo "::warning::QUIET_GOOGLE_DESKTOP_SECRET is not set, so Google sign-in won't work in these packages. Not for a release."
       - name: Install ARM64 Rust target
         if: matrix.arch == 'arm64'
         run: rustup target add aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-dist-${{ matrix.arch }}
+          # A branch's cache serves that branch alone, and pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build installer and portable ZIP
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.${{ matrix.tools }} -property installationPath
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.${{ matrix.arch == 'arm64' && 'ARM64' || 'x86.x64' }} -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=${{ matrix.arch }} -host_arch=x64'
           & scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+      # The exe and its .pdb, for scripts/upload-symbols.sh at a release (crash reports' stacks); never published.
+      - name: Collect debug symbols
+        shell: pwsh
+        run: |
+          $bin = if ('${{ matrix.arch }}' -eq 'arm64') { 'target/aarch64-pc-windows-msvc/dist' } else { 'target/dist' }
+          New-Item -ItemType Directory -Force symbols | Out-Null
+          Copy-Item $bin/quiet_md.exe, $bin/quiet_md.pdb symbols
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-${{ matrix.arch }}-package
@@ -46,3 +72,53 @@ jobs:
             dist/windows/unsigned/*-windows-${{ matrix.arch }}-portable.zip*
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-${{ matrix.arch }}-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 90
+
+  # The installer as shipped, end to end (src/selftest.rs), on the processor it is for.
+  self-test:
+    name: Self-test ${{ matrix.arch }}
+    needs: package
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x64"]' || format('["{0}"]', inputs.arch)) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-${{ matrix.arch }}-package
+          path: package
+      - name: Install, self-test, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem package -Recurse -Filter 'quiet-md-*-windows-${{ matrix.arch }}-setup.exe' | Select-Object -First 1
+          & scripts/self-test-windows.ps1 -Installer $setup.FullName -Output self-test/windows-${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { throw 'Release self-test failed' }
+      # The ZIP as someone unpacks it: the runtime it needs is beside the programs, and they start.
+      - name: Run the portable ZIP
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem package -Recurse -Filter 'quiet-md-*-windows-${{ matrix.arch }}-portable.zip' | Select-Object -First 1
+          Expand-Archive $zip.FullName portable
+          $want = if ('${{ matrix.arch }}' -eq 'x64') { 'vcruntime140.dll', 'vcruntime140_1.dll' } else { 'vcruntime140.dll' }
+          foreach ($dll in $want) { if (!(Test-Path "portable/$dll")) { throw "the ZIP has no $dll" } }
+          $env:QUIET_NO_TELEMETRY = '1'
+          $version = & portable/quiet.exe version
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^quiet \d') { throw "quiet.exe version printed: $version" }
+          Write-Output $version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: self-test-windows-${{ matrix.arch }}
+          path: |
+            self-test/
+            !self-test/**/文档库 Library/
+          if-no-files-found: ignore
+          retention-days: 7

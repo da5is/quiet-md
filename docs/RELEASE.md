@@ -10,6 +10,7 @@ Secrets (signing identities, notary and API keys, the minisign key's password, O
 |---|---|---|
 | macOS arm64, x86_64 | `quiet-md-<v>-macos-<arch>.dmg` (download) and `.zip` (in-app update only) | the maintainer's Mac, `scripts/release.sh` |
 | Windows x64 | `quiet-md-<v>-windows-x64-setup.exe` (Inno Setup, `packaging/windows/quiet-md.iss`) and `-portable.zip` | a Windows machine (cross-compiling stalls on `ring`) |
+| Windows ARM64 (when the maintainer includes it) | `quiet-md-<v>-windows-arm64-setup.exe` and `-portable.zip` | CI, by hand: `gh workflow run windows.yml --ref release/<v>` |
 | Linux x86_64 | AppImage, its `.zsync`, `.deb` | CI (`gh run download <run> -n linux-x86_64-packages`) |
 | Android arm64 | `quiet-md-<v>-android-arm64.apk` (download only, no update manifest) | `packaging/android/apk.sh` |
 | Arch Linux | `quiet-md-bin-<v>-1-x86_64.pkg.tar.zst` | CI, `.github/workflows/aur.yml`, after the GitHub release is out |
@@ -66,6 +67,8 @@ MACOS_TARGET=x86_64-apple-darwin SIGNING_IDENTITY=… NOTARY_KEY_ID=… NOTARY_I
 - Build on Windows from a `git archive` of the release sha (zip it: Windows' `tar` can't unpack the guides whose names hold a full-width colon; afterwards check the file count against `git ls-files | wc -l`, and touch every file's time so the shared target rebuilds the workspace crates). Set `QUIET_COMMIT=<40-char sha>` and `QUIET_GOOGLE_DESKTOP_SECRET` (piped, never written to disk) before compiling; package with Inno Setup.
 - **Installer acceptance:** a clean install, an upgrade over an older version with a library in an older format and pinned pages, the PATH option, launch, sync sign-in reaching Google. GUI steps run through an interactive scheduled task, since an ssh session's programs run in session 0.
 - Copy the exe and its `.sha256` back and check them; upload the symbols: `scripts/upload-symbols.sh <v> windows-x86_64 quiet_md.exe quiet_md.pdb`.
+- **ARM64:** `gh workflow run windows.yml --ref release/<v>` cross-compiles on an x64 runner, then installs and self-tests the package on Windows on ARM. It needs the `QUIET_GOOGLE_DESKTOP_SECRET` repository secret; the run warns without it, and such a package must not ship. Take `windows-arm64-package` from the run, and `windows-arm64-symbols` for `scripts/upload-symbols.sh <v> windows-aarch64 quiet_md.exe quiet_md.pdb`. Publishing the setup.exe (step 9) writes `latest/update-windows-arm64.json`, which ARM64 copies update from: once one release has ARM64 packages, every later one needs them.
+- The packaging script puts the C++ runtime files the programs load beside them (x64: `vcruntime140_1.dll` too) and stops when one is missing.
 - The installer is not code-signed yet, so some antivirus products flag it (#822).
 
 ## 6. Linux and Android
@@ -86,7 +89,7 @@ gh release upload v<v> <file> …        # one at a time when there are many; ch
 ```
 
 - A short sha gets a 422.
-- Attachments: the eight packages (two DMGs, two zips, the Windows installer and portable zip, the AppImage, the `.deb`), each with its `.sha256` and `.minisig`, `SHA256SUMS` (all eight) and `SHA256SUMS.minisig`, and the AppImage's `.zsync` (#741; its name must match the AppImage's). Publishing the release adds the Arch package (step 9).
+- Attachments: the eight packages (two DMGs, two zips, the Windows installer and portable zip, the AppImage, the `.deb`), each with its `.sha256` and `.minisig`, `SHA256SUMS` (all of them; ten with Windows ARM64) and `SHA256SUMS.minisig`, and the AppImage's `.zsync` (#741; its name must match the AppImage's). Publishing the release adds the Arch package (step 9).
 - Sign with `minisign -S -s <key> -m <file> -x <file>.minisig -t <file name>`; the key's password comes from the keychain.
 
 An agent stops here and reports the draft (notes, attachments, test results, anything blocked) unless the maintainer has said to publish.
@@ -94,7 +97,7 @@ An agent stops here and reports the draft (notes, attachments, test results, any
 ## 9. Publish
 
 1. Publish the draft on GitHub.
-2. `DRY_RUN=1 scripts/publish-downloads.sh <arm64 dmg> <arm64 zip> <x86_64 dmg> <x86_64 zip> <win exe> <AppImage> [apk]`, then without `DRY_RUN`. It uploads each package to `v<v>/` on download.quiet.md, signs it and writes `latest/update-<platform>.json` last, which is what makes installed copies update.
+2. `DRY_RUN=1 scripts/publish-downloads.sh <arm64 dmg> <arm64 zip> <x86_64 dmg> <x86_64 zip> <win exe> [win arm64 exe and zip] <AppImage> [apk]`, then without `DRY_RUN`. It uploads each package to `v<v>/` on download.quiet.md, signs it and writes `latest/update-<platform>.json` last, which is what makes installed copies update.
    - Packages under `v<v>/` are cached as immutable for a year: a published package is never replaced in place. To replace one, upload to a new folder (`v<v>-r1/`) and point `latest/update-*.json` at it. Never delete a published version's folder: rolling back downloads from it.
 3. AUR: publishing the release runs `.github/workflows/aur.yml`, which checks the AppImage's sha256 and signature, builds the package in an Arch container and attaches it to the release. `gh run list -w AUR` should be green; rerun with `gh workflow run aur.yml -f version=<v>` (`-f pkgrel=2` for the same version again).
 4. Cherry-pick the README and `assets/releases/<v>.md` commits back to main with `scripts/push-main.sh`.

@@ -59,9 +59,23 @@ try {
     Copy-Item $bin/quiet_md.exe $stage -Force
     Copy-Item $bin/quiet_shim.exe (Join-Path $stage 'quiet.exe') -Force
     if (!$env:VCToolsRedistDir) { throw 'Run from a Visual Studio developer shell to locate the C++ runtime' }
-    $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir "$Arch/Microsoft.VC*.CRT/vcruntime140.dll") | Select-Object -First 1
-    if (!$runtime) { throw "The redistributable $Arch vcruntime140.dll was not found" }
-    Copy-Item $runtime.FullName $stage -Force
+    # The C++ runtime's files the programs load, beside them: a computer without the Visual C++ redistributable has
+    # none, and Quiet doesn't start (x64 needs vcruntime140_1.dll too, for its C++ parts' exceptions; ARM64 doesn't).
+    $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir "$Arch/Microsoft.VC*.CRT") -Directory | Select-Object -First 1
+    if (!$crt) { throw "The redistributable $Arch C++ runtime was not found" }
+    $needed = foreach ($exe in 'quiet_md.exe', 'quiet.exe') {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$stage/$exe"))
+        [regex]::Matches($text, '(?i)\b(?:vcruntime|msvcp|concrt|vccorlib)140(?:_[a-z0-9_]+)?\.dll\b').Value | ForEach-Object { $_.ToLowerInvariant() }
+    }
+    $needed = @($needed | Sort-Object -Unique)
+    if ('vcruntime140.dll' -notin $needed) { throw "No C++ runtime found among the programs' imports: $needed" }
+    foreach ($dll in $needed) {
+        # What packaging/windows/quiet-md.iss and the portable ZIP take.
+        if ($dll -notlike 'vcruntime140*.dll') { throw "The programs need $dll, which the packages don't carry" }
+        if (!(Test-Path "$crt/$dll")) { throw "The redistributable $Arch $dll was not found" }
+        Copy-Item "$crt/$dll" $stage -Force
+    }
+    Write-Output "C++ runtime: $($needed -join ', ')"
     # Check both Cargo outputs before labeling the installer and portable ZIP.
     $machine = if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
     foreach ($exe in 'quiet_md.exe', 'quiet.exe') {
@@ -103,7 +117,7 @@ try {
     $zipName = "quiet-md-$version-windows-$Arch-portable.zip"
     $zipStage = Join-Path $stage 'portable'
     New-Item -ItemType Directory -Force $zipStage | Out-Null
-    Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
+    Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140*.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
     $marker = "Quiet keeps its settings, folder list, logs and caches in the data folder beside this file,`r`nnot in AppData. Delete this file to use AppData instead.`r`n"
     [System.IO.File]::WriteAllText((Join-Path $zipStage 'portable.txt'), $marker, [System.Text.Encoding]::ASCII)
     $zip = Join-Path $output $zipName

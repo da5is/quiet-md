@@ -4,7 +4,7 @@
 #
 #   scripts/upload-symbols.sh <version> <os>-<arch> <file>...
 #     macos-aarch64 / macos-x86_64: the dSYM zip scripts/release.sh leaves (dSYM-quiet-md-…zip) or a quiet_md.dSYM folder
-#     windows-x86_64: quiet_md.exe and quiet_md.pdb from target\dist
+#     windows-x86_64 / windows-aarch64: quiet_md.exe and quiet_md.pdb from target\dist (ARM64: windows.yml's symbols)
 #     linux-x86_64:   quiet_md (as built, before the AppImage strips it) and quiet_md.dwp
 #     android-aarch64: libquiet_md.so before stripping
 # Stored as <version>/<os>-<arch>/<name>; DRY_RUN=1 only prints.

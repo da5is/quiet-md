@@ -41,6 +41,17 @@ fn params(line: &str) -> HashMap<String, String> {
     out
 }
 
+/// The C++ runtime goes in whole: x64 needs `vcruntime140_1.dll` beside `vcruntime140.dll`, or Quiet doesn't start on
+/// a computer without the redistributable. The packaging script puts what the programs load beside them, for both.
+#[test]
+fn windows_packages_carry_the_whole_runtime() {
+    let secs = sections(include_str!("../packaging/windows/quiet-md.iss"));
+    let runtime: Vec<_> = secs["files"].iter().map(String::as_str).map(params).filter(|p| p["source"].contains("vcruntime")).collect();
+    assert!(matches!(&runtime[..], [p] if p["source"] == r"{#AppSource}\vcruntime140*.dll" && p["destdir"] == "{app}"), "{runtime:?}");
+    let script = include_str!("../scripts/package-windows.ps1");
+    assert!(script.contains("$stage/vcruntime140*.dll") && !script.contains("$stage/vcruntime140.dll"), "the portable ZIP");
+}
+
 #[test]
 fn windows_installer_tasks_control_start_menu_and_context_menu() {
     let script = include_str!("../packaging/windows/quiet-md.iss");
