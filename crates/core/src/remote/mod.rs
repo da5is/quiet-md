@@ -211,6 +211,7 @@ pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.split('/').all(|p| {
             !p.is_empty() && p != "." && p != ".." && !p.ends_with(['.', ' '])
+                && !crate::library_paths::device_name(p)
                 && !p.chars().any(|c| matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
         })
 }

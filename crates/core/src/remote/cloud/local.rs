@@ -1030,6 +1030,10 @@ impl Folder for Gate<'_> {
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.write(path, bytes) }
     fn remove(&self, path: &str) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.remove(path) }
     fn exists(&self, path: &str) -> bool { self.inner.exists(path) }
+    fn respell(&self, from: &str, to: &str) -> Result<()> {
+        if self.hidden.iter().any(|h| h.strip_prefix(from).is_some_and(|r| r.is_empty() || r.starts_with('/'))) { return Err(Error::Other(GATED.into())) }
+        self.inner.respell(from, to)
+    }
 }
 
 fn absorb(all: &mut Outcome, o: Outcome) {
@@ -1570,6 +1574,7 @@ impl Folder for Borrowing<'_> {
         self.inner.remove(path)
     }
     fn exists(&self, path: &str) -> bool { self.borrowed(path).is_some() || self.inner.exists(path) }
+    fn respell(&self, from: &str, to: &str) -> Result<()> { self.inner.respell(from, to) }
 }
 
 impl Borrowing<'_> {

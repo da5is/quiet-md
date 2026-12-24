@@ -127,6 +127,9 @@ pub trait Folder {
     fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> { self.write(path, bytes) }
     /// The files of a batch written with [`write_batched`](Self::write_batched) pushed to the disk together.
     fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
+    /// The file or folder `from` spelled `to`, which the disk takes for the same name (`work` → `Work`), with all
+    /// that is in it; only the last part differs. An error leaves it as it was ([`settle_spelling`] goes on without).
+    fn respell(&self, from: &str, _to: &str) -> Result<()> { Err(Error::Local(format!("{from}: can't be respelled"))) }
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
         let mut all = vec![];
         fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
@@ -190,6 +193,8 @@ impl Folder for Dir {
     }
 
     fn remove(&self, path: &str) -> Result<()> { crate::library_files::remove(&self.0, path).map_err(Error::Local) }
+
+    fn respell(&self, from: &str, to: &str) -> Result<()> { crate::library_files::respell(&self.0, from, to).map_err(Error::Local) }
 
     fn exists(&self, path: &str) -> bool {
         self.0.join(path).fs_exists() || self.0.join(crate::library_files::stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
@@ -666,7 +671,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.missing.retain(|p, m| remote_files.get(p) == Some(&m.sha) && !ours.contains_key(p));
     state.strikes.retain(|p, _| remote_files.contains_key(p));
     for (p, m) in &state.missing { if !m.due(now) { theirs.remove(p); } }
-    let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;
+    let mut remote_moves = settle_spelling(folder, state, &mut base, &mut ours, &mut theirs, &mut times, out);
+    remote_moves.extend(follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?);
 
     let first = state.commit.is_none();
     let paths: BTreeSet<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
@@ -746,6 +752,13 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let mut kept: Vec<String> = vec![];
     let overwritten = std::cell::OnceCell::new();
     let (mut written, mut written_bytes) = (0u64, 0u64);
+    // The names more than one of the remote's files has where case doesn't count (`Todo.md`, `todo.md`), for a disk
+    // that keeps one of them.
+    let twins = std::cell::LazyCell::new(|| {
+        let (mut seen, mut twice) = (HashSet::new(), HashSet::new());
+        for p in theirs.keys() { let f = folded(p); if !seen.insert(f.clone()) { twice.insert(f); } }
+        twice
+    });
     for (i, (p, act)) in acts.into_iter().enumerate() {
         // Between batches (none in hand), with something taken: stop here if asked, the next sync goes on.
         if written > 0 && known.is_empty() && matches!(act, Act::Take(Some(_))) && o.stop.is_some_and(|f| f()) {
@@ -767,6 +780,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
             state.save(dir)?;
         }
         match act {
+            // Another of the remote's files has this name on this disk (`Todo.md` is here, `todo.md` comes): writing it
+            // would put its contents in the other's place. It stays on the remote, left out here and named.
+            Act::Take(Some(sha)) if !ours.contains_key(&p) && twins.contains(&folded(&p)) && folder.exists(&p) => { known.remove(&sha); leave_out(state, p, sha) }
             Act::Take(Some(sha)) => {
                 written += 1;
                 written_bytes += sizes.get(&sha).copied().unwrap_or(0);
@@ -982,6 +998,71 @@ fn finish(dir: &Path, state: &State) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `path` as a disk that ignores case (Windows', the Mac's) compares names; NFC and NFD alike too, as the Mac's does.
+fn folded(path: &str) -> String { use unicode_normalization::UnicodeNormalization; path.nfc().collect::<String>().to_lowercase() }
+
+/// `p` left out here and named ([`State::missing`]): this disk has another of the remote's files under its name.
+fn leave_out(state: &mut State, p: String, sha: Sha) {
+    let tries = state.missing.get(&p).map_or(0, |m| m.tries) + 1;
+    let why = Why::Unwritable("another file has this name in other letter case".into());
+    state.missing.insert(p, Missing { sha, why, tries, at: crate::time::now_ms() });
+}
+
+/// Names that differ only in letter case, on a disk where they are one file (Windows, the Mac): without this a page
+/// the remote renamed `todo.md` → `Todo.md` was written under its new name, then removed under the old, the same
+/// file, and the next round took it as deleted here and deleted it everywhere. `exists` tells whether the disk takes
+/// two spellings for one, so elsewhere nothing changes. For each of the remote's files here under another spelling:
+///
+/// - two of the remote's share the name: the one here stays, the other is left out ([`leave_out`]);
+/// - spelled anew there (the base hasn't that spelling): the same here, folders too, whatever is in them;
+/// - spelled anew here, or a folder that can't be respelled (the remote has files under both spellings, or the disk
+///   refuses): the remote's file moves to the spelling here. Those moves are returned, from → to.
+fn settle_spelling(folder: &dyn Folder, state: &mut State, base: &mut BTreeMap<String, Sha>, ours: &mut BTreeMap<String, Sha>, theirs: &mut BTreeMap<String, Sha>, times: &mut HashMap<String, u64>, out: &mut Outcome) -> Vec<(String, String)> {
+    let odd: Vec<String> = theirs.keys().filter(|p| !ours.contains_key(*p)).cloned().collect();
+    let mut remote = vec![];
+    if odd.is_empty() || ours.is_empty() { return remote }
+    let mut here: HashMap<String, String> = ours.keys().map(|p| (folded(p), p.clone())).collect();
+    let old = std::cell::OnceCell::new();
+    for t in odd {
+        let f = folded(&t);
+        let Some(o) = here.get(&f).cloned().filter(|_| folder.exists(&t)) else { continue };
+        let mut at = o.clone();
+        if !theirs.contains_key(&o) && !base.contains_key(&t) {
+            let want: Vec<&str> = t.split('/').collect();
+            for k in 0..want.len() {
+                let is: Vec<&str> = at.split('/').collect();
+                if is.len() != want.len() || is[k] == want[k] { continue }
+                let (from, to) = (is[..=k].join("/"), want[..=k].join("/"));
+                let inside = format!("{from}/");
+                if theirs.contains_key(&from) || theirs.keys().any(|p| p.starts_with(&inside)) || folder.respell(&from, &to).is_err() { break }
+                let new = |p: &str| if p == from { Some(to.clone()) } else { p.strip_prefix(&inside).map(|r| format!("{to}/{r}")) };
+                for (p, n) in ours.keys().filter_map(|p| Some((p.clone(), new(p)?))).collect::<Vec<_>>() {
+                    if let Some(sha) = ours.remove(&p) { ours.insert(n.clone(), sha); }
+                    if let Some(at) = times.remove(&p) { times.insert(n.clone(), at); }
+                    if let Some(m) = state.mine.remove(&p) { state.mine.insert(n.clone(), m); }
+                    here.insert(folded(&n), n.clone());
+                    out.downloaded.extend([p, n]);
+                }
+                at = here[&f].clone();
+            }
+        }
+        // What was last synced under this name, in whichever spelling the remote no longer has.
+        let old: &HashMap<String, String> = old.get_or_init(|| base.keys().filter(|p| !theirs.contains_key(*p)).map(|p| (folded(p), p.clone())).collect());
+        if at != t && theirs.contains_key(&at) {
+            base.remove(&t);
+            if let Some(sha) = theirs.remove(&t) { leave_out(state, t, sha); }
+            continue
+        }
+        if at != t {
+            if let Some(sha) = theirs.remove(&t) { theirs.insert(at.clone(), sha); }
+            if let Some(m) = state.mine.remove(&t) { state.mine.insert(at.clone(), m); }
+            remote.push((t.clone(), at.clone()));
+        }
+        if !base.contains_key(&at) && let Some(b) = base.remove(&t).or_else(|| old.get(&f).and_then(|p| base.remove(p))) { base.insert(at, b); }
+    }
+    remote
 }
 
 /// Files one side moved unchanged since `base` (by contents: a file gone

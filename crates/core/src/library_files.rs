@@ -170,6 +170,16 @@ pub fn write(root: &Path, path: &str, bytes: &[u8], batched: bool) -> Result<(),
     if batched { crate::disk::write_atomic_with(&p, bytes, false, crate::disk::Flush::Ordered) } else { crate::disk::write_atomic(&p, bytes) }.map_err(|e| local(&p, e))
 }
 
+/// The file or folder `from` spelled `to`, on a disk that takes both for one name. Refused where they are two
+/// (a folder listing both), or when the disk keeps the old spelling.
+pub fn respell(root: &Path, from: &str, to: &str) -> Result<(), String> {
+    let (a, b) = (root.join(from), root.join(to));
+    let named = |p: &Path| vfs::read_dir(p.parent().unwrap_or(root)).into_iter().flatten().flatten().any(|e| Some(e.file_name().as_os_str()) == p.file_name());
+    if a.parent() != b.parent() || !named(&a) || named(&b) { return Err(local(&b, "not another spelling of it")) }
+    vfs::rename(&a, &b).map_err(|e| local(&a, e))?;
+    if named(&b) { Ok(()) } else { Err(local(&b, "kept its spelling")) }
+}
+
 /// The file at `path` gone, and folders left empty with it, unless they are to stay ([`FOLDER_MARK`]:
 /// written after the round's removals). A mark removed takes its folder if nothing but litter is left in it.
 pub fn remove(root: &Path, path: &str) -> Result<(), String> {

@@ -240,8 +240,8 @@ fn a_snapshot_is_the_tarball_unpacked() {
 
 #[test]
 fn unsafe_paths_are_not_written() {
-    for p in ["a.xml", "方案/方案.xml", ".assets/x.png", ".quiet/meta/d.json"] { assert!(safe_path(p), "{p}") }
-    for p in ["", "/etc/passwd", "../x.xml", "a/../../x", "a//b", "./a", "a\\b.xml", "c:x.xml", "a?.md", "trail. /x.md", "x.md."] { assert!(!safe_path(p), "{p}") }
+    for p in ["a.xml", "方案/方案.xml", ".assets/x.png", ".quiet/meta/d.json", "console.md", "com10.md", "com0.md", "a.con"] { assert!(safe_path(p), "{p}") }
+    for p in ["", "/etc/passwd", "../x.xml", "a/../../x", "a//b", "./a", "a\\b.xml", "c:x.xml", "a?.md", "trail. /x.md", "x.md.", "con.md", "NUL", "aux/a.md", "a/Com1.xml"] { assert!(!safe_path(p), "{p}") }
 }
 
 // ------------------------------------------------------------ curl

@@ -1235,3 +1235,202 @@ fn file_links_sync_as_their_files_and_stay_links() {
     // a link whose file is gone is not written over with a file of its own
     assert!(dir.write("失效.md", b"x").is_err() && crate::links::is_link(&lib.join("失效.md")));
 }
+
+// ------------------------------------------------------------ a disk that ignores case (Windows, the Mac)
+
+/// [`Dir`] as such a disk has it, on any system. `keeps`: a file written over keeps the spelling it had.
+struct Fold { dir: Dir, keeps: bool }
+
+impl Fold {
+    /// `path` as it is spelled on the disk, as far as it is there.
+    fn at(&self, path: &str) -> String {
+        path.split('/').fold(String::new(), |at, part| {
+            let there = std::fs::read_dir(self.dir.0.join(&at)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).find(|n| folded(n) == folded(part));
+            let part = there.unwrap_or_else(|| part.to_string());
+            if at.is_empty() { part } else { format!("{at}/{part}") }
+        })
+    }
+}
+
+impl Folder for Fold {
+    fn root(&self) -> Option<&Path> { self.dir.root() }
+    fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
+    fn read(&self, p: &str) -> Result<Vec<u8>> { self.dir.read(&self.at(p)) }
+    fn write(&self, p: &str, b: &[u8]) -> Result<()> {
+        let at = self.at(p);
+        self.dir.write(&at, b)?;
+        let new = match at.rsplit_once('/') { Some((d, _)) => format!("{d}/{}", p.rsplit('/').next().unwrap()), None => p.to_string() };
+        if !self.keeps && new != at && marked_folder(p).is_none() { std::fs::rename(self.dir.0.join(at), self.dir.0.join(new)).unwrap(); }
+        Ok(())
+    }
+    fn remove(&self, p: &str) -> Result<()> { self.dir.remove(&self.at(p)) }
+    fn exists(&self, p: &str) -> bool { self.dir.exists(&self.at(p)) }
+    fn respell(&self, from: &str, to: &str) -> Result<()> { self.dir.respell(from, to) }
+}
+
+/// `test` with a device whose disk ignores case: played, both ways it may name a file written over, and the
+/// real one where the tests run on such a disk (Windows, the Mac).
+fn on_a_case_blind_disk(test: impl Fn(&dyn Fn(&FakeRemote) -> Outcome, &Device)) {
+    for keeps in [Some(false), Some(true), None] {
+        let d = Device::new("Windows");
+        std::fs::write(d.root.join("probe"), "").unwrap();
+        let blind = d.root.join("PROBE").exists();
+        std::fs::remove_file(d.root.join("probe")).unwrap();
+        if keeps.is_none() && !blind { continue }
+        let sync_here = |remote: &FakeRemote| {
+            if !d.state.join(STATE).fs_exists() { State::new("o/r", "main").save(&d.state).unwrap() }
+            let (copy, message) = (|p: &str| copy_name("Windows", p), |_: &[String]| "Windows".to_string());
+            let mut o = Options::new(&copy, &message);
+            o.merger = &KeepBoth;
+            o.first = First::Merge;
+            let folder: Box<dyn Folder> = match keeps { Some(keeps) => Box::new(Fold { dir: d.folder(), keeps }), None => Box::new(d.folder()) };
+            sync(&*folder, remote, &d.state, &o).unwrap()
+        };
+        test(&sync_here, &d);
+    }
+}
+
+fn put(p: &str, s: &str) -> (String, Option<Vec<u8>>) { (p.into(), Some(s.as_bytes().to_vec())) }
+fn gone(p: &str) -> (String, Option<Vec<u8>>) { (p.into(), None) }
+fn there(r: &FakeRemote) -> BTreeMap<String, String> { r.files("main").into_iter().map(|(p, b)| (p, String::from_utf8(b).unwrap())).collect() }
+fn held(files: &[(&str, &str)]) -> BTreeMap<String, String> { files.iter().map(|(p, s)| (p.to_string(), s.to_string())).collect() }
+/// Both sides hold `files`, and go on holding them.
+fn settled(sync: &dyn Fn(&FakeRemote) -> Outcome, r: &FakeRemote, d: &Device, files: &[(&str, &str)]) {
+    for _ in 0..3 {
+        assert_eq!((d.files(), there(r)), (held(files), held(files)));
+        sync(r);
+    }
+    assert_eq!((d.files(), there(r)), (held(files), held(files)));
+}
+
+/// A page the remote renamed by its case alone was written, then removed under its old name, the same file here,
+/// and the next round deleted it everywhere.
+#[test]
+fn a_rename_of_case_alone_there_keeps_the_page() {
+    on_a_case_blind_disk(|sync, d| for (from, to) in [("todo.md", "Todo.md"), ("Todo.md", "todo.md")] { for text in ["a", "a, edited"] {
+        let r = FakeRemote::new();
+        for p in d.files().into_keys() { d.remove(&p) }
+        let _ = vfs::remove_file(d.state.join(STATE));
+        r.push("main", &[put(from, "a"), put("other.md", "x")], "1");
+        sync(&r);
+        r.push("main", &[gone(from), put(to, text)], "2");
+        sync(&r);
+        settled(sync, &r, d, &[(to, text), ("other.md", "x")]);
+    } });
+}
+
+#[test]
+fn a_folder_renamed_by_case_alone_there_keeps_its_pages() {
+    on_a_case_blind_disk(|sync, d| {
+        let r = FakeRemote::new();
+        r.push("main", &[put("work/a.md", "a"), put("work/deep/b.md", "b"), put("x.md", "x")], "1");
+        sync(&r);
+        // One not synced yet and one that never is: they go along.
+        d.write("work/new.md", "new");
+        std::fs::write(d.root.join("work/notes.txt"), "mine").unwrap();
+        r.push("main", &[gone("work/a.md"), gone("work/deep/b.md"), put("Work/a.md", "a"), put("Work/Deep/b.md", "b2")], "2");
+        sync(&r);
+        assert_eq!(std::fs::read_to_string(d.root.join("Work/notes.txt")).unwrap(), "mine");
+        std::fs::remove_file(d.root.join("Work/notes.txt")).unwrap();
+        settled(sync, &r, d, &[("Work/a.md", "a"), ("Work/Deep/b.md", "b2"), ("Work/new.md", "new"), ("x.md", "x")]);
+    });
+}
+
+#[test]
+fn a_rename_of_case_alone_here_goes_up_with_both_edits_kept() {
+    on_a_case_blind_disk(|sync, d| {
+        let r = FakeRemote::new();
+        r.push("main", &[put("todo.md", "a"), put("work/b.md", "b")], "1");
+        sync(&r);
+        std::fs::rename(d.root.join("todo.md"), d.root.join("Todo.md")).unwrap();
+        std::fs::rename(d.root.join("work"), d.root.join("Work")).unwrap();
+        // Changed there meanwhile: one, and a page made in the folder.
+        r.push("main", &[put("todo.md", "a, there"), put("work/c.md", "c")], "2");
+        sync(&r);
+        sync(&r);
+        settled(sync, &r, d, &[("Todo.md", "a, there"), ("Work/b.md", "b"), ("Work/c.md", "c")]);
+        // Changed on both sides: both texts are kept.
+        std::fs::rename(d.root.join("Todo.md"), d.root.join("TODO.md")).unwrap();
+        std::fs::write(d.root.join("TODO.md"), "mine").unwrap();
+        r.push("main", &[put("Todo.md", "theirs")], "3");
+        sync(&r);
+        sync(&r);
+        for files in [d.files(), there(&r)] { assert!(files.contains_key("TODO.md") && !files.contains_key("Todo.md"), "{files:?}") }
+        assert!(["mine", "theirs"].iter().all(|t| d.files().values().any(|v| v == t)), "{:?}", d.files());
+    });
+}
+
+/// Two of the remote's files with one name here: one is here, the other left out and named; neither is lost.
+#[test]
+fn two_names_that_differ_in_case_are_never_one_file() {
+    on_a_case_blind_disk(|sync, d| {
+        let r = FakeRemote::new();
+        r.push("main", &[put("Todo.md", "one"), put("todo.md", "two"), put("x.md", "x")], "1");
+        let both = held(&[("Todo.md", "one"), ("todo.md", "two"), ("x.md", "x")]);
+        for _ in 0..3 {
+            let o = sync(&r);
+            assert_eq!(o.missing.len(), 1, "{o:?}");
+            assert_eq!(there(&r), both);
+            assert_eq!(d.files(), held(&[("Todo.md", "one"), ("x.md", "x")]));
+            // Tried again when due: still left out.
+            let mut s = d.state();
+            for m in s.missing.values_mut() { m.at = 0; }
+            s.save(&d.state).unwrap();
+        }
+        // One made there beside a page already here, and an edit here.
+        r.push("main", &[put("X.md", "other")], "2");
+        d.write("x.md", "x, edited");
+        sync(&r);
+        assert_eq!(there(&r), held(&[("Todo.md", "one"), ("todo.md", "two"), ("x.md", "x, edited"), ("X.md", "other")]));
+        // The one here removed there: the other comes.
+        r.push("main", &[gone("Todo.md")], "3");
+        let mut s = d.state();
+        for m in s.missing.values_mut() { m.at = 0; }
+        s.save(&d.state).unwrap();
+        sync(&r);
+        sync(&r);
+        assert_eq!(d.files().get("todo.md").map(String::as_str), Some("two"), "{:?}", d.files());
+        assert_eq!(there(&r), held(&[("todo.md", "two"), ("x.md", "x, edited"), ("X.md", "other")]));
+    });
+}
+
+/// A state from before this fix, which holds both names for the one file here: nothing is deleted there.
+#[test]
+fn a_state_that_took_two_names_for_one_file_deletes_neither() {
+    on_a_case_blind_disk(|sync, d| {
+        let r = FakeRemote::new();
+        let commit = r.push("main", &[put("Todo.md", "one"), put("todo.md", "two")], "1");
+        d.write("todo.md", "two");
+        let mut s = State::new("o/r", "main");
+        s.commit = Some(commit);
+        s.files = [("Todo.md", "one"), ("todo.md", "two")].map(|(p, t)| (p.to_string(), blob_sha(t.as_bytes()))).into();
+        s.save(&d.state).unwrap();
+        for _ in 0..2 { sync(&r); }
+        assert_eq!(there(&r), held(&[("Todo.md", "one"), ("todo.md", "two")]));
+    });
+}
+
+/// Folders the remote has under both spellings: one folder here, every page of both in it, on both sides.
+#[test]
+fn folders_that_differ_in_case_come_together_here() {
+    on_a_case_blind_disk(|sync, d| {
+        let r = FakeRemote::new();
+        r.push("main", &[put("Work/a.md", "a"), put("work/b.md", "b")], "1");
+        for _ in 0..3 { sync(&r); }
+        settled(sync, &r, d, &[("Work/a.md", "a"), ("Work/b.md", "b")]);
+    });
+}
+
+/// Where case counts, two such names are two files, as before.
+#[test]
+fn names_that_differ_in_case_are_two_files_where_case_counts() {
+    let (r, d) = (FakeRemote::new(), Device::new("Linux"));
+    d.write("a.md", "1");
+    if d.root.join("A.md").exists() { return }
+    d.write("A.md", "2");
+    d.sync(&r);
+    assert_eq!(there(&r), held(&[("a.md", "1"), ("A.md", "2")]));
+    r.push("main", &[gone("a.md"), put("b.md", "1")], "2");
+    d.sync(&r);
+    assert_eq!(d.files(), held(&[("b.md", "1"), ("A.md", "2")]));
+}
