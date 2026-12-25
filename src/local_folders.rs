@@ -27,7 +27,7 @@ pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm
 #[cfg(test)]
 mod tests {
     /// What `Confirm::AddFolder` says, by its Chinese key.
-    const TEXTS: [&str; 4] = ["添加「{}」？", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
+    const TEXTS: [&str; 5] = ["添加「{}」？", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；这是 Obsidian 仓库，添加不会在里面放任何文件。", "添加"];
 
     #[test]
     fn every_language_asks_before_adding_a_big_folder() {

@@ -617,7 +617,8 @@ quiet folders rename NAME|PATH|KEY NEW | quiet folders order NAME|KEY…
 The top-level folders Quiet's sidebar lists on this computer (主页), as
 添加文件夹 / 从侧栏移除 in the app keep them: each line is name, path on disk,
 key, and `default` for the one new things go to. `add` opens a folder where it
-is (nothing is copied; a hidden .quiet folder is made in it); it must exist,
+is (nothing is copied; a hidden .quiet folder is made in it, or for an Obsidian
+vault in this computer's app data, the vault getting no file); it must exist,
 not be open already, not be inside one that is open, not hold one, and not be
 a disk's top, the home folder or a system folder. A folder with a great many
 files (dependencies and build output not counted) asks first, as the app does:

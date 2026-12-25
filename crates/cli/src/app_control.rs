@@ -70,7 +70,8 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             if !quiet_dir(&dir).exists() && !a.has("force") {
                 let why = match fdl_core::api::library::shown::survey(&dir) { Survey::Plain => None, Survey::Big => Some("holds a great many files") };
                 if let Some(why) = why {
-                    return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));
+                    let adds = if fdl_core::api::library::library_paths::apart(&dir).is_some() { "puts no files in it (an Obsidian vault)" } else { "adds a hidden .quiet folder" };
+                    return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and {adds}", dir.display())).hint("add --force to add it anyway"));
                 }
             }
             if a.has("dry-run") {

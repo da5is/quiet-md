@@ -198,6 +198,8 @@ pub fn initialize(root: &Path, chinese: bool) -> anyhow::Result<()> { seed(root,
 
 fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
     fs::create_dir_all(root)?;
+    // An Obsidian vault gets no file nobody made, a `.quiet/` least of all.
+    if fdl_core::library_paths::apart(root).is_some() { return Ok(()) }
     if seeded(root)? { return Ok(()); }
     // Copies of the app may share a library: two started together on a new
     // one seed it in turn. Released when `lock` drops.
@@ -271,6 +273,15 @@ pub(crate) fn keep_fresh(root: std::path::PathBuf) { FRESH.lock().unwrap_or_else
 #[cfg(test)]
 mod tests {
     use fdl_core::vfs::PathExt as _;
+    /// An Obsidian vault with no note yet is no empty folder to fill.
+    #[test]
+    fn a_vault_gets_no_guides() {
+        let root = fdl_core::vfs::TestDir::new("qmd-guides-vault");
+        fdl_core::vfs::create_dir_all(root.join(".obsidian")).unwrap();
+        super::seed(&root, false).unwrap();
+        assert_eq!(fdl_core::vfs::read_dir(&*root).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), [".obsidian"]);
+    }
+
     /// Guides go only into an empty folder: an existing library, even one whose
     /// documents were all deleted, is never refilled or overwritten.
     /// The guide documents under `root`, folders included.
