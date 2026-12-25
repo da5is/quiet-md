@@ -402,3 +402,41 @@ fn an_unsaved_page_is_not_put_in_the_vault() {
     assert!(v.open().warnings.is_empty(), "said once");
     let _ = id;
 }
+
+/// What Quiet keeps of a vault is that vault's: not of another one made where it was, nor lost to a link left there.
+#[test]
+fn a_new_vault_at_a_renamed_ones_path_is_its_own() {
+    let v = Vault::new("same-path");
+    let (at, away) = (v.0.join("Vault"), v.0.join("Away"));
+    let make = |text: &str| { crate::vfs::create_dir_all(at.join(".obsidian")).unwrap(); crate::vfs::write(at.join("A.md"), text).unwrap(); };
+    let open = |p: &Path| { let mut s = Store::open_at(p.to_path_buf()).unwrap(); s.list(); s };
+    make("first\n");
+    let mut s = open(&at);
+    let a = id_of(&mut s, "A.md");
+    s.delete(&a, None).unwrap();
+    let first = s.internal();
+    drop(s);
+    crate::vfs::rename(&at, &away).unwrap();
+    make("second\n");
+    let mut s = open(&at);
+    let second = s.internal();
+    assert!(second != first && s.list_trash().is_empty(), "the second vault has the first one's");
+    drop(s);
+    assert_eq!(open(&at).internal(), second, "found again");
+    // the first, where it is now
+    let mut s = open(&away);
+    assert_eq!((s.internal(), s.list_trash().len()), (first.clone(), 1));
+    s.restore(&a).unwrap();
+    assert_eq!((crate::vfs::read_to_string(away.join("A.md")).unwrap().as_str(), crate::vfs::read_to_string(at.join("A.md")).unwrap().as_str()), ("first\n", "second\n"));
+    s.delete(&a, None).unwrap();
+    drop(s);
+    // moved once more, a link left where it was: by either name the same
+    #[cfg(unix)]
+    {
+        let further = v.0.join("Further");
+        crate::vfs::rename(&away, &further).unwrap();
+        std::os::unix::fs::symlink(&further, &away).unwrap();
+        for p in [&further, &away] { let mut s = open(p); assert_eq!((s.internal(), s.list_trash().len()), (first.clone(), 1), "{}", p.display()); }
+    }
+    for d in [first, second] { let _ = crate::vfs::remove_dir_all(d); }
+}

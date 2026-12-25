@@ -78,20 +78,38 @@ fn file_id(root: &Path) -> Option<crate::file_ids::FileId> { crate::file_ids::of
 fn vaults(root: &Path) -> PathBuf { crate::app_dirs::kept_about(root).join("vaults") }
 fn whose(dir: &Path) -> Option<Whose> { serde_json::from_slice(&crate::vfs::read(dir.join(WHOSE)).ok()?).ok() }
 
+/// Whether the folder `dir` says it is about the vault at `at` (its real path, `id` the folder on the disk
+/// there). The same folder on the disk is the vault wherever it was; else the one at the path it names, by any
+/// spelling of it or a link left there, unless that is seen to be another folder now: a new vault where a
+/// renamed one was. None: it doesn't say (its note never written, or torn).
+fn about(dir: &Path, at: &Path, id: Option<&crate::file_ids::FileId>) -> Option<bool> {
+    let w = whose(dir)?;
+    let known = w.id.as_ref().zip(id);
+    if known.is_some_and(|(a, b)| a.same_file(b)) { return Some(true) }
+    // (a disk may come back under another number: then only when it was made tells)
+    let other = known.is_some_and(|(a, b)| (a.dev == b.dev && a.ino != b.ino) || a.born.zip(b.born).is_some_and(|(a, b)| a != b));
+    Some(!other && (w.path == at || real(&w.path) == at))
+}
+
 /// `apart`, from the disk. One a vault has had stays its own if `.obsidian/` goes (moved away by a sync for
 /// a moment): it never starts a `.quiet/` in the vault instead. The web keeps everything in the library,
 /// the only place there that lasts, and so does the layout before real folders.
 fn find_apart(root: &Path) -> Option<PathBuf> {
     if cfg!(target_family = "wasm") || (legacy(root) && !root.join(INTERNAL).join("format.json").fs_is_file()) { return None }
     let (all, at) = (vaults(root), real(root));
-    let own = all.join(&crate::hash::blob_sha(at.to_string_lossy().as_bytes())[..16]);
-    if own.join("format.json").fs_is_file() { return Some(own) }
-    vault_of(&at)?;
-    // Under another name: the vault was at another path when it was made.
     let id = file_id(&at);
-    let known = crate::vfs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).find(|d| whose(d).is_some_and(|w|
-        w.path == at || (!w.path.fs_exists() && w.id.zip(id.as_ref()).is_some_and(|(a, b)| a.same_file(b)))));
-    Some(known.unwrap_or(own))
+    let name = crate::hash::blob_sha(at.to_string_lossy().as_bytes())[..16].to_string();
+    let own = all.join(&name);
+    // One named by this path that doesn't say whose it is can only be this path's.
+    if own.join("format.json").fs_is_file() && about(&own, &at, id.as_ref()).unwrap_or(true) { return Some(own) }
+    // Under another name: the vault was at another path when it was made, or another vault's has this one's.
+    let known = crate::vfs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path())
+        .find(|d| d.extension().is_none() && d.join("format.json").fs_is_file() && about(d, &at, id.as_ref()) == Some(true));
+    if known.is_some() { return known }
+    vault_of(&at)?;
+    // (a name of its own, the same each time it is asked for until it is made)
+    let free = |d: &PathBuf| !d.fs_exists() || about(d, &at, id.as_ref()).unwrap_or(!d.join("format.json").fs_is_file());
+    std::iter::once(own).chain((2..).map(|n| all.join(format!("{name}-{n}")))).find(free)
 }
 
 /// The library at `root` is being opened: where Quiet's own files about it are, from now on. A
@@ -111,18 +129,19 @@ pub(crate) fn settle(root: &Path, warnings: &mut Vec<String>) -> std::io::Result
             let staged = dir.with_extension("tmp");
             let _ = crate::vfs::remove_dir_all(&staged);
             copy_kept(&old, &staged, true, warnings)?;
+            note_whose(&staged, at.clone())?;
             let _ = crate::vfs::remove_dir_all(&dir);
             crate::vfs::rename(&staged, &dir)?;
         }
         crate::vfs::create_dir_all(&dir)?;
     }
-    if whose(&dir).is_none_or(|w| w.path != at) { note_whose(&dir, at)?; }
+    if whose(&dir).is_none_or(|w| w.path != at || file_id(&at).is_some_and(|now| !w.id.is_some_and(|was| was.same_file(&now)))) { note_whose(&dir, at)?; }
     Ok(dir)
 }
 
 fn note_whose(dir: &Path, at: PathBuf) -> std::io::Result<()> {
     let w = Whose { id: file_id(&at), path: at };
-    crate::disk::write_cache(&dir.join(WHOSE), &serde_json::to_vec_pretty(&w)?).map_err(std::io::Error::other)
+    crate::disk::write_atomic(&dir.join(WHOSE), &serde_json::to_vec_pretty(&w)?).map_err(std::io::Error::other)
 }
 
 /// A vault's `.quiet/` as `settle` takes it over: not history, locks and leftovers, nor links.
