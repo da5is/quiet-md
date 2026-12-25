@@ -20,7 +20,7 @@ pub struct DataTablesUi {
     open: Option<BlockId>,
     /// A side being dragged: the block, where the press was, the width then, which side (+1 right, −1 left), the width now.
     resize: Option<(BlockId, f32, f32, f32, f32)>,
-    /// The page was swapped under a standalone file's full view (版本历史): open its table again.
+    /// The page was swapped under a standalone file's full view (a change taken back): open its table again.
     reopen: bool,
     /// Obsidian `.base` blocks whose views are being read (`obsidian_base::views_for`, off the main thread).
     reading: std::collections::HashSet<BlockId>,
@@ -112,7 +112,7 @@ impl Editor {
         self.datatables.folder_subs.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         let lost = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id) && !blocks.iter().any(|b| b.0 == id)) || std::mem::take(&mut self.datatables.reopen);
         if lost { self.datatables.open = None; }
-        // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
+        // a standalone file's page was replaced (a change taken back): its table fills the pane again
         if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
         let root = crate::store::Store::active_dir();
         for (id, t) in blocks {
@@ -307,8 +307,7 @@ impl Editor {
             || self.board_view().is_some_and(|b| b.read(cx).focus.contains_focused(window, cx))
     }
 
-    /// The page is about to be replaced by another copy of itself (a version previewed, or back to
-    /// now): its views go, so the next ones read the file the new page points at.
+    /// The page is about to be replaced by another copy of itself (a change taken back): its views go, so the next ones read the file the new page points at.
     #[cfg(target_family = "wasm")]
     pub fn reset_tables(&mut self) {
         self.datatables.views.clear();

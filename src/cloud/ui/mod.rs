@@ -82,7 +82,7 @@ pub enum Act {
     RecoverWords,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
-    /// Pack every folder in the cloud into a zip (true: with version history).
+    /// Pack every folder in the cloud into a zip (true: with their older versions).
     StartExport(bool),
     /// Download a ready export (its id).
     DownloadExport(String),

@@ -58,7 +58,7 @@ pub struct BaseState {
     /// The file as we last read or wrote it (`sqlite::stamp`).
     stamp: Option<u64>,
     save: Option<Task<()>>,
-    /// A 版本历史 snapshot: shown, never written (an edit changes a copy and is gone).
+    /// Shown, never written (a locked file's: an edit changes a copy and is gone).
     pub read_only: bool,
     /// 文件夹表: the rows are the pages of a folder (`path`), not a file's (`folder.rs`).
     pub folder: Option<FolderSource>,
@@ -78,7 +78,7 @@ pub struct FolderSource {
     cache: folder::Cache,
     /// Being read (in the background): pages read so far, of how many.
     loading: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
-    /// The library the pages are in: their properties are written through it (版本历史, an open editor).
+    /// The library the pages are in: their properties are written through it (an open editor follows).
     store: Option<crate::shared_store::SharedStore>,
 }
 
@@ -330,7 +330,7 @@ impl BaseState {
 }
 
 /// A page's properties changed as `folder::Change::Props` says: through the library when the page
-/// is one of its documents (the text before stays in 版本历史, an open editor takes the change in),
+/// is one of its documents (an open editor takes the change in),
 /// else in the file itself.
 fn write_props(store: Option<&crate::shared_store::SharedStore>, file: &Path, renames: &[(String, String)], sets: &[(String, Option<fdl_core::props::Value>)]) -> anyhow::Result<()> {
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();

@@ -1,5 +1,5 @@
-//! 你的资料 (设置 › 通用): the name and picture this computer's comments, their 表态 and the
-//! version history go by, with or without the cloud. What is set here comes first; left empty, the
+//! 你的资料 (设置 › 通用): the name and picture this computer's comments, their 表态 and
+//! its commits in the cloud go by, with or without the cloud. What is set here comes first; left empty, the
 //! cloud account's (signed in), else the system account's name and the initial on its colour
 //! (`design::Avatar::tinted`). The picture is a square PNG cut from one picked (`AvatarCrop`), kept
 //! in the app's settings folder, never in a library; its file name changes with each new one, so the
@@ -53,7 +53,7 @@ pub fn picture() -> Option<String> { own_picture().or_else(account_picture) }
 /// `author`'s picture, when it is this computer's writer.
 pub fn picture_of(author: &str) -> Option<String> { (author.trim() == name()).then(picture).flatten() }
 
-/// The version history's commits from here name the person (`writers::PERSON`) when one is chosen.
+/// Commits from here name the person (`writers::PERSON`) when one is chosen.
 pub fn sync_person() { fdl_core::writers::set_person(chosen_name()) }
 
 fn dir() -> PathBuf { fdl_core::store::Store::settings_dir() }

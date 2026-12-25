@@ -216,8 +216,8 @@ pub struct Preferences {
     /// 外观 › 文档大纲 右侧 (#518): the outline in the right margin instead of the left.
     #[serde(default)]
     pub outline_right: bool,
-    /// 你的资料 › 昵称 (`profile`): the name comments and the version history from this computer
-    /// carry; empty: the cloud account's, else the system account's. Read from the old 评论署名 too.
+    /// 你的资料 › 昵称 (`profile`): the name comments from this computer carry;
+    /// empty: the cloud account's, else the system account's. Read from the old 评论署名 too.
     #[serde(default, alias = "comment_author")]
     pub profile_name: String,
     /// 你的资料 › 头像: the picture's file in the settings folder (`profile::save_avatar`); empty: none.
