@@ -94,7 +94,7 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 - **Your keys**: press `⌘ /` to see every shortcut, and rebind or clear any of them. On Windows and Linux, Ctrl stands in for ⌘ and Alt for ⌥.
 - **Your language**: English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, Arabic and Turkish. Arabic text joins its letters and runs right to left.
 - **Housekeeping**: Each folder’s ⋯ in Settings › Sync finds images and files no note uses any more and moves them out once you confirm.
-- **Updates**: new versions install from inside the app after their signature is verified. Automatic checks can be turned off.
+- **Updates**: new versions install from inside the app after their signature is verified. Automatic checks are off until you turn them on.
 
 ## Roadmap
 

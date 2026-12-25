@@ -90,7 +90,7 @@
 - **在 Codex 和 Claude 里用 Quiet**：装上 Quiet 插件（`codex plugin marketplace add s1dashu/quiet-md`，Claude Code 用 `claude plugin marketplace add s1dashu/quiet-md`），Quiet 本身就开在 Codex 对话的侧栏里，和桌面版改的是同一批文件：文档、数据表、画板都能直接编辑；选中一段文字、几行表格或画板上的图形点「问 Codex」，带着位置引用进输入框。说明见 [integrations/codex](integrations/codex/README.md)。
 - **语言**：英文、简体中文、繁体中文、日文、韩文、西班牙文、法文、阿拉伯文和土耳其文。阿拉伯文正确连写，从右往左排。
 - **清理**：「设置 › 同步」里每个文件夹的 ⋯ 菜单能找出已经没有笔记在用的图片和文件，确认后才移出。
-- **更新**：新版本在应用内安装，安装前会校验签名。自动检查可以关闭。
+- **更新**：新版本在应用内安装，安装前会校验签名。自动检查默认关闭，可以在设置里打开。
 
 ## 路线图
 

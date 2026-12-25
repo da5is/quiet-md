@@ -90,7 +90,7 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 - **Quiet en Codex y Claude**: con el plugin de Quiet (`codex plugin marketplace add s1dashu/quiet-md`; en Claude Code, `claude plugin marketplace add s1dashu/quiet-md`), Quiet se abre en el panel lateral de la conversación de Codex y edita los mismos archivos que la app de escritorio: documentos, tablas de datos y pizarras. Selecciona un pasaje, filas de una tabla o formas de una pizarra y pulsa «Preguntar a Codex» para citarlos en el mensaje, con su ubicación. Más en [integrations/codex](../../integrations/codex/README.md).
 - **Tu idioma**: inglés, chino simplificado, chino tradicional, japonés, coreano, español, francés, árabe y turco. El árabe une sus letras y se escribe de derecha a izquierda.
 - **Limpieza**: El menú ⋯ de cada carpeta en Ajustes › Sincronización encuentra las imágenes y archivos que ya no usa ninguna nota y los retira cuando lo confirmas.
-- **Actualizaciones**: las versiones nuevas se instalan desde la propia app tras verificar su firma. Las comprobaciones automáticas se pueden desactivar.
+- **Actualizaciones**: las versiones nuevas se instalan desde la propia app tras verificar su firma. Las comprobaciones automáticas están desactivadas hasta que las actives.
 
 ## Hoja de ruta
 

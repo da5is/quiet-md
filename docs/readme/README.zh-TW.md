@@ -90,7 +90,7 @@
 - **在 Codex 和 Claude 裡用 Quiet**：裝上 Quiet 外掛（`codex plugin marketplace add s1dashu/quiet-md`，Claude Code 用 `claude plugin marketplace add s1dashu/quiet-md`），Quiet 本身就開在 Codex 對話的側欄裡，和桌面版改的是同一批檔案：文件、資料表、畫板都能直接編輯；選取一段文字、幾列表格或畫板上的圖形點「問 Codex」，帶著位置引用進輸入框。說明見 [integrations/codex](../../integrations/codex/README.md)。
 - **語言**：英文、簡體中文、繁體中文、日文、韓文、西班牙文、法文、阿拉伯文與土耳其文。阿拉伯文會正確連寫，由右至左排列。
 - **清理**：「設定 › 同步」裡每個資料夾的 ⋯ 選單能找出不再有任何筆記使用的圖片與檔案，確認後才會移出。
-- **更新**：新版本在應用程式內安裝，安裝前會驗證簽章。自動檢查可以關閉。
+- **更新**：新版本在應用程式內安裝，安裝前會驗證簽章。自動檢查預設關閉，可以在設定中開啟。
 
 ## 路線圖
 
