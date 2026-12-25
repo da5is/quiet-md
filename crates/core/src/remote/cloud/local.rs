@@ -1588,7 +1588,7 @@ impl Borrowing<'_> {
 /// again only when the folder's files or the outer asset folders have changed (names, sizes, times).
 fn borrowed(root: &Path, folder: &dyn Folder) -> Result<BTreeMap<String, PathBuf>> {
     static LAST: std::sync::Mutex<Vec<(PathBuf, u64, BTreeMap<String, PathBuf>)>> = std::sync::Mutex::new(Vec::new());
-    let library = |d: &Path| d.join(".quiet").join("format.json").fs_is_file();
+    let library = |d: &Path| crate::library_paths::nested(d);
     let outer: Vec<&Path> = root.ancestors().skip(1).filter(|d| library(d)).collect();
     if outer.is_empty() { return Ok(BTreeMap::new()) }
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1600,7 +1600,7 @@ fn borrowed(root: &Path, folder: &dyn Folder) -> Result<BTreeMap<String, PathBuf
     let print = std::hash::Hasher::finish(&h);
     if let Some((_, _, b)) = LAST.lock().unwrap().iter().find(|(p, v, _)| p == root && *v == print) { return Ok(b.clone()) }
     let assets = crate::library_paths::assets_in(root);
-    let base = crate::paths::portable_in(&assets, root).unwrap_or_else(|| ".assets".into());
+    let base = crate::paths::portable_in(&assets, root).unwrap_or_else(|| crate::library_paths::ASSETS.into());
     let found: BTreeMap<String, PathBuf> = crate::store::Store::borrowed_assets_at(root).map_err(|e| Error::Local(format!("{e:#}")))?
         .into_iter().map(|(n, from)| (format!("{base}/{n}"), from)).collect();
     let mut last = LAST.lock().unwrap();

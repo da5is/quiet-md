@@ -6,7 +6,7 @@ pub use crate::store::{Entry, InfoRow, Store};
 
 pub mod doc_stats { pub use crate::doc_stats::{char_count, created, doc_text, word_count}; }
 pub mod guides { pub use crate::guides::{files, folder_name}; }
-pub mod library_paths { pub use crate::library_paths::{ASSETS, FORMAT, INTERNAL, asset_path, assets_in, file_name_for, flat_at, is_assets_dir}; }
+pub mod library_paths { pub use crate::library_paths::{ASSETS, FORMAT, INTERNAL, asset_path, assets_in, file_name_for, flat_at, format_file, is_assets_dir, place, quiet_dir, source_in}; }
 pub mod pins { pub use crate::pins::{keys_for, sorted, top_key}; }
 pub mod search { pub use crate::search::{Index, SearchOptions, pick_tag, tag_counts, tag_line, tag_prefix}; }
 pub mod shown { pub use crate::shown::{Survey, skips_dir, survey}; }
@@ -141,7 +141,7 @@ pub fn new_table_asset(store: &Store, name: &str, column: &str) -> anyhow::Resul
     vfs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.sqlite", uuid::Uuid::new_v4()));
     crate::table::sqlite::create(&path, &crate::table_model::Base::blank_named(crate::time::now_ms() as i64, name, column))?;
-    crate::paths::portable_in(&path, store.top_dir()).ok_or_else(|| anyhow::anyhow!("the assets are outside the library"))
+    crate::library_paths::name_in(&path, store.top_dir()).ok_or_else(|| anyhow::anyhow!("the assets are outside the library"))
 }
 
 /// The key that puts a new pin on top of 置顶 (app.rs `toggle_pin`): `keys`, the pins' `pin_order` in

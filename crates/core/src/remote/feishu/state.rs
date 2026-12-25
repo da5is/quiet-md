@@ -237,7 +237,7 @@ fn name(id: &str) -> String { id.chars().map(|c| if c.is_ascii_alphanumeric() ||
 
 impl StateDir {
     /// The connection `key`'s folder in `library` for device `device`.
-    pub fn new(library: &Path, device: &str, key: &str) -> Self { StateDir(library.join(".quiet").join("local").join(name(device)).join("feishu").join(name(key))) }
+    pub fn new(library: &Path, device: &str, key: &str) -> Self { StateDir(crate::library_paths::quiet_dir(library).join("local").join(name(device)).join("feishu").join(name(key))) }
     pub fn tree(&self) -> Result<TreeState> { load(&self.0.join("tree.json")) }
     pub fn save_tree(&self, t: &TreeState) -> Result<()> { save(&self.0.join("tree.json"), t) }
     fn doc_path(&self, doc: &str) -> PathBuf { self.0.join("docs").join(format!("{}.json", name(doc))) }

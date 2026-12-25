@@ -4467,7 +4467,7 @@ fn new_table_file() -> Option<String> {
     let name = format!("{}.sqlite", uuid::Uuid::new_v4());
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
-    fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
+    fdl_core::library_paths::name_in(&path, &crate::store::Store::active_dir())
 }
 
 /// Clamps a marquee's box to the editor viewport so dragging past the page's left

@@ -147,7 +147,7 @@ impl SharedStore {
     /// The newest library layout (`library_paths::FORMAT`) among the top-level folders, as their
     /// `.quiet/format.json` say: what an older release would have to read (更新日志's 回滚).
     pub fn library_format(&self) -> u32 {
-        let read = |p: &Path| fdl_core::vfs::read(p.join(fdl_core::library_paths::INTERNAL).join("format.json")).ok()
+        let read = |p: &Path| fdl_core::vfs::read(fdl_core::library_paths::format_file(p)).ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v.get("format")?.as_u64()).map(|f| f as u32);
         self.top_folders().iter().filter_map(|t| read(&t.2)).max().unwrap_or(fdl_core::library_paths::FORMAT)
     }
@@ -156,7 +156,7 @@ impl SharedStore {
     /// The keys lost and found.
     pub fn check_presence(&self) -> (Vec<String>, Vec<String>) {
         let mut sh = self.0.borrow_mut();
-        let here = |p: &Path| p.join(fdl_core::library_paths::INTERNAL).join("format.json").fs_exists();
+        let here = |p: &Path| fdl_core::library_paths::is_library(p);
         let lost: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_some() && !here(&r.path)).map(|r| r.key.clone()).collect();
         let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && here(&r.path)).map(|r| r.key.clone()).collect();
         for k in &lost { sh.tops.lose(k, crate::l10n::tr("文件夹不在原来的位置了", "The folder is no longer where it was").to_string()); sh.entries.retain(|(e, _)| e != k); sh.entries_gen += 1; }

@@ -86,7 +86,7 @@ impl Workspace {
         let dirs: Vec<PathBuf> = dirs.iter().filter(|d| match self.store.check_folder(d) { Err(e @ (AddError::TooBroad | AddError::System)) => { refused = Some(e); false } _ => true }).cloned().collect();
         if let Some(e) = refused { self.add_failed(e, cx); }
         let task = cx.background_executor().spawn(async move {
-            dirs.into_iter().map(|d| { let s = if d.join(fdl_core::library_paths::INTERNAL).exists() { Survey::Plain } else { fdl_core::shown::survey(&d) }; (d, s) }).collect::<Vec<_>>()
+            dirs.into_iter().map(|d| { let s = if fdl_core::library_paths::quiet_dir(&d).exists() { Survey::Plain } else { fdl_core::shown::survey(&d) }; (d, s) }).collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let looked = task.await;

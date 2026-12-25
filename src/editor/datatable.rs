@@ -117,8 +117,8 @@ impl Editor {
         let root = crate::store::Store::active_dir();
         for (id, t) in blocks {
             if self.datatables.views.contains_key(&id) { continue; }
-            if fdl_core::table::obsidian_base::is_base_name(&t.src) { self.read_base(id, root.join(&t.src), window, cx); continue; }
-            let state = BaseState::open(&root.join(&t.src), cx);
+            if fdl_core::table::obsidian_base::is_base_name(&t.src) { self.read_base(id, fdl_core::library_paths::source_in(&root, &t.src), window, cx); continue; }
+            let state = BaseState::open(&fdl_core::library_paths::source_in(&root, &t.src), cx);
             // 锁定: a locked 数据库 file takes no edits
             if self.table_file && self.locked { state.update(cx, |s, _| s.read_only = true); }
             let standalone = self.table_file;

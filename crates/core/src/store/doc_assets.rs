@@ -107,7 +107,7 @@ impl Store {
         let (from, to) = (self.abs(own), self.trashed_own_dir(id));
         let prefix = format!("{own}/");
         let used = self.index.keys().filter(|k| k.as_str() != id && !going.contains(k.as_str())).any(|k| self.shows_files_in(k, &prefix));
-        let r = if used { copy_tree(&from, &to) } else { crate::vfs::rename(&from, &to).map_err(anyhow::Error::from) };
+        let r = if used { copy_tree(&from, &to) } else { across::move_entry(&from, &to).map_err(anyhow::Error::from) };
         if let Err(e) = r { self.warnings.push(format!("未能把文档的图片文件夹移入回收站（{own}）：{e}")); }
     }
 
@@ -145,10 +145,10 @@ impl Store {
         let r = (|| -> Result<()> {
             let to = self.abs(&dest);
             if let Some(p) = to.parent() { crate::vfs::create_dir_all(p)?; }
-            if to.fs_symlink_metadata().is_err() { return Ok(crate::vfs::rename(&from, &to)?) }
+            if to.fs_symlink_metadata().is_err() { return Ok(across::move_entry(&from, &to)?) }
             for e in crate::vfs::read_dir(&from)?.flatten() {
                 let t = to.join(e.file_name());
-                if t.fs_symlink_metadata().is_err() { crate::vfs::rename(e.path(), &t)?; }
+                if t.fs_symlink_metadata().is_err() { across::move_entry(&e.path(), &t)?; }
             }
             let _ = crate::vfs::remove_dir_all(&from);
             Ok(())

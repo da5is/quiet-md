@@ -56,7 +56,7 @@ pub fn shown<'a>(base: &'a Base, r: &TableRef) -> Option<(&'a Table, &'a View)> 
 /// A 数据表 block as a Markdown table (导出): the view it shows, as it is filtered and sorted.
 pub fn block_markdown(root: &std::path::Path, r: &TableRef) -> String {
     if !sqlite::available() { return String::new() }
-    let Ok(base) = sqlite::load(&root.join(&r.src)) else { return String::new() };
+    let Ok(base) = sqlite::load(&crate::library_paths::source_in(root, &r.src)) else { return String::new() };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return String::new() };
     csv::to_markdown(&base, t, v, &query::run(&base, t, v).records)
@@ -65,7 +65,7 @@ pub fn block_markdown(root: &std::path::Path, r: &TableRef) -> String {
 /// A 数据表 block's words (搜索): every cell of the file.
 pub fn block_text(root: &std::path::Path, r: &TableRef) -> String {
     if !sqlite::available() { return String::new() }
-    let Ok(base) = sqlite::load(&root.join(&r.src)) else { return String::new() };
+    let Ok(base) = sqlite::load(&crate::library_paths::source_in(root, &r.src)) else { return String::new() };
     let base = Doc::new(base).base;
     base.tables.iter().map(|t| csv::plain_text(&base, t)).collect::<Vec<_>>().join("\n")
 }
@@ -106,7 +106,7 @@ pub fn diff_text(path: &std::path::Path) -> String {
 /// A 数据表 block as a grid of text, header first (HTML 导出, printing).
 pub fn block_grid(root: &std::path::Path, r: &TableRef) -> Vec<Vec<String>> {
     if !sqlite::available() { return vec![] }
-    let Ok(base) = sqlite::load(&root.join(&r.src)) else { return vec![] };
+    let Ok(base) = sqlite::load(&crate::library_paths::source_in(root, &r.src)) else { return vec![] };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return vec![] };
     csv::export(&base, t, v, &query::run(&base, t, v).records)
@@ -185,7 +185,7 @@ impl Still {
 /// way to it: the sample's).
 pub fn block_still(root: &std::path::Path, r: &TableRef, rows: usize, width: f32) -> Option<Still> {
     if !sqlite::available() { return Still::of(&sample::demo(field::now()), r, rows, width) }
-    let base = Doc::new(sqlite::load(&root.join(&r.src)).ok()?).base;
+    let base = Doc::new(sqlite::load(&crate::library_paths::source_in(root, &r.src)).ok()?).base;
     Still::of(&base, r, rows, width)
 }
 

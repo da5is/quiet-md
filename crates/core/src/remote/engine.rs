@@ -15,6 +15,7 @@ use super::{Error, Result, Sha, SyncRemote, blob_sha, safe_path};
 use crate::merge_file::{FileMerge, Kind, merge_file};
 pub use crate::library_files::{FOLDER_MARK, Local, marked_folder, placeholder, synced};
 use crate::library_files::is_document;
+use crate::library_paths::place;
 use crate::vfs::{self, PathExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -149,7 +150,7 @@ impl Folder for Dir {
     fn list(&self) -> Result<Vec<Local>> { crate::library_files::list(&self.0).map_err(Error::Local) }
 
     fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let p = self.0.join(path);
+        let p = place(&self.0, path);
         if let Some(d) = marked_folder(path) && !p.fs_exists() && self.0.join(d).fs_is_dir() { return Ok(vec![]) }
         vfs::read(&p).map_err(|e| local(&p, e))
     }
@@ -167,7 +168,7 @@ impl Folder for Dir {
     fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
     #[cfg(unix)]
     fn settle(&self, paths: &[String]) -> Result<()> {
-        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).filter(|d| d.fs_is_dir()).collect();
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| place(&self.0, p).parent().map(Path::to_path_buf)).filter(|d| d.fs_is_dir()).collect();
         let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::disk::sync_file(&f, flush)).map_err(|e| local(d, e));
         for d in &dirs { sync(d, crate::disk::Flush::Ordered)? }
         sync(&self.0, crate::disk::Flush::Full)
@@ -197,7 +198,7 @@ impl Folder for Dir {
     fn respell(&self, from: &str, to: &str) -> Result<()> { crate::library_files::respell(&self.0, from, to).map_err(Error::Local) }
 
     fn exists(&self, path: &str) -> bool {
-        self.0.join(path).fs_exists() || self.0.join(crate::library_files::stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
+        place(&self.0, path).fs_exists() || place(&self.0, &crate::library_files::stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
     }
 }
 

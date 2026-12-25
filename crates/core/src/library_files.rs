@@ -3,6 +3,7 @@
 //! an empty folder ([`FOLDER_MARK`]) or an iCloud placeholder ([`placeholder`]), and the listing
 //! itself ([`list`]). Below the sync engine (`remote::engine`), which carries them to a remote.
 
+use crate::library_paths::{INTERNAL, apart, assets_in, place};
 use crate::vfs::{self, KindExt, PathExt};
 use std::path::{Path, PathBuf};
 
@@ -93,18 +94,18 @@ pub struct Local {
 }
 
 /// Every file of the folder at `root` that sync may take (it lists more; [`synced`] picks), and a
-/// [`FOLDER_MARK`] for each empty folder; an error names the folder that could not be read.
+/// [`FOLDER_MARK`] for each empty folder; an error names the folder that could not be read. A vault's
+/// `.quiet/` is the one kept apart from it (`library_paths::quiet_dir`), under the same names.
 pub fn list(root: &Path) -> Result<Vec<Local>, String> {
     fn local(dir: &Path, e: std::io::Error) -> String { format!("{}: {e}", dir.display()) }
-    fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<(), String> {
-        let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+    fn walk(dir: &Path, rel: &str, apart: bool, out: &mut Vec<Local>) -> Result<(), String> {
         let mut empty = !rel.is_empty();
-        for e in vfs::read_dir(&dir).map_err(|e| local(&dir, e))? {
-            let e = e.map_err(|e| local(&dir, e))?;
+        for e in vfs::read_dir(dir).map_err(|e| local(dir, e))? {
+            let e = e.map_err(|e| local(dir, e))?;
             if !e.file_name().to_str().is_some_and(litter) { empty = false }
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            let kind = e.file_type().map_err(|e| local(&dir, e))?;
+            let kind = e.file_type().map_err(|e| local(dir, e))?;
             // A link the user made to a document's file (`store::links`) goes as that file; one
             // to a folder, to nothing or to a file the library doesn't list is left.
             if kind.is_symlink() {
@@ -117,7 +118,7 @@ pub fn list(root: &Path) -> Result<Vec<Local>, String> {
                 continue
             }
             if kind.fs_is_dir() {
-                if !skipped_dir(&path) { walk(root, &path, out)? }
+                if !skipped_dir(&path) && !(apart && path == INTERNAL) { walk(&e.path(), &path, apart, out)? }
             } else if let Ok(m) = e.metadata() {
                 let modified = m.modified().ok().and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
                 out.push(Local { path, size: m.len(), modified });
@@ -128,7 +129,17 @@ pub fn list(root: &Path) -> Result<Vec<Local>, String> {
         Ok(())
     }
     let mut out = vec![];
-    walk(root, "", &mut out)?;
+    let own = apart(root);
+    walk(root, "", own.is_some(), &mut out)?;
+    if let Some(d) = own {
+        if d.fs_is_dir() { walk(&d, INTERNAL, false, &mut out)? }
+        // (what waits in its `.assets/`, beside any the vault has: one of a name is the one read, `place`)
+        let assets = assets_in(root);
+        let mut waiting = vec![];
+        if assets.fs_is_dir() { walk(&assets, crate::library_paths::ASSETS, false, &mut waiting)? }
+        out.retain(|l| !waiting.iter().any(|w| w.path == l.path));
+        out.extend(waiting);
+    }
     Ok(out)
 }
 
@@ -154,9 +165,9 @@ fn make_folder(root: &Path, path: &str, bytes: &[u8]) -> Result<bool, String> {
 /// gone first (or iCloud keeps both, `name 2`; its file was unchanged here, so what iCloud held is
 /// what replaces it), and for a link the file it leads to, the link staying (`links`).
 pub fn landing(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let p = root.join(path);
+    let p = place(root, path);
     if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
-    let stub = root.join(stub_of(path));
+    let stub = place(root, &stub_of(path));
     if stub.fs_is_file() { let _ = vfs::remove_file(&stub); }
     crate::links::contents(&p).map_err(|e| local(&p, e))
 }
@@ -173,7 +184,7 @@ pub fn write(root: &Path, path: &str, bytes: &[u8], batched: bool) -> Result<(),
 /// The file or folder `from` spelled `to`, on a disk that takes both for one name. Refused where they are two
 /// (a folder listing both), or when the disk keeps the old spelling.
 pub fn respell(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    let (a, b) = (root.join(from), root.join(to));
+    let (a, b) = (place(root, from), place(root, to));
     let named = |p: &Path| vfs::read_dir(p.parent().unwrap_or(root)).into_iter().flatten().flatten().any(|e| Some(e.file_name().as_os_str()) == p.file_name());
     if a.parent() != b.parent() || !named(&a) || named(&b) { return Err(local(&b, "not another spelling of it")) }
     vfs::rename(&a, &b).map_err(|e| local(&a, e))?;
@@ -183,14 +194,14 @@ pub fn respell(root: &Path, from: &str, to: &str) -> Result<(), String> {
 /// The file at `path` gone, and folders left empty with it, unless they are to stay ([`FOLDER_MARK`]:
 /// written after the round's removals). A mark removed takes its folder if nothing but litter is left in it.
 pub fn remove(root: &Path, path: &str) -> Result<(), String> {
-    let p = root.join(path);
+    let p = place(root, path);
     if let Some(d) = marked_folder(path) && !p.fs_exists() {
         let d = root.join(d);
         let left: Vec<_> = vfs::read_dir(&d).into_iter().flatten().flatten().collect();
         if !left.iter().all(|e| e.file_name().to_str().is_some_and(litter)) { return Ok(()) }
         for e in left { let _ = vfs::remove_file(e.path()); }
     }
-    let stub = root.join(stub_of(path));
+    let stub = place(root, &stub_of(path));
     if stub.fs_is_file() { let _ = vfs::remove_file(&stub); }
     match vfs::remove_file(&p) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),

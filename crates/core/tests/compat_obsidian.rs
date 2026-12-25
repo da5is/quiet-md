@@ -19,13 +19,12 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Every file under `dir` but Quiet's own `.quiet/`, by path relative to it.
+/// Every file under `dir`, by path relative to it.
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            if rel == ".quiet" { continue }
             if p.is_dir() { walk(root, &p, out) } else { out.insert(rel, std::fs::read(&p).unwrap()); }
         }
     }
@@ -63,10 +62,10 @@ fn opening_and_saving_unchanged_pages_changes_no_byte() {
     let after = files(&dir);
     assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
     for (k, v) in &before { assert!(after[k] == *v, "{k} changed:\n{}", String::from_utf8_lossy(&after[k])); }
-    // What Quiet adds to the vault: its own folder, nothing else.
+    // Quiet adds nothing to the vault, its own folder included.
     let mut top: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
     top.sort();
-    assert_eq!(top, [".obsidian", ".quiet"]);
+    assert_eq!(top, [".obsidian"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

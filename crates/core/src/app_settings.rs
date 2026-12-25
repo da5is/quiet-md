@@ -5,7 +5,6 @@
 //! interface's preferences) doesn't reach the whole store.
 use crate::app_dirs::{library_key, local_base};
 use crate::disk::{reread, write_atomic};
-use crate::library_paths::INTERNAL;
 use crate::vfs::PathExt as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -222,7 +221,7 @@ pub fn default_in(docs: &Path) -> PathBuf {
 /// 应用级设置, this computer's (`Store::settings_dir`); the first run after top-level folders copies them
 /// from the library that held them.
 pub fn settings_dir() -> PathBuf {
-    let legacy = || { let root = legacy_dir(); if crate::library_paths::flat_at(&root) { root } else { root.join(INTERNAL) } };
+    let legacy = || { let root = legacy_dir(); if crate::library_paths::flat_at(&root) { root } else { crate::library_paths::quiet_dir(&root) } };
     #[cfg(target_family = "wasm")]
     if let Some(d) = WEB_SETTINGS.read().unwrap().clone() { return d }
     if std::env::var_os("QUIET_MD_HOME").is_some() || cfg!(target_family = "wasm") {
@@ -259,11 +258,12 @@ pub fn location_file() -> PathBuf {
 }
 
 /// Top-level folder `root`'s own themes folder (`Store::themes_dir_of`).
-pub fn themes_dir_of(root: &Path) -> PathBuf { if crate::library_paths::flat_at(root) { root.join("themes") } else { root.join(INTERNAL).join("themes") } }
+pub fn themes_dir_of(root: &Path) -> PathBuf { if crate::library_paths::flat_at(root) { root.join("themes") } else { crate::library_paths::quiet_dir(root).join("themes") } }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library_paths::INTERNAL;
 
     fn scratch(what: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("quiet-app-settings-{what}-{}-{}", std::process::id(), crate::time::now()));

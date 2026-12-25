@@ -77,7 +77,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
 /// from `dir` up to `top` that is one (`.quiet/format.json`), and `top` (as `Store::library_tops`).
 fn tops(top: &Path, dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = dir.ancestors().take_while(|d| d.starts_with(top) && *d != top)
-        .filter(|d| d.join(crate::library_paths::INTERNAL).join("format.json").fs_is_file()).map(Path::to_path_buf).collect();
+        .filter(|d| crate::library_paths::nested(d)).map(Path::to_path_buf).collect();
     out.push(top.to_path_buf());
     out
 }
@@ -95,7 +95,7 @@ fn find(src: &str, from: &[PathBuf], top: &Path) -> Option<PathBuf> {
         return from.iter().chain(std::iter::once(&top.to_path_buf())).find_map(|t| crate::library_paths::export_path_in(t, src));
     }
     let decoded = crate::paths::percent_decode(src);
-    from.iter().flat_map(|d| [crate::paths::resolve(src, d), crate::paths::resolve(&decoded, d)]).find(|p| p.fs_is_file())
+    from.iter().flat_map(|d| [crate::library_paths::source_in(d, src), crate::library_paths::source_in(d, &decoded)]).find(|p| p.fs_is_file())
 }
 
 /// Whether `src` is a reference that `find` would look for (not a link or data).

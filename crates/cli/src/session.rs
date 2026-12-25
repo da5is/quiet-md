@@ -177,7 +177,7 @@ impl Session {
                 // began and never wrote into (an earlier version stopped at its
                 // first-launch pages): the app opens it, so does the CLI. A plain
                 // folder is no library, and the CLI never makes one of it.
-                if !Store::is_library(&dir) && !dir.join(fdl_core::api::library::library_paths::INTERNAL).is_dir() {
+                if !Store::is_library(&dir) && !fdl_core::api::library::library_paths::quiet_dir(&dir).is_dir() {
                     return Err(fail("no_library", format!("{} is not a Quiet library", dir.display())).hint("pass a folder Quiet has open, or leave out --library to use every folder it has open"));
                 }
                 if fdl_core::api::library::library_paths::flat_at(&dir) {

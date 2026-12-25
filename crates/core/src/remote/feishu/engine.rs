@@ -605,8 +605,8 @@ pub struct FolderAssets { pub root: std::path::PathBuf }
 
 impl LocalAssets for FolderAssets {
     fn read(&self, src: &str) -> Result<Vec<u8>> {
-        let p = self.root.join(src);
-        if !p.starts_with(&self.root) || src.split(['/', '\\']).any(|s| s == "..") { return Err(Error::Local(format!("不在文档库里: {src}"))) }
+        let p = crate::library_paths::source_in(&self.root, src);
+        if !(p.starts_with(&self.root) || p.starts_with(crate::library_paths::assets_in(&self.root))) || src.split(['/', '\\']).any(|s| s == "..") { return Err(Error::Local(format!("不在文档库里: {src}"))) }
         crate::vfs::read(&p).map_err(|e| Error::Local(format!("{src}: {e}")))
     }
     fn save(&self, name: &str, bytes: &[u8]) -> Result<String> {

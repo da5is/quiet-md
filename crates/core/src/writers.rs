@@ -270,7 +270,7 @@ pub fn parse(message: &str) -> Vec<(String, String, Vec<String>)> {
 pub fn library_of(dir: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct Marker { #[serde(default)] id: String }
-    let b = crate::vfs::read(dir.join(crate::library_paths::INTERNAL).join("format.json")).ok()?;
+    let b = crate::vfs::read(crate::library_paths::format_file(dir)).ok()?;
     serde_json::from_slice::<Marker>(&b).ok().map(|m| m.id).filter(|id| !id.is_empty())
 }
 

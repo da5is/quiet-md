@@ -600,7 +600,7 @@ impl Writer<'_> {
         let raw = url.as_deref().unwrap_or(Path::new(src));
         let root = self.opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::library_paths::active_or_none);
         // Relative sources left after `parse_file` are the library's (`.assets/…`).
-        let abs = if raw.fs_is_absolute() { raw.to_path_buf() } else { root.join(raw) };
+        let abs = if raw.fs_is_absolute() { raw.to_path_buf() } else if url.is_none() { crate::library_paths::source_in(&root, src) } else { root.join(raw) };
         let Some(base) = self.opts.base.or(self.opts.dir) else { return abs.to_string_lossy().into_owned() };
         // In an Obsidian vault, the library's own file: a copy where the vault keeps attachments.
         if let Some(a) = self.opts.attach.filter(|_| self.opts.base.is_none())
@@ -965,7 +965,7 @@ fn stale(b: &Block, opts: &Options, absolute: bool) -> bool {
     let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && {
         let p = Path::new(src);
         if p.fs_is_absolute() != absolute { false }
-        else if absolute { crate::paths::portable_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::paths::resolve(&percent_decode(src), &root).fs_is_file() }
+        else if absolute { crate::library_paths::name_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::library_paths::source_in(&root, &percent_decode(src)).fs_is_file() }
     };
     matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts, absolute))
         || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts, absolute))))
@@ -1451,9 +1451,10 @@ fn hidden_names(vault: &Path) -> std::sync::Arc<Names> {
     n
 }
 
-/// Folders that hold an app's own files, never a vault's attachments: the
-/// editor's configuration and local trash, a repository's, this app's library.
-const INTERNAL_FOLDERS: [&str; 5] = [".obsidian", ".trash", ".git", ".quiet", ".assets"];
+/// Folders that hold an app's own files, never a vault's notes or attachments: the
+/// editor's configuration and local trash, a repository's and its tools', this app's library.
+/// Neither pass goes into one, wherever it is.
+const INTERNAL_FOLDERS: [&str; 6] = [".obsidian", ".trash", ".git", ".github", ".quiet", ".assets"];
 
 /// `vault` by name. `hidden`: go into the dot-folders the first pass skips,
 /// an app's own ones aside. A file whose own name starts with `.` is not a
@@ -1497,7 +1498,7 @@ fn scan_names(vault: &Path, hidden: bool) -> (Names, bool) {
             let dotted = name.starts_with('.');
             let Ok(kind) = e.file_type() else { complete = false; continue };
             if kind.fs_is_dir() {
-                let enter = inside || if dotted { hidden && !INTERNAL_FOLDERS.contains(&name.to_ascii_lowercase().as_str()) } else { !hidden };
+                let enter = !(dotted && INTERNAL_FOLDERS.contains(&name.to_ascii_lowercase().as_str())) && (inside || dotted == hidden);
                 if enter { stack.push((e.path(), inside || dotted)); }
             } else if kind.fs_is_file() && !dotted {
                 out.entry(name.to_lowercase()).or_default().push(e.path());

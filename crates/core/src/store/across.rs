@@ -45,6 +45,10 @@ thread_local! {
     static DIE_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
+/// Tests: whether every move is between two disks from now on (this thread).
+#[cfg(test)]
+pub(super) fn on_other_disk(on: bool) { OTHER_DISK.with(|o| o.set(on)) }
+
 /// Tests: the process dies here when `DIE_AT` says so (nothing after it runs), or
 /// (`DIE_AT` 10 more) the step fails.
 fn die_at(_step: u8) -> Result<()> {
@@ -79,6 +83,37 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         // Opened for writing: Windows flushes no file through a read-only handle.
         crate::vfs::OpenOptions::new().write(true).open(to).and_then(|f| crate::vfs::sync_all(&f))?;
     }
+    Ok(())
+}
+
+/// The file or folder `from` moved to `to`, which is free, on whatever disk each is (a vault's 回收站 is in
+/// this computer's data, which may be on another than the vault): renamed, or copied under a name nothing
+/// lists, put in place whole, and the original then removed. On an error `from` is as it was.
+pub(super) fn move_entry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    let r = if OTHER_DISK.with(|o| o.get()) { Err(std::io::ErrorKind::CrossesDevices.into()) } else { crate::vfs::rename(from, to) };
+    #[cfg(not(test))]
+    let r = crate::vfs::rename(from, to);
+    match r { Err(e) if other_disk(&e) => {} r => return r }
+    let io = |e: anyhow::Error| e.downcast::<std::io::Error>().unwrap_or_else(std::io::Error::other);
+    let staged = to.with_file_name(format!(".{}.{}.tmp", to.file_name().unwrap_or_default().to_string_lossy(), uuid::Uuid::new_v4()));
+    let link = crate::links::is_link(from);
+    let time = |p: &Path| crate::vfs::file_times(p).map(|(_, changed)| changed);
+    if let Err(e) = copy_tree(from, &staged) { let _ = remove_tree(&staged); return Err(io(e)) }
+    if !link && !from.fs_is_dir() && let Some(t) = time(from) { let _ = crate::vfs::set_modified(&staged, t); }
+    if let Err(e) = crate::vfs::rename(&staged, to) { let _ = remove_tree(&staged); return Err(e) }
+    let gone = if link || !from.fs_is_dir() { crate::vfs::remove_file(from) } else { crate::vfs::remove_dir_all(from) };
+    if let Err(e) = gone {
+        // Some of it may be gone already: put back from the copy before that goes.
+        return match put_back(to, from) { Ok(()) => { let _ = remove_tree(to); Err(e) } Err(_) => Ok(()) }
+    }
+    Ok(())
+}
+
+/// What `from` (a folder, or a file) has lost of its copy `kept`, copied back.
+fn put_back(kept: &Path, from: &Path) -> Result<()> {
+    if from.fs_symlink_metadata().is_err() { return copy_tree(kept, from) }
+    if kept.fs_is_dir() && !crate::links::is_link(kept) { for e in crate::vfs::read_dir(kept)? { let e = e?; put_back(&e.path(), &from.join(e.file_name()))?; } }
     Ok(())
 }
 
@@ -230,7 +265,7 @@ impl Store {
             doc.map_sources(|src| {
                 let at = Path::new(src);
                 if !at.fs_is_absolute() { return None }
-                let rel = crate::paths::portable_in(at, &src_top)?;
+                let rel = name_in(at, &src_top)?;
                 let new = match moved(&rel) {
                     Some(r) => { changed |= !markdown && r != rel; dst_top.join(r) }
                     None => {

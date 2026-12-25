@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use fdl_core::api::util::app_url::Target;
 use fdl_core::api::library::top_folders::{AddError, RenameError, TopFolders, TopFolder};
 use fdl_core::api::library::shown::Survey;
-use fdl_core::api::library::library_paths::INTERNAL;
+use fdl_core::api::library::library_paths::quiet_dir;
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
@@ -67,7 +67,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
                 Err(AddError::Other(e)) => return Err(fail("io", e)),
             }
             // As 添加文件夹 asks first about a very big folder: here --force says yes.
-            if !dir.join(INTERNAL).exists() && !a.has("force") {
+            if !quiet_dir(&dir).exists() && !a.has("force") {
                 let why = match fdl_core::api::library::shown::survey(&dir) { Survey::Plain => None, Survey::Big => Some("holds a great many files") };
                 if let Some(why) = why {
                     return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));

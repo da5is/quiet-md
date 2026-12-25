@@ -1,6 +1,7 @@
 //! An Obsidian vault opened in place (docs/design/obsidian-vault.md): a made-up one
 //! (`fixtures/vault-routing`), copied to a temporary folder for each test.
 
+use fdl_core::store::Store;
 use fdl_core::vault::{LinkPath, NewNotes, OpenWith, VaultProfile};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,4 +57,56 @@ fn the_vaults_own_settings_are_read() {
     assert_eq!(p.open_with, OpenWith::DailyNote);
     assert_eq!((p.attachments(&dir.join("pages")), p.new_note_dir(&dir.join("pages")), p.daily_dir()), (dir.join("attachments"), dir.join("topics"), dir.join("dailynotes")));
     assert_eq!(before, tree(&dir));
+}
+
+/// Opened, listed, searched, every page read and a page shown in an editor, then closed: not a file
+/// more, not a byte changed. Quiet's own files about the vault are in this computer's data (F2).
+#[test]
+fn browsing_a_vault_adds_and_changes_nothing() {
+    let dir = vault("browse");
+    let before = tree(&dir);
+    for round in 0..2 {
+        let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        let list = s.list();
+        let found: Vec<&str> = list.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.meta.rel.as_str()).collect();
+        assert_eq!(found.iter().filter(|r| r.ends_with(".md")).count(), 12, "{found:?}");
+        assert!(!found.iter().any(|r| r.contains(".github") || r.contains(".trash") || r.contains(".obsidian")), "{found:?}");
+        assert!(list.iter().any(|e| e.body.contains("Kick-off")) && !list.iter().any(|e| e.body.contains("Instructions for a tool") || e.body.contains("Obsidian put this away")));
+        let hits = |q: &str| list.iter().filter(|e| fdl_core::search::has_all(&e.body, &e.body.to_lowercase(), q, Default::default())).count();
+        assert_eq!((hits("second point"), hits("instructions")), (1, 0));
+        for e in list.iter().filter(|e| e.meta.folder.is_none()) {
+            s.load(&e.id).unwrap();
+            s.load_for_edit(&e.id, false).unwrap();
+            assert!(s.refresh_external(&e.id).unwrap().is_none());
+            s.remember_scroll(&e.id, Some((1, 2.)));
+            s.forget_loaded(&e.id);
+        }
+        assert!(s.list_trash().is_empty() && s.commented().is_empty());
+        s.flush_view_state().unwrap();
+        Store::unused_assets_at(dir.to_path_buf(), vec![], vec![]).unwrap();
+        Store::prune_backups(&dir);
+        drop(s);
+        assert_eq!(before.keys().collect::<Vec<_>>(), tree(&dir).keys().collect::<Vec<_>>(), "round {round}");
+        assert!(before == tree(&dir), "round {round}: a file's bytes changed");
+    }
+}
+
+/// `[[SKILL]]` names nothing a person wrote: `.github/` and `.trash/` are never looked in, neither
+/// where the visible folders have the name nor where they have not (F5).
+#[test]
+fn a_tools_folders_are_never_resolved_into() {
+    use fdl_core::markdown::{link_files, resolve_wiki};
+    let dir = vault("hidden");
+    let page = dir.join("pages/Syntax.md");
+    for name in ["SKILL", "SKILL.md", "Discarded", "skills/SKILL"] {
+        assert_eq!(resolve_wiki(name, &page, &dir), None, "{name}");
+        assert_eq!(link_files(name, &dir, true), Some(vec![]), "{name}");
+    }
+    // under another hidden folder too, which is looked in when nothing visible has the name
+    copy(&dir.join(".github"), &dir.join(".kept/.github"));
+    std::fs::write(dir.join(".kept/Aside.md"), "aside").unwrap();
+    assert_eq!(resolve_wiki("SKILL", &page, &dir), None);
+    assert_eq!(resolve_wiki("Aside", &page, &dir), Some(dir.join(".kept/Aside.md")));
+    assert_eq!(link_files("Same", &dir, true).unwrap().len(), 2, "an ambiguous name keeps every candidate");
 }

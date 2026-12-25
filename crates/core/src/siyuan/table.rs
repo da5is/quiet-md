@@ -571,7 +571,7 @@ fn cond(field: &Field, f: &Json) -> Option<Vec<Cond>> {
 
 /// A database file's path in the library for `rel` (an asset copied in): from the library's top, with `/`.
 pub(super) fn rel_of(top: &Path, p: &Path) -> String {
-    p.strip_prefix(top).map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")).unwrap_or_else(|_| p.to_string_lossy().into_owned())
+    crate::library_paths::name_in(p, top).unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

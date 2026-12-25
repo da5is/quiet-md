@@ -51,6 +51,12 @@ pub(crate) fn local_base(root: &Path) -> PathBuf {
     else { data_local().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md") }
 }
 
+/// The application data folder for what this computer keeps about the library at `root` that nothing else
+/// holds (a vault's metadata, recovery copies): `local_base`, and a run with `QUIET_MD_HOME` keeps to its own.
+pub(crate) fn kept_about(root: &Path) -> PathBuf {
+    if std::env::var_os("QUIET_MD_HOME").is_some_and(|h| !h.is_empty()) { local_data_dir() } else { local_base(root) }
+}
+
 /// A library in the temporary folder (a test's, a script's): what this computer keeps about it
 /// stays there too. Both sides canonical: on macOS the library is often reached through
 /// /private/var/folders and the temporary folder named as /var/folders, and every such library

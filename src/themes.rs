@@ -564,7 +564,7 @@ pub fn errors() -> Vec<String> { ERRORS.read().unwrap().clone() }
 /// The themes folder: the top-level folder in front's (W21), else this computer's.
 pub fn dir() -> PathBuf {
     let root = fdl_core::app_settings::active_dir();
-    if root.join(fdl_core::library_paths::INTERNAL).exists() { fdl_core::app_settings::themes_dir_of(&root) } else { fdl_core::app_settings::settings_dir().join("themes") }
+    if fdl_core::library_paths::quiet_dir(&root).exists() { fdl_core::app_settings::themes_dir_of(&root) } else { fdl_core::app_settings::settings_dir().join("themes") }
 }
 
 // ---- CSS

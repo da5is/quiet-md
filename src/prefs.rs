@@ -531,7 +531,7 @@ fn keep_usage_stats(on: bool) {
 /// The top-level folder whose look is in use: the one in front, when a top-level folder is open.
 fn look_dir() -> Option<std::path::PathBuf> {
     let root = fdl_core::app_settings::active_dir();
-    (has_folders() && looks().is_some() && root.join(fdl_core::library_paths::INTERNAL).exists()).then_some(root)
+    (has_folders() && looks().is_some() && fdl_core::library_paths::quiet_dir(&root).exists()).then_some(root)
 }
 
 /// A top-level folder's look read and written (`Store::{look_at, save_look_at}`): kept in the

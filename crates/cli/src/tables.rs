@@ -414,7 +414,7 @@ impl Session {
         let tref = self.table_ref(a)?;
         // Relative to the top-level folder the document is in.
         let i = self.doc_arg(a)?;
-        let path = self.top_dir(&self.docs[i].top).join(&tref.src);
+        let path = fdl_core::api::library::library_paths::source_in(&self.top_dir(&self.docs[i].top), &tref.src);
         let k = match self.tables.iter().position(|t| t.path == path) {
             Some(k) => k,
             None => {

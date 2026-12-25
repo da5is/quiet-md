@@ -78,7 +78,7 @@ pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<St
         let (bytes, ext) = resize_image_file(bytes, ext);
         if bytes.len() > MAX_IMAGE_FILE_SIZE_BYTES { too_big = true; continue; }
         let path = match store_bytes(&bytes, &ext, name.as_deref()) { Ok(p) => p, Err(e) => { err = Some(e); continue } };
-        let rel = fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir()).unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let rel = fdl_core::library_paths::name_in(&path, &crate::store::Store::active_dir()).unwrap_or_else(|| path.to_string_lossy().into_owned());
         let mime = normalize_file_mime_type(&format!("x.{ext}"), "", &bytes);
         let natural = if ext == "svg" { crate::pictures::svg_pixels(&bytes, 64).map(|(_, w, h)| (w as f64, h as f64)) }
             else { image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).map(|(w, h)| (w as f64, h as f64)) };
@@ -125,7 +125,7 @@ pub fn store_inline_files(files: &mut std::collections::BTreeMap<String, FileDat
         if f.path.as_deref().and_then(|p| fdl_core::library_paths::image_path_in(&root, p)).is_some_and(|p| p.fs_exists()) { f.data_url = None; continue; }
         let Some((bytes, ext)) = fdl_core::whiteboard::data_url_bytes(url) else { continue };
         let Ok(path) = store_bytes(&bytes, ext, name) else { continue };
-        f.path = Some(fdl_core::paths::portable_in(&path, &root).unwrap_or_else(|| path.to_string_lossy().into_owned()));
+        f.path = Some(fdl_core::library_paths::name_in(&path, &root).unwrap_or_else(|| path.to_string_lossy().into_owned()));
         f.data_url = None;
     }
 }

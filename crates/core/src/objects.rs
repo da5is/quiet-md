@@ -687,7 +687,7 @@ mod live {
 
     fn store(root: &Path) -> Objects {
         let d = crate::device::device();
-        Objects::at(root, &root.join(crate::library_paths::INTERNAL), &d.id, &d.label())
+        Objects::at(root, &crate::library_paths::quiet_dir(root), &d.id, &d.label())
     }
 
     fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r.0 == root) }
@@ -770,7 +770,7 @@ mod live {
 
     /// The old snapshots of the folder's pages (`.quiet/history/<id>/`), at each page's path now.
     fn snaps(root: &Path, pages: &std::collections::HashMap<String, String>) -> Vec<Snap> {
-        let quiet = root.join(crate::library_paths::INTERNAL);
+        let quiet = crate::library_paths::quiet_dir(root);
         let Ok(rd) = crate::vfs::read_dir(quiet.join("history")) else { return vec![] };
         let mut out = vec![];
         for d in rd.flatten() {

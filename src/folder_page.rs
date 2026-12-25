@@ -147,7 +147,7 @@ pub(crate) fn fetch_card_grids<T: 'static>(cx: &mut Context<T>) {
 /// (`fetch_card_grids`); a grid of an older file time stands in meanwhile.
 pub(crate) fn card_grid(r: &fdl_core::table::TableRef, inline: bool) -> Option<Rc<crate::table::still::Thumb>> {
     let root = card_root();
-    let path = root.join(&r.src);
+    let path = fdl_core::library_paths::source_in(&root, &r.src);
     let time = modified(&path);
     let key = (path, r.table.clone(), r.view.clone(), inline);
     GRIDS.with(|g| {
