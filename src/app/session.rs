@@ -21,8 +21,6 @@ mod sidebar_view;
 mod folder_cards;
 pub(crate) use card_drag::card_hold;
 mod import;
-#[cfg(not(target_family = "wasm"))]
-mod folder_history;
 pub(crate) mod top_folders;
 mod search;
 mod trash;

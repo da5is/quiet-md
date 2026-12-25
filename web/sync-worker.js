@@ -334,10 +334,7 @@ async function request(m) {
   try {
     const [a, b, c] = m.args;
     let value;
-    if (m.op === "history") { value = w.history(a, b); const v = JSON.parse(value); if (v.error) throw new Error(v.error.message); }
-    else if (m.op === "version") value = w.version(a, b);
-    else if (m.op === "version_at") value = w.version_at(a, b, c);
-    else if (m.op === "connect") {
+    if (m.op === "connect") {
       // Kept in OPFS before the page starts over on the server.
       const r = JSON.parse(w.connect(a)); if (r.error) throw new Error(JSON.stringify(r.error));
       await flush(); value = r.base;

@@ -73,12 +73,12 @@ impl Workspace {
     /// text typed or pasted before autosave lands (#770).
     fn sync_open_entries(&mut self, cx: &App) {
         let mut live = vec![];
-        if self.unsaved && !self.previewing(cx)
+        if self.unsaved
             && let (Some(id), Some(ed)) = (&self.current, &self.editor) {
             live.push((id.clone(), ed.clone()));
         }
         for s in self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()) {
-            if s.unsaved && s.versions.read(cx).preview.is_none()
+            if s.unsaved
                 && let (Some(id), Some(ed)) = (&s.current, &s.editor) {
                 live.push((id.clone(), ed.clone()));
             }

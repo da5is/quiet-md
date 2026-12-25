@@ -22,7 +22,6 @@
 //! the sidebar's footer offers to sign in (src/sidebar.rs).
 
 use super::{Cloud, Keep};
-use fdl_core::object_model::FileVersion;
 use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, Library, Session, Usage, User};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::status::*;
@@ -1152,34 +1151,6 @@ fn request(op: &str, args: &[&str]) -> oneshot::Receiver<Result<JsValue, String>
     post("req", |o| { set(o, "id", &(id as f64).into()); set(o, "op", &op.into()); set(o, "args", &a); });
     rx
 }
-
-fn answer(r: Result<Result<JsValue, String>, oneshot::Canceled>) -> anyhow::Result<JsValue> {
-    r.map_err(|_| anyhow::anyhow!("the sync worker stopped"))?.map_err(|e| anyhow::anyhow!("{e}"))
-}
-
-fn library_of(key: &str) -> anyhow::Result<String> {
-    PAGE.with(|p| p.borrow().opened.iter().find(|o| o.id == key).map(|o| o.id.clone())).ok_or_else(|| anyhow::anyhow!("this folder doesn't sync"))
-}
-
-pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
-    let rx = library_of(key).map(|lib| request("history", &[&lib, path]));
-    cx.spawn(async move |_| {
-        let v = answer(rx?.await)?;
-        #[derive(Deserialize)] struct H { versions: Vec<FileVersion> }
-        Ok(json::<H>(&v).ok_or_else(|| anyhow::anyhow!("bad answer"))?.versions)
-    })
-}
-
-pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-    let rx = library_of(key).map(|lib| request("version", &[&lib, sha]));
-    cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
-}
-
-pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-    let rx = library_of(key).map(|lib| request("version_at", &[&lib, commit, path]));
-    cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
-}
-
 
 // ---- a server of one's own (docs/design/cloud-self-host.md §1.3): connected with its link on Settings ›
 // Sync (signed out of Quiet's service); the worker pairs, keeps the token in OPFS and the page starts

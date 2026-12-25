@@ -554,6 +554,7 @@ impl SharedStore {
         match &all[..] { [one] => Some(one.clone()), all => all.first()?.ancestors().nth(2).map(std::path::Path::to_path_buf) }
     }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
+    #[cfg(any(test, target_family = "wasm"))]
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.on_res(id, |s| s.save(id, doc)).map(|m| self.as_row(id, m)) }
     pub fn create(&mut self) -> Result<(String, Document)> {
         let doc = Document::default();
@@ -584,28 +585,6 @@ impl SharedStore {
     /// 应用级 settings: this computer's, the same whatever top-level folder is in front.
     pub fn settings(&self) -> Settings { Store::app_settings() }
     pub fn save_settings(&self, s: &Settings) -> Result<()> { Store::save_app_settings(s) }
-    /// 版本历史's snapshots kept per document: the top-level folder in front's (文件夹级, 2.1).
-    pub fn history_limit(&self) -> u32 { self.put(None, |s, _| Ok(s.settings().history_limit())).unwrap_or_else(|_| fdl_core::versions::default_history_limit()) }
-    pub fn set_history_limit(&self, n: u32) -> Result<()> { self.put(None, |s, _| { let mut v = s.settings(); v.set_history_limit(n); s.save_settings(&v) }) }
-    /// 保存本机历史版本 (#611): the top-level folder in front's; set on every one, as the switch is one.
-    pub fn keeps_history(&self) -> bool { self.put(None, |s, _| Ok(s.settings().keeps_history())).unwrap_or(true) }
-    pub fn set_keeps_history(&self, on: bool) -> Result<()> {
-        let mut out = Ok(());
-        self.each(|s| { let mut v = s.settings(); v.set_keeps_history(on); if let Err(e) = s.save_settings(&v) { out = Err(e) } });
-        out
-    }
-    /// 本机历史版本's files and bytes, every open top-level folder's.
-    pub fn history_usage(&self) -> (usize, u64) {
-        let (mut n, mut b) = (0, 0);
-        self.each(|s| { let (x, y) = s.history_usage(); n += x; b += y; });
-        (n, b)
-    }
-    /// 清除本机历史版本 in every open top-level folder.
-    pub fn clear_history(&self) -> Result<()> {
-        let mut out = Ok(());
-        self.each(|s| if let Err(e) = s.clear_history() { out = Err(e) });
-        out
-    }
     /// 回收站's 自动删除 days: the top-level folder in front's; set on every one, as the 回收站 shows them all.
     pub fn trash_days(&self) -> u64 { self.put(None, |s, _| Ok(s.settings().trash_days())).unwrap_or(fdl_core::store::TRASH_DAYS) }
     pub fn set_trash_days(&self, n: u64) -> Result<()> {
@@ -644,13 +623,6 @@ impl SharedStore {
         self.each(|s| if let Err(e) = s.flush_view_state() { r = Err(e) });
         r
     }
-    pub fn versions(&self, id: &str) -> Vec<fdl_core::versions::Version> { self.on(id, |s| s.versions(id)).unwrap_or_default() }
-    pub fn version_diff(&self, id: &str, name: &str, baseline: Option<&str>) -> Result<Vec<fdl_core::diff::Line>> { self.on_res(id, |s| s.version_diff(id, name, baseline)) }
-    pub fn version_document(&self, id: &str, name: &str) -> Result<Document> { self.on_res(id, |s| s.version_document(id, name)) }
-    pub fn set_version_label(&self, id: &str, name: &str, label: Option<&str>) -> Result<()> { self.on_res(id, |s| s.set_version_label(id, name, label)) }
-    pub fn delete_version(&self, id: &str, name: &str) -> Result<()> { self.on_res(id, |s| s.delete_version(id, name)) }
-    pub fn restore_version(&self, id: &str, name: &str) -> Result<Document> { self.on_res(id, |s| s.restore_version(id, name)) }
-    pub fn save_version_now(&self, id: &str) -> Result<bool> { self.on_res(id, |s| s.save_version_now(id)) }
     pub fn convert(&mut self, id: &str, markdown: bool) -> Result<()> { self.on_res(id, |s| s.convert(id, markdown)) }
     pub fn touch(&mut self, id: &str) -> Option<Meta> { self.on(id, |s| s.touch(id)).flatten().map(|m| self.as_row(id, m)) }
     pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_folder(title, parent)) }
@@ -796,14 +768,9 @@ impl SharedStore {
         anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
         self.put_new(parent, |s, parent| s.create_table_in(title, base, parent))
     }
-    pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> {
-        anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
-        self.on_res(src, |s| s.copy_table_version(src, name, title))
-    }
-    pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
-        if !fdl_core::table::sqlite::available() { return Ok(false) }
-        self.on_res(id, |s| s.snapshot_table(id, force))
-    }
+    /// 数据表 `id`'s file as it is left; and as it is about to be shown (`Store::table_opened`).
+    pub fn table_left(&self, id: &str) { self.on(id, |s| s.table_left(id)); }
+    pub fn table_opened(&self, id: &str) { if let Err(e) = self.on_res(id, |s| s.table_opened(id)) { log::warn!("{id}: {e:#}"); } }
     /// A Markdown file opened where it is: in the top-level folder holding it, else with the
     /// library already keeping it, else kept with the active top-level folder's 本机文件; with
     /// no top-level folder open, in the app's own library for them (#520, `TopFolders::loose`).

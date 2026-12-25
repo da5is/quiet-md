@@ -110,7 +110,7 @@ impl SettingsView {
                 .child(div().flex().flex_col().gap(px(2.))
                     .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(tr("镜像到 Git 仓库", "Mirror to a Git repository")))
                     .child(div().text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground())
-                        .child(crate::ui::ui_para(tr("每次同步后，把这个文件夹的版本历史推到 Git 仓库，一次改动一个提交。只推过去，不从仓库拉回来。", "After each sync, this folder’s history goes to a Git repository, one commit per change. Nothing comes back from the repository.")))))
+                        .child(crate::ui::ui_para(tr("每次同步后，把这个文件夹的改动推到 Git 仓库，一次改动一个提交。只推过去，不从仓库拉回来。", "After each sync, this folder’s changes go to a Git repository, one commit per change. Nothing comes back from the repository.")))))
                 .child(div().flex().flex_col().gap(px(4.)).child(label(tr("仓库地址", "Repository address"))).child(input("url", &url)))
                 .child(div().flex().gap(px(8.))
                     .child(div().w(px(120.)).flex().flex_col().gap(px(4.)).child(label(tr("分支", "Branch"))).child(input("branch", &branch)))

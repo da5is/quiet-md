@@ -339,7 +339,6 @@ impl Workspace {
             key: key.to_string(), id: m.id.clone(), name, path, missing, create: m.from.is_none(), page,
             // 全部折叠 (#760): anything open inside it
             open_inside: self.entries.iter().any(|e| e.top == key && e.id != m.id && self.sidebar.read(cx).expanded.contains(&e.id)),
-            history: crate::app::versions::folder_history_offered(key, cx),
             can_rename: self.store.can_rename_folder_top(key), keeps_name: self.store.folder_top_keeps_name(key),
             sort_row: (!page && !missing).then(|| self.folder_sort_row("rr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx)),
             copy: if missing { vec![] } else { crate::copy_path::items(&m.id, false, self.closes_row_menu(cx)) },
@@ -408,7 +407,6 @@ impl Workspace {
             Act::Open(id, how) => { close(self); self.open_in(&id, how, window, cx); }
             Act::Comments(id) => self.open_comments_page(Some(id), window, cx),
             Act::Assets(k) => self.open_assets_page(k, window, cx),
-            Act::History(k) => { close(self); self.folder_history(&k, window, cx) }
             Act::Rename(id) => { close(self); self.start_rename(&id, window, cx); }
             Act::Reveal(path) => { close(self); cx.reveal_path(&path); cx.notify(); }
             Act::Zip(dir) => { close(self); cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }

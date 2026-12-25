@@ -156,7 +156,7 @@ pub fn alerts(s: &CloudStatus, on: &OnAct) -> Vec<AnyElement> {
         if share >= 1. {
             out.push(Notice::new(tr("新的改动只留在这台设备上，腾出空间后自动补传。", "New changes stay on this device and upload once there’s room.")).title(tr("云端空间已满", "Cloud storage is full")).action(manage()).into_any_element());
         } else if share >= 0.8 {
-            out.push(Notice::new(tr("清除旧的历史版本或清空回收站能腾出空间。", "Clearing old version history or emptying the Trash makes room.")).title(tr("云端空间快满了", "Cloud storage is almost full")).action(manage()).into_any_element());
+            out.push(Notice::new(tr("清除旧版本或清空回收站能腾出空间。", "Clearing older versions or emptying the Trash makes room.")).title(tr("云端空间快满了", "Cloud storage is almost full")).action(manage()).into_any_element());
         }
     }
     out
@@ -524,7 +524,7 @@ pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
 pub fn data(x: Option<&Export>, on: &OnAct) -> Div {
     let now = crate::time::now() * 1000;
     let start = |history: bool, label: &str| Button::outline(SharedString::from(format!("sync-export-{history}"))).sized(ButtonSize::Sm).label(label.to_string()).on_click(send(on, Act::StartExport(history))).into_any_element();
-    let fresh = || vec![start(false, tr("导出", "Export")), start(true, tr("连同历史版本导出", "Export with history"))];
+    let fresh = || vec![start(false, tr("导出", "Export")), start(true, tr("连同旧版本导出", "Export with older versions"))];
     let (desc, lead, controls): (String, Option<AnyElement>, Vec<AnyElement>) = match x {
         Some(x) if x.status == "running" => (tr("正在打包，完成后在这里下载。可以先做别的。", "Packing it up; download it here when it’s done. Feel free to carry on meanwhile.").into(),
             Some(Spinner::new(14.).id("sync-export-spin").into_any_element()), vec![]),

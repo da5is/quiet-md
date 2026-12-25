@@ -388,7 +388,6 @@ impl Workspace {
                 if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.indent_all_paragraphs(window, cx)); }
             }
             Act::Info => self.open_doc_info(window, cx),
-            Act::History => { self.close_doc_menu(cx); if let Some(id) = self.current.clone() { self.open_history(&id, window, cx) } }
             Act::PageComment => {
                 self.close_doc_menu(cx);
                 if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.start_page_comment(window, cx)); }
@@ -402,5 +401,37 @@ impl Workspace {
             Act::Settings => { self.close_doc_menu(cx); self.show_view(crate::shell::View::Settings, cx); }
             Act::Width(w) => self.set_page_width(w, cx),
         }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Workspace {
+    /// In an agent's panel: another program (the agent, through the `quiet` CLI) changed the open
+    /// document and the editor took it in. 撤销 writes back what the editor held before.
+    pub(crate) fn offer_undo_external(&mut self, id: &str, before: crate::model::Document, cx: &mut gpui::Context<Self>) {
+        if !fdl_core::vfs::mirrored() { return }
+        let (id, ws) = (id.to_string(), cx.entity().downgrade());
+        self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Info, crate::l10n::tr("这篇在别处改过，已载入", "Changed elsewhere, reloaded"))
+            .action(crate::l10n::tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| if w.current.as_deref() == Some(id.as_str()) { w.put_back(&id, before.clone(), window, cx) }); }), cx);
+    }
+
+    /// `doc` as `id`'s text, saved and shown.
+    fn put_back(&mut self, id: &str, doc: crate::model::Document, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let table = self.entries.iter().any(|e| e.id == id && e.meta.kind == crate::doc_kind::DocKind::Table);
+        if self.store.save(id, &doc).is_err() {
+            self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::l10n::tr("恢复失败", "Restore failed"))
+                .description(crate::l10n::tr("当前版本保持原样", "The current version stays as it was")), cx);
+            return;
+        }
+        if table && let Some(p) = self.store.file_path(id) { crate::table::reload(&p, cx); }
+        if let Some(ed) = &self.editor {
+            ed.update(cx, |e, cx| { if e.table_file { e.reset_tables(); } e.receive_document(&fdl_core::editor::core::Core::new(doc), cx) });
+        }
+        self.unsaved = false;
+        self.status = crate::shell::SaveStatus::Saved;
+        self.sync_document(window, cx);
+        self.entries.set(self.store.list());
+        self.sort(cx);
+        self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::l10n::tr("已撤销那次改动", "Undid that change"), cx);
     }
 }

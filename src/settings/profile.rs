@@ -15,8 +15,8 @@ impl SettingsView {
         let account = crate::profile::account_picture();
         let picture = own.clone().or(account.clone());
         let about = match (&own, &account) {
-            (None, Some(_)) => tr("用在评论、版本历史等处。现在用的是云账号的头像。", "Shown on your comments and in version history. It’s your cloud account’s picture for now."),
-            _ => tr("用在评论、版本历史等处。没有设置时显示名字的首字。", "Shown on your comments and in version history. Without one, the first letter of your name."),
+            (None, Some(_)) => tr("用在评论里。现在用的是云账号的头像。", "Shown on your comments. It’s your cloud account’s picture for now."),
+            _ => tr("用在评论里。没有设置时显示名字的首字。", "Shown on your comments. Without one, the first letter of your name."),
         };
         let fallback = crate::profile::account_name().unwrap_or_else(fdl_core::comments::system_author);
         if self.profile_name_field.read(cx).placeholder().as_ref() != fallback {
@@ -24,9 +24,9 @@ impl SettingsView {
             self.profile_name_field.update(cx, |t, cx| t.set_placeholder(f, cx));
         }
         let name_about = if crate::profile::account_name().is_some() {
-            tr("评论和版本历史里显示的名字。留空则用云账号的名字。", "The name on your comments and in version history. Empty uses your cloud account’s.")
+            tr("评论里显示的名字。留空则用云账号的名字。", "The name on your comments. Empty uses your cloud account’s.")
         } else {
-            tr("评论和版本历史里显示的名字。留空则用系统账户的名字。", "The name on your comments and in version history. Empty uses your system account’s.")
+            tr("评论里显示的名字。留空则用系统账户的名字。", "The name on your comments. Empty uses your system account’s.")
         };
         // GPUI has no picture picker on iOS yet (nor a file on the web): the account's, or the initial, there
         let can_pick = !cfg!(any(target_os = "ios", target_family = "wasm"));

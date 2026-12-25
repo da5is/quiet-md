@@ -60,8 +60,6 @@ pub enum EditorEvent {
     Duplicate,
     /// A standalone 画板 was closed (退出 / Esc): go back to where it is.
     Leave,
-    /// Esc while 版本历史 is open: back to the live document, then close.
-    HistoryEscape,
     /// Esc in 专注模式 with nothing else to cancel: leave it.
     FocusEscape,
     /// A 数据库 made, trashed or restored a note for a 笔记 cell: the library's lists are read again.
@@ -456,19 +454,10 @@ pub struct Editor {
     #[cfg(not(any(mobile, target_family = "wasm")))]
     pub(super) uploading: std::collections::HashSet<BlockId>,
     pub(super) ro_doc: Option<crate::model::Document>,
-    /// 版本历史 preview: this snapshot is not the live document. Only the
-    /// hint text differs from 阅读模式.
-    pub preview: bool,
     /// 锁定 (lock_ui.rs): the page is locked, so read-only whatever the mode; its board stays in
     /// view mode, a 数据库 file's table takes no edits, and the reminder offers 解锁.
     pub locked: bool,
-    /// The 版本历史 drawer is open: Esc closes it (the window's capture
-    /// handler never sees Esc — the editor's key binding takes it first).
-    pub history_drawer: bool,
-    /// Blocks this snapshot added or rewrote, tinted while 显示改动 is on.
-    pub diff_marks: Option<std::collections::HashMap<BlockId, fdl_core::changes::Change>>,
-    /// Fills an embedding app puts behind blocks (`set_block_fills`), drawn where 显示改动's are
-    /// and ahead of them; none by default, which leaves the page as it was.
+    /// Fills an embedding app puts behind blocks (`set_block_fills`), none by default, which leaves the page as it was.
     pub(super) block_fills: std::collections::HashMap<BlockId, Hsla>,
     /// Cloud sync's conflict bars over this document (`conflict_bar`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
@@ -505,8 +494,7 @@ pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashM
 impl Editor {
     /// A fill behind each of these blocks, for an app that embeds the editor to mark blocks its own
     /// way (who last changed each, say): set the whole map each time, an empty one clears them.
-    /// They sit where 版本历史's 显示改动 tints do and win over them; blocks the document no longer
-    /// has are ignored. Only the paint changes: no layout, no edit, no undo step.
+    /// Blocks the document no longer has are ignored. Only the paint changes: no layout, no edit, no undo step.
     // Nothing in Quiet calls these: they are for apps that build the editor in as a library.
     #[allow(dead_code)]
     pub fn set_block_fills(&mut self, fills: std::collections::HashMap<BlockId, Hsla>, cx: &mut Context<Self>) {
@@ -564,7 +552,7 @@ impl Editor {
 
     /// The bars over (`after` false) or under block `id`, or over the title (`id` None).
     pub(super) fn cloud_bars_el(&self, id: Option<BlockId>, after: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.cloud_bars.is_empty() || self.preview { return None }
+        if self.cloud_bars.is_empty() { return None }
         let list: Vec<usize> = match id {
             Some(id) => self.cloud_place.at.get(&id)?.iter().filter(|(_, a)| *a == after).map(|(i, _)| *i).collect(),
             None => self.cloud_place.head.clone(),
@@ -838,10 +826,7 @@ impl Editor {
             #[cfg(not(any(mobile, target_family = "wasm")))]
             uploading: Default::default(),
             ro_doc: None,
-            preview: false,
             locked: false,
-            history_drawer: false,
-            diff_marks: None,
             block_fills: Default::default(),
             cloud_bars: vec![],
             cloud_open: Default::default(),
@@ -2665,11 +2650,10 @@ impl Editor {
     }
 
     /// The system's Back (Android): what Esc closes in the editor goes first (a menu or picker, the
-    /// slash and @ menus, the touch edit menu, find, a crop, version history, a cell or block selection); true if
+    /// slash and @ menus, the touch edit menu, find, a crop, a cell or block selection); true if
     /// something was. Unlike Esc it never selects the block: Back with nothing open leaves the page.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.preview || self.history_drawer { cx.emit(EditorEvent::HistoryEscape); return true }
         if self.cropping() { self.cancel_crop(cx); return true }
         if self.mention.is_some() || self.slash.is_some() || self.menu.is_some() {
             self.mention = None; self.slash = None; self.menu = None; self.menu_hovered = false;
@@ -2700,12 +2684,6 @@ impl Editor {
             return cx.notify();
         }
         if !self.guard(window, cx) {
-            return;
-        }
-        // 版本历史: the key binding reaches the editor before the window's
-        // capture handler, so the drawer gets its own way out here.
-        if self.preview || self.history_drawer {
-            cx.emit(EditorEvent::HistoryEscape);
             return;
         }
         if self.cropping() {
@@ -2938,7 +2916,7 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
-        if !plain && !self.read_only && !self.markdown && !self.preview && self.core.sel.head.block != TITLE
+        if !plain && !self.read_only && !self.markdown && self.core.sel.head.block != TITLE
             && !self.core.is_code(self.core.sel.head.block) && meta.is_none() {
             if let Some([path]) = file_refs && super::html_preview::html_path(path) {
                 return self.load_html(path.clone(), self.empty_html(), window, cx);

@@ -343,7 +343,7 @@ impl Store {
     /// is now, in the library whose key is `key`), so a page's bars go with it. One whose page took the other
     /// format can't be put to it: its text is a recovery copy instead.
     pub(super) fn records_follow(&self, key: &str, moved: &dyn Fn(&str) -> Option<String>) {
-        let data = local_data_dir();
+        let data = crate::app_dirs::local_data_dir();
         // (all read before any is written: two pages may have changed places)
         let found: Vec<_> = crate::conflict_record::read_all(&data, &self.key).into_iter().filter_map(|(f, c)| { let to = moved(&c.path)?; (to != c.path).then_some((f, c, to)) }).collect();
         for (file, mut c, to) in found {
@@ -384,7 +384,7 @@ pub(super) fn note_seen(path: &Path, text: &[u8], own: bool) {
 pub(super) fn keep_conflict_at(key: &str, path: &str, written: &[u8], theirs: &[u8], regions: &[crate::merge::Conflict], by: &str) -> Result<PathBuf> {
     let mut c = crate::conflict_record::from_found(path, written, theirs, regions, by, crate::time::now_ms());
     c.outside = true;
-    crate::conflict_record::save(&local_data_dir(), key, &c).map_err(|e| anyhow::anyhow!("无法保存另一个程序写入的内容，没有覆盖文件：{e}"))
+    crate::conflict_record::save(&crate::app_dirs::local_data_dir(), key, &c).map_err(|e| anyhow::anyhow!("无法保存另一个程序写入的内容，没有覆盖文件：{e}"))
 }
 
 /// What a write found it had replaced (`Swapped::late`) as a conflict record of the whole file; whether

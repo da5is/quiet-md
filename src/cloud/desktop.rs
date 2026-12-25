@@ -599,7 +599,7 @@ pub fn sync_log(key: &str, cx: &App) -> String {
     };
     match fdl_core::remote::engine::State::load(&rt.home.state_dir(key)) {
         Ok(st) => {
-            out += &format!("commit: {}\nfiles: {}\nwriting: {}\nsending: {}\noffline since: {}\n", st.commit.as_deref().map_or("none", |c| &c[..c.len().min(12)]), st.files.len(), st.writing.len(), st.sending.len(), st.offline_since);
+            out += &format!("commit: {}\nfiles: {}\nwriting: {}\nsending: {}\n", st.commit.as_deref().map_or("none", |c| &c[..c.len().min(12)]), st.files.len(), st.writing.len(), st.sending.len());
             for (p, m) in &st.missing { out += &format!("missing: {p} · {:?} · tries {} · at {}\n", m.why, m.tries, m.at) }
             for (p, n) in &st.strikes { out += &format!("failing: {p} · {n} rounds\n") }
         }
@@ -994,7 +994,8 @@ fn run_for(key: &str, cx: &mut App) -> anyhow::Result<(runtime::Ctx, String)> {
     Ok((ctx, lib))
 }
 
-pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
+/// A file's versions in the cloud, newest first (`restore_file`).
+fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
     let r = run_for(key, cx);
     let path = path.to_string();
     cx.background_spawn(async move {
@@ -1010,17 +1011,8 @@ pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<F
     })
 }
 
-pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-    let r = run_for(key, cx);
-    let sha = sha.to_string();
-    cx.background_spawn(async move {
-        let (ctx, lib) = r?;
-        ctx_remote(&ctx, &lib).blob(&sha).map_err(|e| anyhow::anyhow!("{e}"))
-    })
-}
-
 /// A version by its commit and path (large files too, whose pieces the commit's tree names).
-pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
+fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
     let r = run_for(key, cx);
     let (commit, path) = (commit.to_string(), path.to_string());
     cx.background_spawn(async move {
@@ -1028,18 +1020,6 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
         let remote = ctx_remote(&ctx, &lib);
         let (_, it) = remote.files(&commit).map_err(|e| anyhow::anyhow!("{e}"))?.into_iter().find(|(p, _)| *p == path).ok_or_else(|| anyhow::anyhow!("{path} isn't in that version"))?;
         remote.blob(&it.sha).map_err(|e: Error| anyhow::anyhow!("{e}"))
-    })
-}
-
-/// Folder `key`'s history (its cloud history while history-and-sync.md §5 isn't there), for the 版本历史 drawer.
-pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
-    let r = run_for(key, cx);
-    cx.background_spawn(async move {
-        let (ctx, lib) = r?;
-        let mut api = ctx.home.api(ctx.http.clone(), local::platform());
-        api.token = Some(ctx.token.clone());
-        let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root.clone()))?;
-        fdl_core::history_ops::Hist::open(Box::new(src), root)
     })
 }
 

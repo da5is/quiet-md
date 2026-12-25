@@ -12,12 +12,11 @@
 //! keeps a conflict record where they changed the same blocks.
 
 use fdl_core::api::sync::merge_file::{self, FileMerge, Kind};
-use fdl_core::api::sync::object_model::FileVersion;
 use fdl_core::api::sync::cloud::api::{self, Library, Usage, User};
 use fdl_core::api::sync::cloud::conflict;
 use fdl_core::api::sync::cloud::local::{self, Api, Device, Done, Home, Link, Run};
 use fdl_core::api::sync::cloud::status::{Phase, SyncState};
-use fdl_core::api::sync::cloud::{QuietCloud, now};
+use fdl_core::api::sync::cloud::now;
 use fdl_core::api::sync::engine::{Dir, Folder, Local, Outcome};
 use fdl_core::api::sync::remote::{Error, Http, Result, SyncRemote};
 use fdl_core::api::util::vfs::{self, PathExt};
@@ -595,22 +594,6 @@ impl Worker {
         self.from_page.clear();
         out
     }
-
-    fn remote(&self, lib: &str) -> Result<QuietCloud> { self.run()?.remote(lib) }
-
-    pub fn history(&self, lib: &str, path: &str) -> Result<Vec<FileVersion>> {
-        // An encrypted folder's versions are worked out here: the service has no paths to ask about.
-        #[cfg(not(target_family = "wasm"))]
-        if self.home.is_encrypted(lib) {
-            let src = fdl_core::api::sync::cloud::history::CloudHistory::new(&self.run()?, self.api(), lib, None)?;
-            return fdl_core::api::sync::history_ops::Past::versions(&src, path).map_err(|e| Error::Other(e.to_string()))
-        }
-        #[cfg(target_family = "wasm")]
-        if self.home.is_encrypted(lib) { let _ = path; return Err(Error::Other("an encrypted folder's versions aren't shown on the web yet".into())) }
-        self.api().history(lib, path)
-    }
-    pub fn version(&self, lib: &str, sha: &str) -> Result<Vec<u8>> { self.remote(lib)?.blob(sha) }
-    pub fn version_at(&self, lib: &str, commit: &str, path: &str) -> Result<Vec<u8>> { local::version(&self.run()?, lib, commit, path) }
 
     /// Deletes `id` from the cloud (restorable for 30 days from the account page), and here.
     pub fn remove(&mut self, id: &str) -> Result<()> { self.api().remove(id)?; self.close(id) }

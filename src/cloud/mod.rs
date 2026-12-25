@@ -45,11 +45,10 @@ impl Provider {
     pub fn id(self) -> &'static str { match self { Provider::Google => "google", Provider::Apple => "apple", Provider::Email => "email" } }
 }
 
-use fdl_core::object_model::FileVersion;
 use fdl_core::remote::cloud::api::{Library, Usage};
 use fdl_core::remote::cloud::conflict::Conflict;
 use fdl_core::remote::cloud::status::*;
-use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
+use gpui::{App, BorrowAppContext as _, Global, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -448,21 +447,6 @@ impl Cloud {
         Ok(None)
     }
 
-    /// A file's versions in the cloud, newest first.
-    pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
-        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::history(key, path, cx) }
-        let _ = (key, path);
-        cx.background_spawn(async { Ok(vec![]) })
-    }
-    /// A version's contents, for previewing.
-    /// Folder `key`'s history (at `root` on disk); the desktop only for now.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
-        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::folder_history(key, root, cx) }
-        let _ = (key, root);
-        cx.background_spawn(async { Err(anyhow::anyhow!("no history here")) })
-    }
-
     /// Where the folders' Git mirrors are kept (Settings › Sync, `mirror_settings`); None signed out or made up.
     #[cfg(not(target_family = "wasm"))]
     pub fn mirror_place(cx: &mut App) -> Option<fdl_core::mirror::Place> {
@@ -476,18 +460,6 @@ impl Cloud {
     #[cfg(not(target_family = "wasm"))]
     pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<anyhow::Result<fdl_core::mirror::Report>> {
         backend::mirror_push(key, root, force, cx)
-    }
-
-    pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version(key, sha, cx) }
-        let _ = (key, sha);
-        cx.background_spawn(async { Ok(vec![]) })
-    }
-    /// A version by its commit and path ([`FileVersion::commit`]): large files too.
-    pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version_at(key, commit, path, cx) }
-        let _ = (key, commit, path);
-        cx.background_spawn(async { Ok(vec![]) })
     }
 
     // ---- a server of one's own (docs/design/cloud-self-host.md); the desktop's (the web client and phones connect with a link)

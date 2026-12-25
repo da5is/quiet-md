@@ -88,9 +88,6 @@ mod editor;
 mod rich_text;
 mod emoji_style;
 mod highlight;
-mod history;
-#[cfg(not(target_family = "wasm"))]
-mod history_folder;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 mod mirror_settings;
 mod folder_page;

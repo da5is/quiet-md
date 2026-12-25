@@ -42,7 +42,7 @@ impl TableView {
 /// The question, over the window, as 删除字段/列 asks (Radix's AlertDialog: its buttons and Esc only).
 pub(crate) fn render(v: &TableView, window: &mut Window, cx: &Context<TableView>) -> Option<AnyElement> {
     let a = v.pages_ask.as_ref()?;
-    let body = a.body.clone().unwrap_or_else(|| crate::localized_format!("会修改 {} 篇文档。每篇改动前的样子留在它的版本历史里，撤销可以一次改回。", "This changes {} documents. Each keeps how it was in its version history, and undo puts them all back at once.", a.n));
+    let body = a.body.clone().unwrap_or_else(|| crate::localized_format!("会修改 {} 篇文档。撤销可以一次改回。", "This changes {} documents. Undo puts them all back at once.", a.n));
     let run = a.run.clone();
     let ok = if a.delete { crate::design::Button::destructive("tb-pages-ok").label(tr("删除", "Delete")) } else { crate::design::Button::primary("tb-pages-ok").label(tr("确定", "OK")) };
     let buttons = div().flex().items_center().justify_end().gap(px(8.))

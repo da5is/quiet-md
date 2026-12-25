@@ -14,10 +14,6 @@ use crate::prefs::{page_width_of, title_mode_of};
 use crate::settings::{Choice, DOWNLOAD, FontMenu, FontTarget, PAGE_S, PENDING_DOC, Page, REPO, SITE, THEME_CSS, about_icon, badge, button, folded, font_choices, font_info, font_sample, key_family, link_button, open_in_editor, phone, popup_button, pref_title, sample_page, sheet_rows};
 use crate::design::rows::{COLUMN_W, desc, group, row, switch};
 use std::rc::Rc;
-use std::sync::atomic::AtomicU32;
-
-/// 版本历史: snapshots kept per document (1–30), as the library says, for every window's page.
-pub(crate) static HISTORY_LIMIT: AtomicU32 = AtomicU32::new(10);
 
 /// What a page asks of the window it is in.
 pub(crate) enum SettingsAsk {
@@ -26,14 +22,10 @@ pub(crate) enum SettingsAsk {
     /// A phone's list: this page, or 回收站.
     Open(Page),
     Trash,
-    /// The window asks first: 保存本机历史版本 off, 清除本机历史版本 (how many, how big), 回到上一版.
-    HistoryOff,
-    ClearHistory(usize, u64),
+    /// The window asks first: 回到上一版.
     Rollback(String),
     /// The system-wide shortcuts registered again, as they are now.
     Hotkeys,
-    /// 保存本机历史版本 on.
-    KeepHistory,
     /// 添加文件夹 (设置 › 同步).
     AddFolder,
     /// 开始指南 › 重新导入.
@@ -117,7 +109,6 @@ impl SettingsView {
         let picgo_field = quick_field(crate::editor::picgo::DEFAULT, &p.picgo_endpoint, cx);
         let sync_proxy_field = quick_field(tr("跟随系统", "System"), &p.sync_proxy, cx);
         let profile_name_field = quick_field(Box::leak(fdl_core::comments::system_author().into_boxed_str()), &p.profile_name, cx);
-        HISTORY_LIMIT.store(store.history_limit(), std::sync::atomic::Ordering::Relaxed);
         let _subs = vec![
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
@@ -858,7 +849,7 @@ impl SettingsView {
         };
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
-            // who you are here, signed in or not: comments and the version history go by it
+            // who you are here, signed in or not: comments go by it
             .child(group("group-profile", Some(tr("你的资料", "Profile")), self.profile_rows(cx)))
             // On the web a visit always opens on its folder's page and has no files opened alone.
             .child(group("group-general", Some(tr("基本", "Basics")), [
@@ -1028,7 +1019,6 @@ impl SettingsView {
                     segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
-            .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
             .when(crate::local_files::can_reveal(), |d| d.child(group("group-recovery", None, vec![row(tr("恢复副本", "Recovery copies"),
                 desc(tr("文件在别处少了内容，或选择了冲突的另一个版本时，被替换的内容会存一份在这台电脑上，保留 90 天。", "When a file loses text elsewhere, or you pick a side of a conflict, what was replaced is kept on this computer for 90 days.")),
                 button("open-recovery", tr("打开文件夹", "Open folder")).on_click(cx.listener(|w, _, _, cx| {
@@ -1257,19 +1247,8 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// 版本历史: the retention count is stored in the library, so every
-    /// window sees it; the cached copy only avoids reading a file per frame.
-    fn change_history_limit(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let next = (self.store.history_limit() as i32 + delta).clamp(1, 30) as u32;
-        if self.store.set_history_limit(next).is_err() { return }
-        // Every window's settings page shows the number as cached (`HISTORY_LIMIT`); saving
-        // always reads the library, so this is display-only.
-        HISTORY_LIMIT.store(next, std::sync::atomic::Ordering::Relaxed);
-        cx.refresh_windows();
-    }
-
     /// 设置 › 同步's part that only this computer has: each top-level folder's place and 添加文件夹. Every top-level folder alike, each with
-    /// its own 回收站 and history.
+    /// its own 回收站.
     pub(crate) fn local_folders(&self, cx: &mut Context<Self>) -> crate::cloud::ui::page::Local {
         let short = |root: &std::path::Path| if cfg!(target_os = "windows") { root.display().to_string() } else if cfg!(target_os = "android") { crate::ui::tilde(root) } else {
             dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(|r| format!("~/{}", r.display()))).unwrap_or_else(|| root.display().to_string())
@@ -1324,36 +1303,6 @@ impl SettingsView {
             row(tr("关闭时删除空白笔记", "Remove empty notes on close"), desc(tr("什么都没写就关掉的快速笔记移到回收站。", "A quick note closed with nothing written in it goes to the Trash.")),
                 switch("pref-quick-drop-empty", drop_empty).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.quick_note_drop_empty = !p.quick_note_drop_empty, cx)))).into_any_element(),
         ]);
-        rows
-    }
-
-    /// 通用 › 版本历史: whether this computer keeps versions of each document (#611), how many, and clearing them.
-    fn history_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let on = self.store.keeps_history();
-        // a phone is no computer (on Chinese 本机 says either)
-        let phone = cfg!(mobile);
-        let mut rows = vec![row(if phone { tr("在这台设备上保存历史版本", "Keep versions on this device") } else { tr("保存本机历史版本", "Keep versions on this computer") },
-            desc(tr("每篇文档的旧版本存在文件夹的 .quiet 里。云同步的历史版本另外保存，不受影响。", "Each document's earlier versions are kept in its folder's .quiet. Cloud sync keeps its own history, which this doesn't change.")),
-            switch("pref-local-history", on).on_click(cx.listener(move |_, _, _, cx| {
-                // Off asks first; on is at once.
-                cx.emit(if on { SettingsAsk::HistoryOff } else { SettingsAsk::KeepHistory })
-            }))).into_any_element()];
-        if on {
-            rows.push(row(tr("保留份数", "Versions kept"),
-                desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
-                // narrower on iOS, where a phone's row leaves the description little room
-                div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
-                    .child(button("history-minus", "−").on_click(cx.listener(|w, _, _, cx| w.change_history_limit(-1, cx))))
-                    .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(HISTORY_LIMIT.load(std::sync::atomic::Ordering::Relaxed).to_string()))
-                    .child(button("history-plus", "+").on_click(cx.listener(|w, _, _, cx| w.change_history_limit(1, cx))))).into_any_element());
-        }
-        rows.push(row(if phone { tr("清除这台设备上的历史版本", "Clear versions on this device") } else { tr("清除本机历史版本", "Clear versions on this computer") },
-            desc(if phone { tr("删除这台设备上保存的所有版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this device, named ones too. Your documents and the cloud's history stay.") }
-                else { tr("删除已经保存的所有本机版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this computer, named ones too. Your documents and the cloud's history stay.") }),
-            button("history-clear", tr("清除…", "Clear…")).on_click(cx.listener(|w, _, _, cx| {
-                let (n, bytes) = w.store.history_usage();
-                cx.emit(SettingsAsk::ClearHistory(n, bytes))
-            }))).into_any_element());
         rows
     }
 

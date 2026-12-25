@@ -1,7 +1,7 @@
 //! The 回收站 from the library session's side: putting a page back, purging pages (one write per
-//! top-level folder), the unused-asset sweep and 本机历史版本 on, off and cleared.
+//! top-level folder), the unused-asset sweep.
 use crate::app::{Confirm, Workspace};
-use crate::l10n::{display_title, tr};
+use crate::l10n::display_title;
 use std::path::PathBuf;
 use crate::store::TrashEntry;
 use crate::ui;
@@ -133,22 +133,6 @@ impl Workspace {
                 Err(e) => w.sweep_failed(&e, cx),
             });
         }).detach();
-    }
-
-    /// 保存本机历史版本 on or off, in every top-level folder; the history drawers follow.
-    pub(crate) fn set_keeps_history(&mut self, on: bool, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = self.store.set_keeps_history(on) { self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx); }
-        for handle in crate::app::workspaces(cx).into_iter() { let _ = handle.update(cx, |_, _, cx| cx.notify()); }
-        cx.notify();
-    }
-
-    /// 清除本机历史版本, once asked: every open top-level folder's snapshots.
-    pub(crate) fn clear_history(&mut self, cx: &mut Context<Self>) {
-        match self.store.clear_history() {
-            Ok(()) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, if cfg!(mobile) { tr("已清除这台设备上的历史版本", "Cleared the versions on this device") } else { tr("已清除本机历史版本", "Cleared the versions on this computer") }, cx),
-            Err(e) => self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx),
-        }
-        cx.notify();
     }
 
     pub(crate) fn sweep_failed(&mut self, e: &anyhow::Error, cx: &mut Context<Self>) {

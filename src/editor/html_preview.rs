@@ -107,7 +107,6 @@ impl Editor {
     }
 
     pub(super) fn source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Self>> {
-        if self.preview { return None }
         let source = self.html_source.as_ref()?;
         if let Some(code) = &self.html_code { return Some(code.clone()) }
         let code = cx.new(|cx| {
@@ -135,7 +134,6 @@ impl Editor {
     }
 
     pub(super) fn html_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.preview { return None }
         let full = self.html_full.and_then(|id| match self.core.kind_of(id) {
             Some(BlockKind::Html(source)) => Some((id.0, source.source.clone())),
             _ => None,
@@ -177,7 +175,7 @@ impl Editor {
     }
 
     pub(super) fn embed_html(&mut self, source: HtmlBlock, slot: Option<BlockId>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.preview || self.markdown { return }
+        if self.read_only || self.markdown { return }
         if let Some(id) = slot {
             if !matches!(self.core.kind_of(id), Some(BlockKind::Html(s)) if s.source.is_empty()) { return }
             self.core.checkpoint(EditKind::Other);
@@ -211,7 +209,7 @@ impl Editor {
     }
 
     fn pick_html(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.preview { return }
+        if self.read_only { return }
         self.core.select_block(id);
         self.close_menu_focus(window, cx);
         if let Some(mut paths) = crate::devtools::take_pick() {

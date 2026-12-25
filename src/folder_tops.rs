@@ -26,8 +26,6 @@ pub(crate) struct Menu {
     pub(crate) page: bool,
     /// a folder open inside it: 全部折叠
     pub(crate) open_inside: bool,
-    /// 版本历史 offered for it
-    pub(crate) history: bool,
     pub(crate) can_rename: bool,
     pub(crate) keeps_name: bool,
     /// 排序 (none from its page's "…") and what else the window puts in: 复制路径, 锁定, cloud sync's rows
@@ -59,7 +57,6 @@ pub(crate) enum Act {
     Open(String, OpenIn),
     Comments(String),
     Assets(String),
-    History(String),
     Rename(String),
     Reveal(PathBuf),
     Zip(PathBuf),
@@ -80,7 +77,7 @@ fn ask(to: &OnAct, a: Act) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
 /// The row menu of `m`, at its place; `on_move` shuts its 排序 submenu when the pointer leaves for elsewhere.
 pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static, to: &OnAct) -> AnyElement {
     let row = |id: &'static str, glyph: &'static str, label: &'static str| MenuItem::new(id).icon(glyph).label(label);
-    let Menu { key, id, name, path, missing, create, page, open_inside, history, can_rename, keeps_name, sort_row, copy, lock, cloud, rule, held, pos, corner } = m;
+    let Menu { key, id, name, path, missing, create, page, open_inside, can_rename, keeps_name, sort_row, copy, lock, cloud, rule, held, pos, corner } = m;
     let (out, keys) = (to.clone(), to.clone());
     let mut menu = Popover::new("top-row-menu").menu().w(px(crate::design::menu_w::SM))
         .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| { if crate::folder_page::in_sort_sub(ev.position) { return } out(Act::Close, window, cx); })
@@ -107,8 +104,6 @@ pub(crate) fn menu(m: Menu, on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut 
             .child(row("rr-comments", "comment", tr("查看评论", "Comments")).on_click(ask(to, Act::Comments(id.clone()))))
             // its pictures and attachments, the documents using them and what nothing uses (#586)
             .child(row("rr-assets", "image", tr("图片与附件", "Pictures & files")).on_click(ask(to, Act::Assets(key.clone()))))
-            // the folder's 版本历史: its changes, who made them, undone or put back (history_folder)
-            .when(history, |m| m.child(row("rr-history", "restore", tr("版本历史", "Version history")).on_click(ask(to, Act::History(key.clone())))))
             // A top-level folder is the folder on disk, not a name for it (#561).
             .when(can_rename, |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).description(tr("改的是磁盘上的文件夹", "Renames the folder on disk")).on_click(ask(to, Act::Rename(id.clone())))))
             // A folder the system names, or a preview's own: in sight, greyed, saying why.

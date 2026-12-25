@@ -27,7 +27,7 @@ pub(crate) fn top_switched(cx: &mut App) {
     themes::load(&now.theme_id(), themes::all_loaded(), || cx.text_system().all_font_names());
     check_fonts(cx);
     for w in cx.windows() {
-        if let Some(h) = crate::app::Win::of(w, cx) { let _ = h.update(cx, |ws, _, cx| { crate::settings::view::HISTORY_LIMIT.store(ws.store.history_limit(), std::sync::atomic::Ordering::Relaxed); refresh_all(ws, cx) }); }
+        if let Some(h) = crate::app::Win::of(w, cx) { let _ = h.update(cx, |ws, _, cx| refresh_all(ws, cx)); }
     }
 }
 /// A downloadable font arrived or failed (`font_downloads::Changed`, every
@@ -211,11 +211,8 @@ impl Workspace {
             SettingsAsk::Close => self.close_settings(cx),
             SettingsAsk::Open(p) => self.open_settings(*p, cx),
             SettingsAsk::Trash => { self.show_view(View::Trash, cx); self.trash_from_settings = true; }
-            SettingsAsk::HistoryOff => { self.confirm = Some(crate::app::Confirm::HistoryOff); cx.notify() }
-            SettingsAsk::ClearHistory(n, bytes) => { self.confirm = Some(crate::app::Confirm::ClearHistory(*n, *bytes)); cx.notify() }
             SettingsAsk::Rollback(v) => { self.confirm = Some(crate::app::Confirm::Rollback(v.clone())); cx.notify() }
             SettingsAsk::Hotkeys => { crate::app::quick_note::register(cx); }
-            SettingsAsk::KeepHistory => self.set_keeps_history(true, window, cx),
             SettingsAsk::AddFolder => self.open_folder_dialog(window, cx),
             SettingsAsk::ImportGuides => self.import_guides(window, cx),
             SettingsAsk::DocSize(pref) => self.set_doc_size_soon(pref.clone(), cx),

@@ -165,8 +165,8 @@ impl AssetsPage {
         };
         let used = match it.users.len() {
             0 if unused => tr("未被引用", "Unused").to_string(),
-            // the sweep is in and found it in use: by the history, the 回收站, a table kept in a page … (#718)
-            0 if matches!(p.unused, Some(Ok(_))) => tr("历史、回收站等处在用", "Used by history, Trash…").to_string(),
+            // the sweep is in and found it in use: by the 回收站, a table kept in a page … (#718)
+            0 if matches!(p.unused, Some(Ok(_))) => tr("回收站等处在用", "Used by Trash…").to_string(),
             0 => tr("文档里没有直接引用", "No document mentions it").to_string(),
             1 => crate::localized_format!("用在《{}》", "Used in “{}”", it.users[0].1),
             n => crate::localized_format!("用在《{}》等 {} 篇", "Used in “{}” and {} more", it.users[0].1, n - 1),

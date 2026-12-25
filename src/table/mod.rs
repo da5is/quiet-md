@@ -370,7 +370,8 @@ fn others_follow(me: EntityId, dir: &Path, cx: &mut App) {
     for s in open { if s.read(cx).folder.is_some() && real(&s.read(cx).path) == dir { s.update(cx, |s, cx| s.follow_folder(cx)); } }
 }
 
-/// The file at `path` was replaced (a version restored): an open view reads it again.
+/// The file at `path` was replaced (a change taken back): an open view reads it again.
+#[cfg(target_family = "wasm")]
 pub fn reload(path: &Path, cx: &mut App) {
     if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { s.update(cx, |s, cx| s.refresh(cx)); }
 }

@@ -16,16 +16,7 @@ use gpui::{prelude::FluentBuilder, *};
 
 
 impl Editor {
-    /// 版本历史: the document on screen is a snapshot, not the live one. The
-    /// read-only rules are 阅读模式's; only the hint differs.
-    pub fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.preview == on { return }
-        self.preview = on;
-        cx.notify();
-    }
-
-    /// A change asked for while the page is read-only: 阅读模式 offers 编辑 (as the "E" key does); a
-    /// 版本历史 snapshot has no editing to switch to, only 返回当前.
+    /// A change asked for while the page is read-only: 阅读模式 offers 编辑 (as the "E" key does).
     pub(super) fn read_only_toast(&mut self, cx: &mut Context<Self>) {
         let t = if let Some(path) = self.html_file.clone() {
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("HTML 文件只能阅读", "HTML files are read-only"))
@@ -35,9 +26,6 @@ impl Editor {
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("已锁定", "Locked"))
                 .description(crate::l10n::tr("解锁后才能编辑", "Unlock it to edit"))
                 .action(crate::l10n::tr("解锁", "Unlock"), move |_, cx| { let _ = me.update(cx, |_, cx| cx.emit(EditorEvent::Unlock)); })
-        } else if self.preview {
-            crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("正在查看历史版本", "Viewing an earlier version"))
-                .description(crate::l10n::tr("返回当前版本后可以编辑", "Return to the current version to edit"))
         } else {
             let me = cx.entity().downgrade();
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("当前为阅读模式", "Reading mode is on"))

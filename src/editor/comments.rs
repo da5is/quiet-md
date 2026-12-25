@@ -401,7 +401,6 @@ impl Editor {
 
     /// 评论 (⌘⌥M, the toolbar, the menus): a card for a new comment on what is selected.
     pub fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview { self.read_only_toast(cx); return }
         let block_sel = self.core.block_sel;
         if self.core.comment_targets().is_empty() {
             self.toast_with(crate::design::Toast::new(ToastKind::Info, tr("先选中文字或块", "Select some text or a block first")), cx);
@@ -414,7 +413,6 @@ impl Editor {
 
     /// 全文评论: the box at the page's end, scrolled to and typed in.
     pub fn start_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview { self.read_only_toast(cx); return }
         self.cm.page_open = true;
         let n = self.list.item_count();
         if n > 0 { self.list.scroll_to_reveal_item(n - 1); }
@@ -424,7 +422,6 @@ impl Editor {
     }
 
     fn send_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview { self.read_only_toast(cx); return }
         let text = self.cm.page_field.read(cx).text.trim().to_string();
         if text.is_empty() { return }
         self.core.add_page_comment(&author(), self.rich(&text));

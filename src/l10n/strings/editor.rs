@@ -267,8 +267,6 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("请输入有效的链接", ["請輸入有效的連結", "有効なリンクを入力してください", "올바른 링크를 입력하세요", "Saisissez un lien valide", "Introduce un enlace válido", "أدخل رابطًا صالحًا", "Geçerli bir bağlantı girin", "Nhập một liên kết hợp lệ"]),
     ("这种链接不能直接打开", ["這種連結不能直接開啟", "この種類のリンクは直接開けません", "이런 종류의 링크는 바로 열 수 없습니다", "Ce type de lien ne peut pas être ouvert directement", "Este tipo de enlace no se puede abrir directamente", "لا يمكن فتح هذا النوع من الروابط مباشرةً", "Bu tür bağlantılar doğrudan açılamaz", "Không thể mở trực tiếp loại liên kết này"]),
     ("播放音频失败", ["播放音訊失敗", "オーディオを再生できませんでした", "오디오 재생 실패", "Échec de la lecture de l’audio", "No se pudo reproducir el audio", "فشل تشغيل الصوت", "Ses oynatılamadı", "Không phát được âm thanh"]),
-    ("正在查看历史版本", ["正在檢視歷史版本", "以前のバージョンを表示中", "이전 버전을 보는 중", "Vous consultez une version antérieure", "Estás viendo una versión anterior", "تعرض إصدارًا سابقًا", "Önceki bir sürümü görüntülüyorsunuz", "Đang xem phiên bản trước"]),
-    ("返回当前版本后可以编辑", ["返回目前版本後即可編輯", "現在のバージョンに戻ると編集できます", "현재 버전으로 돌아가면 편집할 수 있습니다", "Revenez à la version actuelle pour modifier", "Vuelve a la versión actual para editar", "ارجع إلى الإصدار الحالي للتحرير", "Düzenlemek için geçerli sürüme dönün", "Quay lại phiên bản hiện tại để chỉnh sửa"]),
     ("当前为阅读模式", ["目前為閱讀模式", "閲覧モードです", "읽기 모드입니다", "Mode lecture activé", "Modo de lectura activado", "وضع القراءة مفعّل", "Okuma modu açık", "Đang ở chế độ đọc"]),
     ("开始编辑", ["開始編輯", "編集する", "편집", "Modifier", "Editar", "تحرير", "Düzenle", "Chỉnh sửa"]),
     ("该提醒已删除", ["此提醒已刪除", "このリマインダーは削除されました", "이 리마인더는 삭제되었습니다", "Ce rappel a été supprimé", "Este recordatorio se eliminó", "حُذف هذا التذكير", "Bu hatırlatıcı silindi", "Lời nhắc này đã bị xóa"]),

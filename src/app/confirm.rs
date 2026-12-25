@@ -1,5 +1,5 @@
 //! The window's confirmation dialog: what a feature asks first (删除, 恢复, 彻底删除, 清空回收站,
-//! 关闭历史版本, 打开文件…), drawn as a `Dialog` (an action sheet on a phone), answered here.
+//! 打开文件…), drawn as a `Dialog` (an action sheet on a phone), answered here.
 use crate::app::{Confirm, Workspace}; use crate::shell::{ConfirmCancel, ConfirmOk};
 use crate::l10n::display_title;
 use crate::design::{Button, Checkbox, Dialog};
@@ -23,16 +23,10 @@ impl Workspace {
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::Space(a) => a.run(cx),
-            Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
             Confirm::RunFile(path) => self.run_file(&path, cx),
             Confirm::ChooseLink { .. } => {}
             Confirm::OpenApp { url, scheme, always } => self.allow_app_link(&url, &scheme, always, cx),
-            Confirm::ClearHistory(..) => self.clear_history(cx),
             Confirm::Rollback(v) => crate::update::rollback(v, cx),
-            #[cfg(not(target_family = "wasm"))]
-            Confirm::RestoreFolder => self.restore_folder(window, cx),
-            #[cfg(target_family = "wasm")]
-            Confirm::RestoreFolder => {}
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -161,23 +155,6 @@ impl Workspace {
                 true,
             ),
             Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
-            Confirm::HistoryOff => (
-                // a phone is no computer
-                if cfg!(mobile) { crate::l10n::tr("不再在这台设备上保存历史版本？", "Stop keeping versions on this device?") } else { crate::l10n::tr("不再保存本机历史版本？", "Stop keeping versions on this computer?") }.to_string(),
-                if cfg!(mobile) { crate::l10n::tr("以后改文档时，这台设备不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
-                    "From now on, this device won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }
-                else { crate::l10n::tr("以后改文档时，这台电脑不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
-                    "From now on, this computer won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }.to_string(),
-                crate::l10n::tr("不再保存", "Stop keeping"),
-                false,
-            ),
-            Confirm::ClearHistory(n, bytes) => (
-                if cfg!(mobile) { crate::l10n::tr("清除这台设备上的历史版本？", "Clear the versions on this device?") } else { crate::l10n::tr("清除本机历史版本？", "Clear the versions on this computer?") }.to_string(),
-                format!("{} {}", crate::localized_count!(*n, "{} 个版本（{}）将被删除，无法恢复。", "The {} version ({}) will be deleted. This cannot be undone.", "The {} versions ({}) will be deleted. This cannot be undone.", *n, crate::docinfo::format_size(*bytes)),
-                    crate::l10n::tr("文档本身和云同步的历史版本不变。", "Your documents and the cloud's history stay.")),
-                crate::l10n::tr("清除", "Clear"),
-                true,
-            ),
             Confirm::Rollback(v) => (
                 crate::localized_format!("回滚到 Quiet {}？", "Roll back to Quiet {}?", v),
                 format!("{} {} {}",
@@ -185,12 +162,6 @@ impl Workspace {
                     crate::l10n::tr("文档、文件夹和设置都不会丢；这个版本之后才有的功能用不了，用它们记下的内容会留着。", "Your documents, folders and settings stay. Features added after it won't be there, but what you made with them stays."),
                     crate::l10n::tr("自动检查更新会关闭，免得马上又升回来；想再更新时，到「设置 › 关于」打开它。", "Automatic updates are turned off so it doesn't update straight back. To update again, turn them on in Settings › About.")),
                 crate::l10n::tr("回滚并重启", "Roll back and restart"),
-                false,
-            ),
-            Confirm::RestoreFolder => (
-                crate::l10n::tr("恢复到此版本？", "Restore this version?").to_string(),
-                crate::l10n::tr("改过的文件会回到那时的样子，之后新建的文件会留着。这次恢复会记成一次新的改动，可以撤回。", "Changed files go back to how they were. Files made since stay. The restore is kept as a new change you can undo.").to_string(),
-                crate::l10n::tr("恢复到此版本", "Restore this version"),
                 false,
             ),
             Confirm::Purge(_) => (crate::l10n::text("确认彻底删除？").to_string(), crate::l10n::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::l10n::text("删除"), true),
@@ -240,7 +211,7 @@ impl Workspace {
             ),
             Confirm::RemoveFolder(_, name) => (
                 crate::localized_format!("从侧栏移除「{}」？", "Remove “{}” from the sidebar?", name),
-                crate::l10n::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
+                crate::l10n::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins and Trash are still there.").to_string(),
                 crate::l10n::tr("移除", "Remove"),
                 false,
             ),
@@ -274,13 +245,13 @@ impl Workspace {
             }
             Confirm::DeleteAccount(email) if crate::cloud::sync_first() => (
                 crate::l10n::tr("注销账号？", "Delete your account?").to_string(),
-                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回；用 Apple 登录的，也会解除对 Quiet 的授权。这台设备上的文件仍在「文件」App 里。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored; if you signed in with Apple, Quiet’s access is revoked too. Files on this device stay in the Files app.", email),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、旧版本会立即删除，无法找回；用 Apple 登录的，也会解除对 Quiet 的授权。这台设备上的文件仍在「文件」App 里。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored; if you signed in with Apple, Quiet’s access is revoked too. Files on this device stay in the Files app.", email),
                 crate::l10n::tr("注销账号", "Delete Account"),
                 true,
             ),
             Confirm::DeleteAccount(email) => (
                 crate::l10n::tr("注销账号？", "Delete your account?").to_string(),
-                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、旧版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
                 crate::l10n::tr("注销账号", "Delete Account"),
                 true,
             ),

@@ -311,16 +311,6 @@ mod bind {
         }
 
         pub fn file(&self, path: &str) -> JsValue { vfs::read(path).map(|b| Uint8Array::from(&b[..]).into()).unwrap_or(JsValue::NULL) }
-
-        pub fn history(&self, lib: &str, path: &str) -> String {
-            match self.w.history(lib, path) { Ok(v) => json!({ "versions": v }).to_string(), Err(e) => err(&e).to_string() }
-        }
-        pub fn version(&self, lib: &str, sha: &str) -> Result<Uint8Array, JsValue> {
-            self.w.version(lib, sha).map(|b| Uint8Array::from(&b[..])).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-        pub fn version_at(&self, lib: &str, commit: &str, path: &str) -> Result<Uint8Array, JsValue> {
-            self.w.version_at(lib, commit, path).map(|b| Uint8Array::from(&b[..])).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
     }
 
     #[wasm_bindgen]

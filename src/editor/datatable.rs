@@ -309,6 +309,7 @@ impl Editor {
 
     /// The page is about to be replaced by another copy of itself (a version previewed, or back to
     /// now): its views go, so the next ones read the file the new page points at.
+    #[cfg(target_family = "wasm")]
     pub fn reset_tables(&mut self) {
         self.datatables.views.clear();
         if self.datatables.open.take().is_some() { self.datatables.reopen = true; }

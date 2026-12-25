@@ -1,7 +1,7 @@
 //! The header "…" menu, grouped into submenus (the group report, 2026-12-11): 页面设置 › (page width,
 //! 全文首行缩进), 视图 › (阅读模式, 打字机模式, 专注模式 › with 段落聚焦, 显示引用列表, 窗口保持在最前),
 //! find & replace; move, pin, 新建子文档; 在新窗口中打开, duplicate, 存为模板; 复制 › and 导出 ›
-//! (PDF, Markdown…, 打印); document info, 版本历史, 历史评论; delete; 快捷键.
+//! (PDF, Markdown…, 打印); document info, 历史评论; delete; 快捷键.
 
 use crate::design::{MenuItem, MenuSeparator, menu};
 use gpui::*;
@@ -31,7 +31,7 @@ pub(crate) const PAD: f32 = menu::PAD;
 /// 2026-12-13: two levels at most, 窗口保持在最前 in the menu itself),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Lock, Child, Window, Copy, Template, CopyMenu, Export, UploadPictures, CopyMd, CopyPath, CopyRel, Print, Info, History, PageComment, Comments, Delete, Shortcuts, Settings, Rule }
+pub(crate) enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Lock, Child, Window, Copy, Template, CopyMenu, Export, UploadPictures, CopyMd, CopyPath, CopyRel, Print, Info, PageComment, Comments, Delete, Shortcuts, Settings, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -45,13 +45,13 @@ pub(crate) fn items(page: Page, child: bool) -> Vec<Item> {
     let top: &[Item] = if crate::on_top::SUPPORTED { &[OnTop] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Setup, View], top, &[Find, Rule, Move, Pin, Lock], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, UploadPictures, Rule, Info, History, PageComment, Comments, Rule, Delete, Rule, Shortcuts, Settings]],
+        Page::Doc => vec![&[Setup, View], top, &[Find, Rule, Move, Pin, Lock], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, UploadPictures, Rule, Info, PageComment, Comments, Rule, Delete, Rule, Shortcuts, Settings]],
         // a board isn't the page: no page setup, no find in its text, its own shortcut help (`?`)
-        Page::Board => vec![&[View], top, &[Rule, Move, Pin, Lock], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete, Rule, Settings]],
+        Page::Board => vec![&[View], top, &[Rule, Move, Pin, Lock], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, Rule, Delete, Rule, Settings]],
         // a board file: no Markdown, no reading mode or references either
-        Page::BoardFile => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete, Rule, Settings]],
+        Page::BoardFile => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, Rule, Delete, Rule, Settings]],
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
-        Page::Table => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Rule, History, Rule, Delete, Rule, Settings]],
+        Page::Table => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Rule, Delete, Rule, Settings]],
     };
     // the web and a phone have one window: no 在新窗口中打开; 复制 › only when it holds something; 设置 last
     // (#832: with the sidebar closed it was out of reach), not on a phone, whose pages list it

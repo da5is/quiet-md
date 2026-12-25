@@ -17,7 +17,7 @@ use std::cell::Cell;
 /// What a 云端空间 confirm asks, its words and what it does (`Confirm::Space`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    /// 清除历史版本 of folder `lib` (named `name`): all of it, before a time, or by file; `bytes` what it frees, about.
+    /// 清除旧版本 of folder `lib` (named `name`): all of it, before a time, or by file; `bytes` what it frees, about.
     Clear { lib: String, name: String, what: ClearHistory, bytes: u64, files: u64 },
     /// One file's older versions (`deleted`: the file is gone, so all of them).
     ClearFile { lib: String, path: String, bytes: u64, versions: u64, deleted: bool },
@@ -40,20 +40,20 @@ impl Ask {
         let days = |w: &ClearHistory| w.before.map(|b| (crate::time::now_ms().saturating_sub(b) + 3_600_000) / 86_400_000).unwrap_or(0);
         match self {
             Ask::Clear { name, what, bytes, .. } if what.all() => (
-                crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
+                crate::localized_format!("清除「{}」的旧版本？", "Clear the older versions of “{}”?", name),
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", size_exact(*bytes)),
-                tr("清除历史版本", "Clear History"), true),
+                tr("清除旧版本", "Clear Versions"), true),
             Ask::Clear { name, what, bytes, .. } if what.before.is_some() => (
-                crate::localized_format!("清除「{}」{} 天前的历史版本？", "Clear the history of “{}” older than {} days?", name, days(what)),
-                crate::localized_format!("{} 天前的旧版本和那时已删除的文件（约 {}）会立即删除，无法找回。最近 {} 天的历史和各设备上的文件不受影响。", "Older versions and files deleted before {} days ago (about {}) are removed at once and can’t be restored. The last {} days of history and the files on your devices stay.", days(what), size_exact(*bytes), days(what)),
+                crate::localized_format!("清除「{}」{} 天前的旧版本？", "Clear versions of “{}” older than {} days?", name, days(what)),
+                crate::localized_format!("{} 天前的旧版本和那时已删除的文件（约 {}）会立即删除，无法找回。最近 {} 天的版本和各设备上的文件不受影响。", "Older versions and files deleted before {} days ago (about {}) are removed at once and can’t be restored. Versions from the last {} days and the files on your devices stay.", days(what), size_exact(*bytes), days(what)),
                 tr("清除", "Clear"), true),
             Ask::Clear { name, what, bytes, .. } if what.internal => (
-                crate::localized_format!("清除「{}」索引和设置的历史版本？", "Clear the history of the index and settings of “{}”?", name),
+                crate::localized_format!("清除「{}」索引和设置的旧版本？", "Clear older versions of the index and settings of “{}”?", name),
                 crate::localized_format!("置顶、评论、格式等记录的旧版本（{}）会立即删除；它们现在的内容不受影响。", "Older versions of pins, comments, formats and similar records ({}) are removed at once; what they hold now stays.", size_exact(*bytes)),
                 tr("清除", "Clear"), true),
             Ask::Clear { name, bytes, files, .. } => (
-                crate::localized_format!("清除「{}」已删除文件的历史版本？", "Clear the history of files deleted from “{}”?", name),
-                crate::localized_count!(*files as usize, "已删除的 {} 个文件在云端的旧版本（{}）会立即删除，无法找回；现有的文件和它们的历史不受影响。", "The versions of {} deleted file kept in the cloud ({}) are removed at once and can’t be restored. The files still there and their history stay.", "The versions of {} deleted files kept in the cloud ({}) are removed at once and can’t be restored. The files still there and their history stay.", files, size_exact(*bytes)),
+                crate::localized_format!("清除「{}」已删除文件的旧版本？", "Clear the versions of files deleted from “{}”?", name),
+                crate::localized_count!(*files as usize, "已删除的 {} 个文件在云端的旧版本（{}）会立即删除，无法找回；现有的文件和它们的版本不受影响。", "The versions of {} deleted file kept in the cloud ({}) are removed at once and can’t be restored. The files still there and their versions stay.", "The versions of {} deleted files kept in the cloud ({}) are removed at once and can’t be restored. The files still there and their versions stay.", files, size_exact(*bytes)),
                 tr("清除", "Clear"), true),
             Ask::ClearFile { path, bytes, deleted: true, .. } => (
                 crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", display_name(path)),
@@ -65,7 +65,7 @@ impl Ask {
                 tr("清除旧版本", "Clear Versions"), true),
             Ask::Purge { name, .. } => (
                 crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", name),
-                tr("云端的这个文件夹和它的历史版本会立即删除，无法找回；各设备上已有的文件不受影响。", "This folder and its version history are deleted from the cloud at once and can’t be restored. Files already on your devices are not affected.").to_string(),
+                tr("云端的这个文件夹和它的旧版本会立即删除，无法找回；各设备上已有的文件不受影响。", "This folder and its older versions are deleted from the cloud at once and can’t be restored. Files already on your devices are not affected.").to_string(),
                 tr("永久删除", "Delete Permanently"), true),
             Ask::Remove { name, .. } => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
@@ -205,7 +205,7 @@ fn help_lines(quota: u64) -> Vec<String> {
     vec![
         tr("云空间在 Quiet 自己的服务器上，和 Google 云端硬盘、iCloud 的空间无关。", "Cloud storage is on Quiet’s own servers, apart from Google Drive or iCloud.").to_string(),
         tr("Google、Apple 账号只用来登录。", "Your Google or Apple account is only for signing in.").to_string(),
-        tr("用量算的是当前文件（含图片、附件和回收站）和历史版本，同样的内容只算一次。", "It counts your current files, images, attachments and the Trash included, and their version history; the same content counts once.").to_string(),
+        tr("用量算的是当前文件（含图片、附件和回收站）和旧版本，同样的内容只算一次。", "It counts your current files, images, attachments and the Trash included, and their older versions; the same content counts once.").to_string(),
         crate::localized_format!("免费提供 {}。", "{} comes free.", size(quota)),
     ]
 }
@@ -237,7 +237,7 @@ fn help(quota: u64) -> AnyElement {
 const SHADES: [f32; 5] = [1.0, 0.72, 0.52, 0.38, 0.27];
 
 /// The account's space under its card's name: used of all, the bar split by folder (current files) and
-/// version history, a legend, what is left; nearly full or full, a notice saying what to do.
+/// older versions, a legend, what is left; nearly full or full, a notice saying what to do.
 pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: bool, manage: Option<AnyElement>) -> Div {
     let g = geo();
     let q = u.quota.max(1) as f32;
@@ -262,7 +262,7 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     // What no version holds yet (an encryption's copy on its way up, an upload cut short) apart from older versions:
     // counted with them, it read as history far past what the folders' rows show (a 1 GB folder being encrypted).
     let pending = u.pending.min(u.history);
-    parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history - pending));
+    parts.push((alpha(color::warning(), 0.7), tr("旧版本", "Older versions").into(), u.history - pending));
     if pending > 0 { parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending)) }
     // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
     let (track, free) = (color::ring(), color::muted_foreground());
@@ -271,9 +271,9 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     let legend = |c: Hsla, label: String| div().flex().items_center().gap(px(6.)).child(div().size(px(8.)).rounded_full().bg(c)).child(label);
     let left = u.quota.saturating_sub(used);
     let warn = if !warn { None } else if share >= 1. {
-        Some(tr("云端空间已满，新的改动只留在这台设备上。清除历史版本或下面的快速释放能马上腾出空间。", "Your cloud storage is full, so new changes stay on this device. Clearing version history or anything under Free up space makes room at once."))
+        Some(tr("云端空间已满，新的改动只留在这台设备上。清除旧版本或下面的快速释放能马上腾出空间。", "Your cloud storage is full, so new changes stay on this device. Clearing older versions or anything under Free up space makes room at once."))
     } else if share >= 0.8 {
-        Some(tr("云端空间快满了。清除历史版本或下面的快速释放能马上腾出空间。", "Your cloud storage is almost full. Clearing version history or anything under Free up space makes room at once."))
+        Some(tr("云端空间快满了。清除旧版本或下面的快速释放能马上腾出空间。", "Your cloud storage is almost full. Clearing older versions or anything under Free up space makes room at once."))
     } else { None };
     let used_text = || div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(if share >= 0.8 { color::warning_foreground() } else { color::muted_foreground() })
         .child(crate::localized_format!("已用 {} / {}（{}%）", "{} of {} used ({}%)", size_exact(used), size(u.quota), (share * 100.).round().min(999.) as u32));
@@ -351,7 +351,7 @@ fn quick(v: &SpaceView, sp: &fdl_core::remote::cloud::api::Space, s: &CloudStatu
         }
         if l.history_deleted.bytes > 0 {
             let what = ClearHistory { deleted: true, ..Default::default() };
-            items.push((l.history_deleted.bytes, row(format!("sync-quick-deleted-{}", l.id), tr("已删除文件的历史版本", "History of deleted files").into(),
+            items.push((l.history_deleted.bytes, row(format!("sync-quick-deleted-{}", l.id), tr("已删除文件的旧版本", "Versions of deleted files").into(),
                 format!("{} · {}", l.name, crate::localized_count!(l.history_deleted.files as usize, "{} 个文件 · 可省 {}", "{} file · frees {}", "{} files · frees {}", count(l.history_deleted.files), size_exact(l.history_deleted.bytes))),
                 tr("清除…", "Clear…"), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what, bytes: l.history_deleted.bytes, files: l.history_deleted.files }), busy)));
         }
@@ -359,8 +359,8 @@ fn quick(v: &SpaceView, sp: &fdl_core::remote::cloud::api::Space, s: &CloudStatu
         let (days, bytes) = if l.history_age.d30 > 0 { (30, l.history_age.d30) } else { (7, l.history_age.d7) };
         if bytes > 0 && bytes + 1024 < l.history.bytes.max(1) + 1024 {
             let what = ClearHistory { before: Some(crate::time::now_ms().saturating_sub(days * 86_400_000)), ..Default::default() };
-            items.push((bytes, row(format!("sync-quick-age-{}", l.id), crate::localized_format!("{} 天前的历史版本", "History older than {} days", days),
-                format!("{} · {}", l.name, crate::localized_format!("约可省 {} · 最近的历史保留", "frees about {} · recent history stays", size_exact(bytes))),
+            items.push((bytes, row(format!("sync-quick-age-{}", l.id), crate::localized_format!("{} 天前的旧版本", "Versions older than {} days", days),
+                format!("{} · {}", l.name, crate::localized_format!("约可省 {} · 最近的版本保留", "frees about {} · recent versions stay", size_exact(bytes))),
                 tr("清除…", "Clear…"), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what, bytes, files: 0 }), busy)));
         }
     }
@@ -374,7 +374,7 @@ fn quick(v: &SpaceView, sp: &fdl_core::remote::cloud::api::Space, s: &CloudStatu
     group("sync-space-quick", Some(tr("快速释放", "Free up space")), rows)
 }
 
-/// One folder in the cloud: name, what it holds; ⋯ (清除历史版本 by time, its deleted files', 清空回收站,
+/// One folder in the cloud: name, what it holds; ⋯ (清除旧版本 by time, its deleted files', 清空回收站,
 /// 检查未使用资源); clicked, its list under it.
 fn folder(l: &LibrarySpace, v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Div {
     let g = geo();
@@ -393,7 +393,7 @@ fn folder(l: &LibrarySpace, v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Div {
     }
     // a service before the types: the kinds it has
     if parts.is_empty() && l.current.bytes > 0 { parts.push(crate::localized_format!("当前文件 {}", "Current files {}", size_exact(l.current.bytes))) }
-    if l.history.bytes > 0 { parts.push(crate::localized_format!("历史版本 {}", "Version history {}", size_exact(l.history.bytes))) }
+    if l.history.bytes > 0 { parts.push(crate::localized_format!("旧版本占 {}", "Older versions {}", size_exact(l.history.bytes))) }
     // its files as the account stores them (the same contents once), as the bar on top counts them
     let share = sp.map_or(1., |sp| stored_share(&sp.usage, sp));
     let stored = (l.current.bytes as f64 * share) as u64;
@@ -403,11 +403,11 @@ fn folder(l: &LibrarySpace, v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Div {
     if let Some(f) = f.filter(|_| local()) { items.push((tr("检查未使用资源", "Check for Unused Assets").into(), Act::CheckUnused(f.key.clone()))) }
     if let Some(f) = f && t.trash.files > 0 { items.push((tr("清空回收站…", "Empty Trash…").into(), Act::EmptyTrashOf(f.key.clone(), f.name.clone()))) }
     for (d, b) in [(90, l.history_age.d90), (30, l.history_age.d30), (7, l.history_age.d7)] {
-        if b > 0 { items.push((crate::localized_format!("清除 {} 天前的历史版本…", "Clear History Older Than {} Days…", d), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ago(d), bytes: b, files: 0 }))) }
+        if b > 0 { items.push((crate::localized_format!("清除 {} 天前的旧版本…", "Clear Versions Older Than {} Days…", d), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ago(d), bytes: b, files: 0 }))) }
     }
-    if l.history_deleted.bytes > 0 { items.push((tr("清除已删除文件的历史版本…", "Clear History of Deleted Files…").into(), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ClearHistory { deleted: true, ..Default::default() }, bytes: l.history_deleted.bytes, files: l.history_deleted.files }))) }
+    if l.history_deleted.bytes > 0 { items.push((tr("清除已删除文件的旧版本…", "Clear Versions of Deleted Files…").into(), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ClearHistory { deleted: true, ..Default::default() }, bytes: l.history_deleted.bytes, files: l.history_deleted.files }))) }
     let danger = l.history.bytes > 0;
-    if danger { items.push((tr("清除全部历史版本…", "Clear All Version History…").into(), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ClearHistory::default(), bytes: l.history.bytes, files: l.history.files }))) }
+    if danger { items.push((tr("清除全部旧版本…", "Clear All Older Versions…").into(), Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ClearHistory::default(), bytes: l.history.bytes, files: l.history.files }))) }
     let total = stored + l.history.bytes;
     let quota = sp.map_or(total, |sp| sp.usage.quota).max(1) as f32;
     let head = div().id(SharedString::from(format!("{id}-head"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(10.))
@@ -432,7 +432,7 @@ fn folder(l: &LibrarySpace, v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Div {
 /// Whether the service lists a folder's files (and clears by time or file): `types` sent, the list's route there.
 pub fn detailed(l: &LibrarySpace, open: Option<&SpaceOpen>) -> bool { l.types.known && !open.is_some_and(|o| o.unsupported) }
 
-/// An open folder's list: 文件 / 历史版本 / 重复, the type and the order, the rows, 查看全部.
+/// An open folder's list: 文件 / 旧版本 / 重复, the type and the order, the rows, 查看全部.
 fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> Div {
     let g = geo();
     let id = format!("sync-space-{}", l.id);
@@ -441,7 +441,7 @@ fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> 
         .on_click({ let on = on.clone(); move |_, w, cx| on(Act::SpaceList(to, if to == SpaceList::Duplicates { None } else { kind }, if to == SpaceList::History || sort != SpaceSort::Versions { sort } else { SpaceSort::Size }), w, cx) });
     let views = Segmented::new(SharedString::from(format!("{id}-views")))
         .child(seg(0, tr("文件", "Files").into(), SpaceList::Files))
-        .child(seg(1, tr("历史版本", "History").into(), SpaceList::History))
+        .child(seg(1, tr("旧版本", "Older versions").into(), SpaceList::History))
         .child(seg(2, if l.duplicates.groups > 0 { crate::localized_format!("重复 {}", "Duplicates {}", l.duplicates.groups) } else { tr("重复", "Duplicates").into() }, SpaceList::Duplicates));
     let kinds = [(None, tr("全部", "All")), (Some(SpaceType::Pictures), tr("图片", "Pictures")), (Some(SpaceType::Files), tr("附件", "Attachments")), (Some(SpaceType::Documents), tr("文档", "Documents")), (Some(SpaceType::Tables), tr("数据表", "Data tables"))];
     let kind_label = kinds.iter().find(|k| k.0 == kind).map_or(tr("全部", "All"), |k| k.1);
@@ -485,7 +485,7 @@ fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> 
         let show = match lst { SpaceList::Files => amt.bytes > 0, _ => hist.bytes > 0 };
         if show {
             let right = if lst == SpaceList::Files { amt.bytes } else { hist.bytes };
-            let act = (hist.bytes > 0).then(|| more(format!("{id}-internal-more"), vec![(tr("清除它们的历史版本…", "Clear Their History…").into(),
+            let act = (hist.bytes > 0).then(|| more(format!("{id}-internal-more"), vec![(tr("清除它们的旧版本…", "Clear Their Older Versions…").into(),
                 Act::Ask(Ask::Clear { lib: l.id.clone(), name: l.name.clone(), what: ClearHistory { internal: true, ..Default::default() }, bytes: hist.bytes, files: hist.files }))], true, on));
             rows.push(plain_row(format!("{id}-internal"), "settings-gear", tr("索引和设置", "Index and settings").into(),
                 tr("Quiet 记下的置顶、评论、格式等信息", "Pins, comments, formats and similar records Quiet keeps").into(), size_exact(right), act).into_any_element());
@@ -582,7 +582,7 @@ mod tests {
     use fdl_core::remote::cloud::{api::{LibrarySpace, Space}, status::SpaceOpen};
 
     /// A service before 云端空间's lists (2026-12-09): its space has no `types`, and a list's route answers 404.
-    /// The folders keep their totals and 清除全部历史版本, without the lists or anything that clears by time or file.
+    /// The folders keep their totals and 清除全部旧版本, without the lists or anything that clears by time or file.
     #[test]
     fn an_older_service_shows_totals_only() {
         let old: Space = serde_json::from_str(r#"{"usage":{"current":10,"history":5,"quota":100},"libraries":[{"id":"l","name":"Notes","current":{"bytes":10,"files":1},"kinds":{"documents":{"bytes":10,"files":1},"attachments":{"bytes":0,"files":0},"trash":{"bytes":0,"files":0},"other":{"bytes":0,"files":0}},"history":{"bytes":5,"files":2}}]}"#).unwrap();

@@ -584,8 +584,8 @@ impl R<'_> {
                 slot = None;
                 col = col.child(self.ed.slot_el());
             }
-            // Nested rows are drawn here rather than by `render_item`, so the
-            // 版本历史 tint has to be applied on this wrapper.
+            // Nested rows are drawn here rather than by `render_item`, so a
+            // block's fill has to be applied on this wrapper.
             let el = div()
                 .mt(px(gap))
                 .when_some(self.ed.mark_fill(list[i].id), |d, fill| d.rounded(px(3.)).bg(fill))
@@ -1721,7 +1721,6 @@ impl Editor {
                 let Some(b) = list.get(bi) else { return div().into_any_element() };
                 let depth = outer.len();
                 let (ltr_d, rtl_d) = indents[depth];
-                // 版本历史 显示改动: this block is new or was rewritten here.
                 if let Some(fill) = self.mark_fill(b.id) { bgs.push((depth, fill)) }
                 r.flat = flattens(b).then_some(b.id);
                 let ends = |d: usize| !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.starts_with(&path[..=d]));
@@ -2235,7 +2234,7 @@ impl Editor {
         let takes_text = !read_only && self.vim_accepts_text();
         let ime_off = focused && self.vim_wants_ime_off();
         let vim_keys = !read_only && !takes_text;
-        let vim_corner = (focused && !self.history_drawer && self.vim_enabled()).then(|| {
+        let vim_corner = (focused && self.vim_enabled()).then(|| {
             div().absolute().bottom(px(12.)).right(px(34.)).flex().flex_col().items_end().gap(px(6.))
                 .children(self.render_which_key()).children(self.render_vim_badge())
         });
@@ -2598,11 +2597,8 @@ impl Editor {
 }
 
 impl Editor {
-    /// The fill behind a block: the embedding app's (`set_block_fills`), else 版本历史 显示改动's
-    /// for one this snapshot added or rewrote. None for most blocks.
-    pub(super) fn mark_fill(&self, id: BlockId) -> Option<Hsla> {
-        mark_fill(id, &self.block_fills, self.diff_marks.as_ref())
-    }
+    /// The fill an embedding app put behind a block (`set_block_fills`). None for most blocks.
+    pub(super) fn mark_fill(&self, id: BlockId) -> Option<Hsla> { self.block_fills.get(&id).copied() }
 
     /// 放大 / 缩小's percentage at the note's bottom right (shadcn's `Badge`), a
     /// second, then it fades.
@@ -3351,43 +3347,6 @@ fn block_placeholder(kind: &BlockKind, empty: bool, cell: bool, read_only: bool,
 fn row_block<'a>(blocks: &'a [Block], path: &[usize]) -> Option<&'a Block> {
     let (first, rest) = path.split_first()?;
     rest.iter().try_fold(blocks.get(*first)?, |b, i| b.children.get(*i))
-}
-
-/// `Editor::mark_fill` with its inputs spelled out; the diff marks are None while 显示改动 is off.
-fn mark_fill(id: BlockId, host: &HashMap<BlockId, Hsla>, marks: Option<&HashMap<BlockId, fdl_core::changes::Change>>) -> Option<Hsla> {
-    use fdl_core::changes::Change;
-    if let Some(f) = host.get(&id) { return Some(*f) }
-    Some(match marks?.get(&id)? {
-        Change::Added => crate::theme::ca(crate::theme::craft::old::G500, 0.10),
-        Change::Changed => crate::theme::ca(crate::theme::craft::old::O500, 0.12),
-    })
-}
-
-#[cfg(test)]
-mod fill_tests {
-    use super::mark_fill;
-    use crate::model::BlockId;
-    use fdl_core::changes::Change;
-    use gpui::{hsla, Hsla};
-    use std::collections::HashMap;
-
-    #[test]
-    fn host_block_fills_win_over_diff_marks_and_default_to_none() {
-        let (a, b, c) = (BlockId(1), BlockId(2), BlockId(3));
-        let none = HashMap::new();
-        // Nothing set: no fill anywhere, the page as it always was.
-        assert_eq!(mark_fill(a, &none, None), None);
-        let marks: HashMap<_, _> = [(a, Change::Added), (b, Change::Changed)].into();
-        let added = mark_fill(a, &none, Some(&marks)).unwrap();
-        assert_ne!(added, mark_fill(b, &none, Some(&marks)).unwrap());
-        let red: Hsla = hsla(0., 0.8, 0.5, 0.15);
-        let host: HashMap<_, _> = [(a, red), (c, red)].into();
-        // The host's fill wins where both have one, and stands alone where only it does.
-        assert_eq!(mark_fill(a, &host, Some(&marks)), Some(red));
-        assert_eq!(mark_fill(c, &host, None), Some(red));
-        // A block only 显示改动 marks keeps its tint.
-        assert!(mark_fill(b, &host, Some(&marks)).is_some_and(|f| f != red));
-    }
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ pub(crate) struct Shown {
     pub(crate) more: Option<Bounds<Pixels>>,
     /// 新建子文档 (#357): under a document of the library
     pub(crate) takes_children: bool,
-    /// an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+    /// an `.html` or a `.base` is read, never written
     pub(crate) read_only_file: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,
@@ -42,7 +42,7 @@ pub(crate) enum Act {
     Sub(Option<DocSub>),
     Read(bool), FocusSwitch, Refs(bool), Mark, OnTop(bool), Find, Move(String), Pin(String), Lock(String),
     Child(String), Window(String), Copy(String), Template(String), UploadPictures, CopyMd, CopyPath { id: String, rel: bool },
-    Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Info, History, PageComment,
+    Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Info, PageComment,
     Comments, Delete(String), Shortcuts, Settings, Width(PageWidth),
 }
 pub(crate) type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -65,7 +65,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let sub_bounds = m.sub_bounds.clone();
     let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
     let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
+    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(page, Page::Doc) && matches!(i, Item::View)) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
@@ -180,16 +180,13 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
             Item::Info => menu_item("dm-info", "info", crate::l10n::text("文档信息"), false, false)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Info)).into_any_element(),
-            Item::History => menu_item("dm-history", "restore", crate::l10n::tr("版本历史", "Version history"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::History)).into_any_element(),
             // 全文评论: a comment on the whole page, in the box at its end (the top bar has no 评论: the
             // floating tab shows only on a page with comments, 飞书's)
             Item::PageComment => menu_item("dm-page-comment", "comment", crate::l10n::tr("全文评论", "Comment on page"), false, false)
                 .children(crate::devtools::anchor_probe("dm-page-comment"))
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::PageComment)).into_any_element(),
-            // 历史评论 (飞书's, right after 历史记录): the page's solved comments
+            // 历史评论 (飞书's): the page's solved comments
             Item::Comments => menu_item("dm-comments", "comment", crate::l10n::tr("历史评论", "Comment history"), false, false)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Comments)).into_any_element(),
@@ -338,8 +335,6 @@ pub(crate) fn sheet(m: &Shown, to: &OnAct) -> AnyElement {
     let about = vec![
         row("ds-info", "info", t("文档信息").into(), false)
             .on_click(ask(to, Act::Info)).into_any_element(),
-        row("ds-history", "restore", crate::l10n::tr("版本历史", "Version history").into(), false)
-            .on_click(ask(to, Act::History)).into_any_element(),
     ];
     let switches = (!board_file && !(m.read_only_file && matches!(m.page, Page::Doc))).then(|| vec![
         row("ds-read", "eye-open", t("阅读模式").into(), false).child(crate::design::Switch::new("ds-read-switch", reading))
