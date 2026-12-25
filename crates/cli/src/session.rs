@@ -1117,13 +1117,16 @@ impl Session {
     pub(crate) fn unused_assets(&mut self) -> R<Vec<(String, String, u64)>> {
         let mut out = vec![];
         for (top, live) in self.live_assets()? {
-            let list = Store::unused_assets_at(self.top_dir(&top), live, vec![]).map_err(|e| fail("io", format!("{}: {e:#}", self.top_name(&top))))?;
+            let list = Store::unused_assets_at(self.top_dir(&top), live, self.copies(&top)?).map_err(|e| fail("io", format!("{}: {e:#}", self.top_name(&top))))?;
             out.extend(list.into_iter().map(|(n, size)| (top.clone(), n, size)));
         }
         Ok(out)
     }
 
     /// What each top-level folder's documents use of its assets.
+    /// The recovery copies of top-level folder `top`, if any: what they show is in use (`Store::unused_assets_at`'s `outside`).
+    fn copies(&mut self, top: &str) -> R<Vec<PathBuf>> { Ok(Some(self.lib(top)?.copies_folder()).filter(|p| p.is_dir()).into_iter().collect()) }
+
     fn live_assets(&mut self) -> R<Vec<(String, Vec<String>)>> {
         let mut live: Vec<(String, Vec<String>)> = self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), vec![])).collect();
         let ids: Vec<(String, String)> = self.docs_list().map(|e| (e.id.clone(), e.top.clone())).collect();
@@ -1158,7 +1161,7 @@ impl Session {
         let tops: Vec<String> = self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| r.key.clone()).collect();
         for top in tops {
             let assets = self.full_path(&top, fdl_core::api::library::library_paths::ASSETS);
-            match Store::unused_assets_at(self.top_dir(&top), live.remove(&top).unwrap_or_default(), vec![]) {
+            match Store::unused_assets_at(self.top_dir(&top), live.remove(&top).unwrap_or_default(), self.copies(&top)?) {
                 Ok(list) => for (name, size) in list { issues.push(json!({ "path": self.full_path(&top, &fdl_core::api::library::library_paths::asset_path(&name)), "code": "unused_asset", "message": format!("not used by any document ({size} bytes)") })); },
                 Err(e) => issues.push(json!({ "path": assets, "code": "assets_unchecked", "message": format!("{e:#}") })),
             }
@@ -1371,7 +1374,7 @@ impl Session {
                 Pending::CleanAssets { top, names } => {
                     // Still unused now (as the app sweeps again before it moves anything).
                     let live = self.live_assets()?.into_iter().find(|(k, _)| *k == top).map(|(_, l)| l).unwrap_or_default();
-                    let still = Store::unused_assets_at(self.top_dir(&top), live, vec![]).map_err(crate::fail::Fail::from)?;
+                    let still = Store::unused_assets_at(self.top_dir(&top), live, self.copies(&top)?).map_err(crate::fail::Fail::from)?;
                     let names: Vec<String> = names.into_iter().filter(|n| still.iter().any(|(s, _)| s == n)).collect();
                     let moved = Store::remove_unused_assets(&self.top_dir(&top), &names);
                     report.push(json!({ "path": self.full_path(&top, fdl_core::api::library::library_paths::ASSETS), "action": format!("moved {moved} unused file(s) out") }));

@@ -34,9 +34,8 @@ pub struct Conflict {
     /// while it was edited here, and the editor's save merged the two (`Store::save_editor_since`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
-    /// Made because the side that lost couldn't go to this folder's 版本历史 (none here: 本机版本历史
-    /// off, the CLI): kept even against another app on this computer, which otherwise goes to the
-    /// later write with no record (`moot`). Without it that version would be gone (12-17).
+    /// The side that lost is nowhere else here: kept even against another app on this computer
+    /// (`moot`). Every record sync makes now, but the reversed; older ones without it went to the later write.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unkept: bool,
 }

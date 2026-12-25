@@ -103,38 +103,8 @@ impl Source for CloudHistory {
 }
 
 impl CloudHistory {
-    /// The files whose contents differ from commit `a` (None: nothing) to `b`, sorted; a
-    /// folder the same in both isn't looked into.
-    pub fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> {
-        fn go(r: &super::QuietCloud, a: Option<&str>, b: Option<&str>, prefix: &str, out: &mut Vec<String>) -> std::result::Result<(), Error> {
-            if a == b { return Ok(()) }
-            let items = |t: Option<&str>| -> std::result::Result<BTreeMap<String, (ItemKind, String)>, Error> {
-                Ok(match t { Some(t) => r.tree_items(t)?.into_iter().map(|i| (i.name, (i.kind, i.sha))).collect(), None => BTreeMap::new() })
-            };
-            let (x, y) = (items(a)?, items(b)?);
-            let names: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
-            for n in names {
-                let p = if prefix.is_empty() { n.clone() } else { format!("{prefix}/{n}") };
-                let (u, v) = (x.get(n), y.get(n));
-                if u == v { continue }
-                fn dir(e: Option<&(ItemKind, String)>) -> Option<&str> { e.filter(|e| matches!(e.0, ItemKind::Dir)).map(|e| e.1.as_str()) }
-                let file = |e: Option<&(ItemKind, String)>| e.is_some_and(|e| matches!(e.0, ItemKind::File));
-                if file(u) || file(v) { out.push(p.clone()) }
-                if dir(u).is_some() || dir(v).is_some() { go(r, dir(u), dir(v), &p, out)? }
-            }
-            Ok(())
-        }
-        let root = |c: &str| self.remote.root(c).map_err(err);
-        let (ra, rb) = (a.map(root).transpose()?, root(b)?);
-        let mut out = vec![];
-        go(&self.remote, ra.as_deref(), Some(&rb), "", &mut out).map_err(err)?;
-        out.sort();
-        out.dedup();
-        Ok(out)
-    }
-
     /// `path`'s blob id in `commit`, if it has the file.
-    pub fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
+    fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
         let mut t = self.remote.root(commit).map_err(err)?;
         let parts: Vec<&str> = path.split('/').collect();
         for (i, part) in parts.iter().enumerate() {
@@ -149,20 +119,12 @@ impl CloudHistory {
         Ok(None)
     }
 
-    /// One blob's contents, from the folder on disk when it has them.
-    pub fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(self.blobs(&[sha.to_string()])?.remove(sha)) }
-}
-
-impl crate::history_ops::Past for CloudHistory {
-    fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> { CloudHistory::changed(self, a, b) }
-    fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> { CloudHistory::blob_at(self, commit, path) }
-    fn versions(&self, path: &str) -> Result<Vec<crate::object_model::FileVersion>> {
+    /// `path`'s versions, newest first (a removal as `sha: None`): a deleted file is brought back from the last.
+    pub fn versions(&self, path: &str) -> Result<Vec<crate::object_model::FileVersion>> {
         if self.remote.sealed() { return self.sealed_versions(path) }
         self.api.history(&self.library, path).map_err(err)
     }
-}
 
-impl CloudHistory {
     /// An encrypted library's versions of `path`, newest first, worked out here from its commits:
     /// the service has no index of paths for it, and asking would hand it the path (cloud-sec-review finding 14).
     fn sealed_versions(&self, path: &str) -> Result<Vec<crate::object_model::FileVersion>> {

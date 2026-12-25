@@ -1005,7 +1005,7 @@ fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileV
         // An encrypted folder's versions are worked out here: the service has no paths to ask about.
         if ctx.home.is_encrypted(&lib) {
             let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, None)?;
-            return fdl_core::history_ops::Past::versions(&src, &path).map_err(|e| anyhow::anyhow!("{e}"))
+            return src.versions(&path).map_err(|e| anyhow::anyhow!("{e}"))
         }
         api.history(&lib, &path).map_err(|e| anyhow::anyhow!("{e}"))
     })

@@ -1,6 +1,5 @@
-//! Sync and history, item by item: a remote and its transport (`remote`), the sync engine
-//! (`engine`), Quiet Cloud (`cloud`), a library's history and its undo, git export and push, a
-//! file's diff between versions, mirrors, and the running app (`control`, desktop only).
+//! Sync, item by item: a remote and its transport (`remote`), the sync engine
+//! (`engine`), Quiet Cloud (`cloud`), git export and push, mirrors, and the running app (`control`, desktop only).
 
 pub mod remote {
     pub use crate::remote::{Error, Http, Request, Response, Result, SyncRemote};
@@ -29,7 +28,7 @@ pub mod cloud {
     #[cfg(not(target_family = "wasm"))]
     pub mod history { pub use crate::remote::cloud::history::CloudHistory; }
     pub mod local {
-        pub use crate::remote::cloud::local::{Api, Device, Done, Home, Link, Run, address_only, app_header, clean_code, connect, connect_in, download_to, empty_dest, folder_state, merge_into, official_base, qr_text, rename_library, retry_at, select, selected, set_switch, sign_in, sign_in_code, sign_in_email, sign_out, switched_off, sync_folder, sync_in, turn_off, turn_on, version, web_base};
+        pub use crate::remote::cloud::local::{Api, Device, Done, Home, Link, Run, address_only, app_header, clean_code, connect, connect_in, download_to, empty_dest, folder_state, merge_into, official_base, qr_text, rename_library, retry_at, select, selected, set_switch, sign_in, sign_in_code, sign_in_email, sign_out, switched_off, sync_folder, sync_in, turn_off, turn_on, web_base};
         #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
         pub use crate::remote::cloud::local::http_for;
         #[cfg(any(test, feature = "e2ee-fixtures"))]
@@ -42,16 +41,12 @@ pub mod cloud {
     pub mod signin { pub use crate::remote::cloud::signin::{begin, device_flow, test_id_token}; }
     pub mod status { pub use crate::remote::cloud::status::{AccountState, CloudStatus, FolderSync, OwnServer, Phase, Reason, SyncState}; }
 }
-pub mod file_diff { pub use crate::file_diff::{FileDiff, Status}; }
 pub mod merge_file { pub use crate::merge_file::{FileMerge, Kind, merge_file, parse_doc}; }
 pub mod object_model { pub use crate::object_model::FileVersion; }
-pub mod objects { pub use crate::objects::settle; }
 #[cfg(not(target_family = "wasm"))]
 pub mod git_export { pub use crate::git_export::{Commit, Options, OtherHistory, Source, export}; }
 #[cfg(not(target_family = "wasm"))]
 pub mod git_push { pub use crate::git_push::{Diverged, Pushed}; }
-#[cfg(not(target_family = "wasm"))]
-pub mod history_ops { pub use crate::history_ops::{Hist, Past, Problem, Undo, first_line, under, when, who, with_ext, write}; }
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror { pub use crate::mirror::{MIN_INTERVAL_MS, Mirror, Place, normalize, place_in}; }
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

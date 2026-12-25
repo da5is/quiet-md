@@ -175,7 +175,7 @@ impl Store {
                         doc.title = crate::model::RichText::plain(&to.title);
                         // Only the title changes: links stay as written.
                         let out = docxml::serialize(&doc);
-                        if out != text { self.keep_version(&c.id, &text, true, true); self.write_text_over(&c.id, &out, Some(&text))?; }
+                        if out != text { self.write_text_over(&c.id, &out, Some(&text))?; }
                     }
                     self.follow_title(&c.id, &to.title, true)?;
                     if let Some(m) = self.index.get_mut(&c.id) { m.modified = now(); }

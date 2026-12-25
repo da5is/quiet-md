@@ -281,8 +281,7 @@ impl Store {
             changed |= doc.doc_links().iter().any(|l| self.index.contains_key(&l.target));
             if !changed { continue; }
             let out = to.serialize_doc(&k, &doc, to.is_markdown(&k).then_some(text.as_str()));
-            // The page as it was stays a version; its history goes along below (#488).
-            if out != text { self.keep_version(&k, &text, true, false); written.push((k, out)); }
+            if out != text { written.push((k, out)); }
         }
         let undo = |to: &mut Store| { to.index = previous.clone(); for (k, _) in &foreign { to.foreign.remove(k); } };
 
@@ -344,9 +343,6 @@ impl Store {
             });
             if let Err(e) = r { to.warnings.push(format!("未能更新数据库中的笔记路径（{now}）：{e}")); }
         }
-        // 版本历史 goes along, by id.
-        let history: Vec<&String> = ids.iter().filter(|k| copy_history(&self.history_base(), &to.history_base(), k)).collect();
-
         // The source lets go: its entries go (written as a deletion is), its pages
         // that pointed at what moved point there now.
         let gone: HashMap<String, Meta> = ids.iter().filter_map(|k| Some((k.clone(), self.index.remove(k)?))).collect();
@@ -381,7 +377,6 @@ impl Store {
             if !changed { continue; }
             let out = self.serialize_doc(&k, &doc, self.is_markdown(&k).then_some(text.as_str()));
             if out == text { continue; }
-            self.keep_version(&k, &text, true, false);
             match self.write_text_over(&k, &out, Some(&text)) {
                 Ok(()) => {
                     let mut loaded = self.loaded.borrow_mut();
@@ -404,10 +399,6 @@ impl Store {
         }
         // The page is in the target already: an index not written here only lists it until the next `list` finds its file gone.
         if let Err(e) = self.save_index() { self.warnings.push(format!("已移到另一个文件夹，原文件夹的索引未能更新：{e}")); }
-        // Only what went over whole: a copy that failed leaves the versions where they were.
-        for k in history { remove_history(&self.history_base(), k); }
-        // The versions kept of the pages rewritten, in either library.
-        for q in [self.history_base(), to.history_base()] { crate::versions::fit_budget(&q); }
         if self.file_changes.iter().any(|w| w.strong_count() > 0) || to.file_changes.iter().any(|w| w.strong_count() > 0) {
             // The move as one change of `id`'s place; what is inside a moved folder stays where it is in it.
             let before = gone.get(id).and_then(|g| to.file_state(id).map(|mut s| { (s.parent, s.order, s.top_order) = (g.parent.clone(), g.order, g.top_order); s }));
@@ -440,23 +431,6 @@ impl Store {
         join_rel(&dir, &self.free_name(&dir, base, ext, None))
     }
 }
-
-/// `id`'s 版本历史 (`.quiet/history/<id>/`) into another library's, beside what is there;
-/// whether all of it is there now (none to move counts).
-fn copy_history(from: &Path, to: &Path, id: &str) -> bool {
-    let (a, b) = (from.join("history").join(id), to.join("history").join(id));
-    let Ok(list) = crate::vfs::read_dir(&a) else { return true };
-    if crate::vfs::create_dir_all(&b).is_err() { return false }
-    let mut whole = true;
-    for e in list {
-        let Ok(e) = e else { whole = false; continue };
-        let dest = b.join(e.file_name());
-        if !dest.fs_exists() && crate::vfs::rename(e.path(), &dest).is_err() { whole &= crate::vfs::copy(e.path(), &dest).is_ok(); }
-    }
-    whole
-}
-
-fn remove_history(from: &Path, id: &str) { let _ = crate::vfs::remove_dir_all(from.join("history").join(id)); }
 
 #[cfg(test)]
 mod tests {
@@ -527,7 +501,6 @@ mod tests {
         a.save(&stay, &s).unwrap();
         a.set_pinned(&p1, true).unwrap();
         a.set_width(&p2, PageWidth::Wide).unwrap();
-        crate::versions::snapshot(&a.history_base(), &p1, "xml", "old", 1, 10, false).unwrap();
         let created = entry(&mut a, &p1).unwrap().meta.created;
         a.list();
         b.list();
@@ -553,9 +526,6 @@ mod tests {
         let links: Vec<String> = entry(&mut b, &p2).unwrap().links.iter().map(|l| l.target.clone()).collect();
         assert!(links.contains(&p1) && links.contains(&stay));
         assert_eq!(b.load(&p2).unwrap().doc_links().len(), 2);
-        // 版本历史 follows by id.
-        assert_eq!(b.versions(&p1).len(), 1);
-        assert!(a.versions(&p1).is_empty());
         OTHER_DISK.with(|o| o.set(false));
     }
 

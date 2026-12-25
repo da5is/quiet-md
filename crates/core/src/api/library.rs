@@ -1,5 +1,5 @@
 //! A library on disk: documents and folders (`store`), top-level folders, pins, what a folder shows,
-//! where pictures and attachments go, history versions, who wrote what, the guides. Item by item.
+//! where pictures and attachments go, who wrote what, the guides. Item by item.
 
 pub use crate::doc_kind::DocKind;
 pub use crate::store::{Entry, InfoRow, Store};
@@ -12,7 +12,6 @@ pub mod search { pub use crate::search::{Index, SearchOptions, pick_tag, tag_cou
 pub mod shown { pub use crate::shown::{Survey, skips_dir, survey}; }
 pub mod store { pub use crate::store::{Entry, InfoRow, Locked, PageWidth, Place, Store, TRASH_DAYS, TrashEntry}; }
 pub mod top_folders { pub use crate::top_folders::{AddError, RenameError, TopFolder, TopFolderEntry, TopFolders}; }
-pub mod versions { pub use crate::versions::{Version, clamp_limit}; }
 pub mod writers { pub use crate::writers::parse; }
 
 use crate::search::{Index, SearchOptions};
@@ -242,35 +241,6 @@ pub fn doc_info(store: &mut Store, id: &str) -> anyhow::Result<DocInfo> {
     let size = store.file_path(id).map_or(0, |p| len(&p)) + doc.asset_sources().iter().filter_map(|s| crate::library_paths::image_path_in(&top, s)).map(|p| len(&p)).sum::<u64>();
     Ok(DocInfo { created: crate::doc_stats::created(meta.created, doc.props.as_deref()), modified: meta.modified,
         words: crate::doc_stats::word_count(&text), chars: crate::doc_stats::char_count(&text), size, row: meta.info })
-}
-
-// ---- 版本历史
-
-/// The file at `path` is about to be written over by sync: its text now, `previous`, kept as a version
-/// first, as the desktop's sync does (`objects::before_sync`, `Store::keep_replaced`). A file that isn't
-/// one of this folder's pages is let be. True when `path` is a page's.
-pub fn keep_replaced_at(store: &mut Store, path: &Path, previous: &str) -> bool {
-    let Some(id) = store.list().into_iter().map(|e| e.id).find(|id| store.file_path(id).as_deref() == Some(path)) else { return false };
-    store.keep_replaced(&id, previous);
-    true
-}
-
-/// 恢复 a version: the present kept as a version first, then saved; the page as it is now.
-pub fn restore_version(store: &mut Store, id: &str, name: &str) -> anyhow::Result<crate::model::Document> {
-    let doc = store.restore_version(id, name)?;
-    store.save(id, &doc)?;
-    Ok(doc)
-}
-
-/// 保留份数, clamped to 1–30. Fewer: each page's versions past it go now (`Store::trim_history`; the
-/// desktop's 空间回收 does it in the background), the newest kept. The number kept.
-pub fn set_history_limit(store: &mut Store, n: u32) -> anyhow::Result<u32> {
-    let mut s = store.settings();
-    let fewer = crate::versions::clamp_limit(n) < s.history_limit();
-    s.set_history_limit(n);
-    store.save_settings(&s)?;
-    if fewer { store.trim_history()?; }
-    Ok(s.history_limit())
 }
 
 // ---- 导入

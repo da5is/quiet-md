@@ -130,13 +130,6 @@ pub struct Settings {
     /// state, not document metadata.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub scroll_top: HashMap<String, [f32; 2]>,
-    /// 版本历史: snapshots kept per document (1–30). None is the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_limit: Option<u32>,
-    /// 保存本机历史版本 off (#611): no snapshot is written under `.quiet/history/` any more; those there stay
-    /// until cleared. The cloud's history is its own. None is on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_history: Option<bool>,
     /// 回收站's 自动删除: days a deleted page waits (1–`TRASH_DAYS`). None is `TRASH_DAYS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash_days: Option<u32>,

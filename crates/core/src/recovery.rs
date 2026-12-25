@@ -1,6 +1,6 @@
 //! Recovery copies (docs/design/obsidian-vault.md, 3.1): a text about to be replaced, or given up, that
-//! nothing else would have, as a file of its own in this computer's data: never in the library, and whether
-//! or not it keeps a history. `<app data>/quiet-md/recovery/<folder key>/copies/<milliseconds>-<file name>`.
+//! nothing else would have, as a file of its own in this computer's data: never in the library.
+//! `<app data>/quiet-md/recovery/<folder key>/copies/<milliseconds>-<file name>`.
 //! Also what a save that never finished left beside a file ([`leftover`]).
 
 use crate::vfs::PathExt as _;

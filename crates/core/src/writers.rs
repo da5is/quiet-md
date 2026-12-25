@@ -26,7 +26,7 @@ pub const TRAILER: &str = "Quiet-By: ";
 /// Quiet's own saves, as `provenance::Actor::writer_name` names them.
 pub const YOU: &str = "你";
 /// The person a commit from this computer is by (`set_person`: 你的资料's name), one line under the
-/// `Quiet-By:` lines; the version history names them where it named the device alone or 你.
+/// `Quiet-By:` lines; `git_export`'s readers name them where it named the device alone or 你.
 pub const PERSON: &str = "Quiet-Person: ";
 
 static PERSON_NAME: Mutex<Option<String>> = Mutex::new(None);
@@ -177,7 +177,7 @@ fn save(library: &str, notes: Notes) {
 /// Keep what `dir`'s writes since the last flush say, as the current actor's.
 #[cfg(not(target_family = "wasm"))]
 pub fn flush(dir: &Path) {
-    let Some((library, ops, synced)) = crate::journal::take(dir) else { return };
+    let Some((library, ops)) = crate::journal::take(dir) else { return };
     let actor = crate::provenance::actor();
     let t = now_ms();
     let ops: Vec<(Op2, u64)> = ops.iter().filter_map(|o| relative(dir, o)).map(|o| (o, t)).collect();
@@ -196,24 +196,8 @@ pub fn flush(dir: &Path) {
             }
         }
     }
-    // The folder's own history (`objects`): what was written, as files now, by whom the notes say.
-    let paths = |ops: &[Op2]| -> Vec<String> { ops.iter().flat_map(|o| match o { Op2::Write(p) | Op2::Remove(p) => vec![p.clone()], Op2::Rename(a, b) => vec![a.clone(), b.clone()] }).collect() };
-    let ops: Vec<Op2> = ops.into_iter().map(|(o, _)| o).collect();
-    let moves: Vec<(String, String)> = ops.iter().filter_map(|o| match o { Op2::Rename(a, b) => Some((a.clone(), b.clone())), _ => None }).collect();
-    let theirs = paths(&synced.iter().filter_map(|o| relative(dir, o)).collect::<Vec<_>>());
-    if let Some(told) = FLUSHED.get() { told(dir, &paths(&ops), &moves, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps)) }
 }
 
-/// What `flush` tells of each batch: the folder, the paths written (relative), the moves, sync's
-/// paths (another device's changes taken in), whose they are, and a commit message for paths.
-#[cfg(not(target_family = "wasm"))]
-pub type Flushed = fn(&Path, &[String], &[(String, String)], &[String], crate::provenance::ActorKind, &dyn Fn(&[String]) -> String);
-#[cfg(not(target_family = "wasm"))]
-static FLUSHED: std::sync::OnceLock<Flushed> = std::sync::OnceLock::new();
-/// Have `told` hear of each batch `flush` notes: the folder's own history (`objects::enable`),
-/// which sits above this record of who wrote what and reads it for its commits.
-#[cfg(not(target_family = "wasm"))]
-pub fn on_flush(told: Flushed) { let _ = FLUSHED.set(told); }
 #[cfg(target_family = "wasm")]
 pub fn flush(_dir: &Path) {}
 

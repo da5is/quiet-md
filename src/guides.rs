@@ -421,8 +421,6 @@ mod tests {
             assert_eq!(name, fdl_core::library_paths::file_name_for(&e.title), "build.py names {} differently", e.title);
         }
         assert!(!root.join("docs").fs_exists() && !root.join("index.json").fs_exists());
-        // The folder's history starts in the background (its baseline): done before the folder goes.
-        fdl_core::objects::settle(&root);
         fdl_core::vfs::remove_dir_all(&root).unwrap();
     }
 

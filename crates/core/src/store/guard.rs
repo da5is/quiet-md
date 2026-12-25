@@ -1,6 +1,6 @@
-//! What stands in for 版本历史 where a change could take text away (docs/design/obsidian-vault.md, 3.1):
+//! Where a change could take text away, with no earlier versions to go back to (docs/design/obsidian-vault.md, 3.1):
 //! the other side of a conflict is a conflict record, and a text about to be replaced a recovery copy
-//! (`crate::recovery`), both in this computer's data and neither asking whether the library keeps a history.
+//! (`crate::recovery`), both in this computer's data.
 //!
 //! The shrink guard (F10): a page a program outside empties, or cuts down to a fraction of itself, is
 //! most often one a sync service has half written. It isn't taken in: the editor keeps what it shows,

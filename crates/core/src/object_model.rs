@@ -1,5 +1,5 @@
 //! The objects a library is made of (cloud-sync.md §2): the contract between
-//! sync, the local history (`objects`) and the service, mirrored in `cloud/shared/objects.ts`.
+//! sync and the service, mirrored in `cloud/shared/objects.ts`.
 //!
 //! Every object is named by a git-style SHA-1 over `"<kind> <length>\0"` and
 //! its bytes, so a blob's id is [`blob_sha`] and a file on disk can be
@@ -335,7 +335,7 @@ pub fn introduced<E>(new_tree: &str, old_tree: Option<&str>, fetch: &FetchTree<E
     Ok(())
 }
 
-/// One version of a file in a history (the cloud's, the local object store's).
+/// One version of a file in the cloud.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileVersion {
     pub commit: Sha,

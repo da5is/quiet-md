@@ -24,7 +24,7 @@ pub(super) const SHARDS: u8 = 64;
 
 /// The folder in `.quiet/` holding one file per device.
 pub(super) const META: &str = "meta";
-/// The item holding the top-level folder's own settings (history limit, look …).
+/// The item holding the top-level folder's own settings (days in the 回收站, look …).
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
@@ -1098,7 +1098,7 @@ pub(super) fn upgrade(root: &Path, me: &Device, warnings: &mut Vec<String>) -> R
         for (k, v) in fields_of(key, a) { changes.push((id.clone(), k, v)); }
     }
     let settings: Value = reread(&internal.join("settings.json")).unwrap_or(Value::Null);
-    for k in ["history_limit", "local_history", "trash_days"] { if let Some(n) = settings.get(k).filter(|v| !v.is_null()) { changes.push((FOLDER_ITEM.into(), k.into(), n.clone())); } }
+    if let Some(n) = settings.get("trash_days").filter(|v| !v.is_null()) { changes.push((FOLDER_ITEM.into(), "trash_days".into(), n.clone())); }
     if let Some(Value::Object(look)) = settings.get("look") {
         for (k, v) in look { changes.push((FOLDER_ITEM.into(), format!("look.{k}"), v.clone())); }
     }

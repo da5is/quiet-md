@@ -14,7 +14,6 @@ pub mod asset_users;
 pub mod block_ref;
 pub mod board;
 pub mod board_model;
-pub mod changes;
 pub mod clip_html;
 pub mod comment_sidecar;
 pub mod comments;
@@ -33,11 +32,9 @@ pub mod doc_kind;
 pub mod editor;
 pub mod emoji;
 pub mod file_ids;
-pub mod file_diff;
 #[cfg(not(target_family = "wasm"))]
 pub mod git_export;
 #[cfg(not(target_family = "wasm"))]
-pub mod history_ops;
 #[cfg(not(target_family = "wasm"))]
 pub mod git_push;
 #[cfg(test)]
@@ -55,7 +52,6 @@ pub mod library_files;
 pub mod links;
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror;
-pub mod objects;
 pub mod order_key;
 pub mod model;
 pub mod natural;
@@ -80,7 +76,6 @@ pub mod table;
 pub mod table_model;
 pub mod template;
 pub mod time;
-pub mod versions;
 pub mod image_bytes;
 pub mod hash;
 pub mod object_model;

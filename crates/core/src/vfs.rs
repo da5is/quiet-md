@@ -343,22 +343,6 @@ pub fn read_bounded(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Background work on a folder (a library's history starting, `objects`), waited for by `settle`.
-#[cfg(not(target_family = "wasm"))]
-static RUNNING: std::sync::Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
-
-/// `h` works on the folder at `root` in the background: `settle` waits for it.
-#[cfg(not(target_family = "wasm"))]
-pub fn running(root: PathBuf, h: std::thread::JoinHandle<()>) { let mut r = RUNNING.lock().unwrap(); r.retain(|(_, h)| !h.is_finished()); r.push((root, h)); }
-
-/// Wait for the background work on the folder at `root`, and on any inside it, to finish: a test removing it
-/// after. Still going, it writes into what is being removed, or makes the folder again (`TestDir` asks).
-#[cfg(not(target_family = "wasm"))]
-pub fn settle(root: &Path) {
-    let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p.starts_with(root)); *r = rest; m };
-    for (_, h) in mine { let _ = h.join(); }
-}
-
 /// A test's own folder under [`temp_dir`], removed with everything in it when the guard drops (a
 /// failed test's too: unwinding drops it). Derefs to its path. `QUIET_KEEP_TEST_DIRS=1` keeps it and
 /// prints where it is. Tests run all day on a shared machine, so none may leave its folder behind.
@@ -393,8 +377,6 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         if !self.owned { return }
         if std::env::var_os("QUIET_KEEP_TEST_DIRS").is_some_and(|v| v == "1") { eprintln!("kept test folder {}", self.root.display()); return }
-        // A library in it starts its history in the background: done first, or it puts the folder back.
-        #[cfg(not(target_family = "wasm"))] settle(&self.root);
         // not `writers`' copy: nobody watches a test's end; a locked page's mark lifted when it is in the way
         #[cfg(not(target_family = "wasm"))] if std::fs::remove_dir_all(&self.root).is_err() && unmark_under(&self.root) { let _ = std::fs::remove_dir_all(&self.root); }
         #[cfg(target_family = "wasm")] let _ = remove_dir_all(&self.root);

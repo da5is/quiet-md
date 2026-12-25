@@ -94,15 +94,6 @@ pub fn note_links(root: &std::path::Path, rel: &str) -> Vec<(String, usize, Stri
 #[cfg(target_family = "wasm")]
 pub fn note_links(_root: &std::path::Path, _rel: &str) -> Vec<(String, usize, String)> { vec![] }
 
-/// A 数据表 file as lines of text, a line per row (版本历史 counts changes on these).
-pub fn diff_text(path: &std::path::Path) -> String {
-    if !sqlite::available() { return String::new() }
-    let Ok(base) = sqlite::load(path) else { return String::new() };
-    let base = Doc::new(base).base;
-    let Some((t, v)) = base.tables.first().and_then(|t| Some((t, t.views.first()?))) else { return String::new() };
-    csv::export(&base, t, v, &query::run(&base, t, v).records).iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")
-}
-
 /// A 数据表 block as a grid of text, header first (HTML 导出, printing).
 pub fn block_grid(root: &std::path::Path, r: &TableRef) -> Vec<Vec<String>> {
     if !sqlite::available() { return vec![] }

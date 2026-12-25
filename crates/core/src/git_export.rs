@@ -32,8 +32,7 @@ pub struct Commit {
     pub message: String,
 }
 
-/// Where a history comes from: the cloud's log (`remote::cloud`), and later
-/// the local history (history-and-sync.md §5).
+/// Where a history comes from: the cloud's log (`remote::cloud`).
 pub trait Source {
     /// Every commit, oldest first.
     fn commits(&self) -> Result<Vec<Commit>>;

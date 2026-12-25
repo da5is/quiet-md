@@ -1,5 +1,4 @@
-//! An entry given a new id (`Store::rekey`, for `TopFolders::separate`): its 版本历史
-//! (`.quiet/history/<id>/`, this device's, never synced) and what the library keeps
+//! An entry given a new id (`Store::rekey`, for `TopFolders::separate`): what the library keeps
 //! about it in memory (the text it loaded, which is the next save's baseline; the
 //! parse cache; the file's number on disk …) follow it, so nothing reads as gone or
 //! changed on disk. The index entry itself moves in `rekey`.
@@ -12,13 +11,11 @@ impl Store {
         carry(&mut self.loaded.borrow_mut(), old, new);
         carry(&mut self.written.borrow_mut(), old, new);
         carry(&mut self.copied.borrow_mut(), old, new);
-        carry(&mut self.tables_kept.borrow_mut(), old, new);
         carry(&mut self.tables_seen.borrow_mut(), old, new);
         carry(&mut self.parsed, old, new);
         carry(&mut self.checked, old, new);
         if let Some(s) = self.inodes.remove(old) { self.inodes.insert(new.to_string(), s); self.inodes_due.set(true); }
         self.carry_seen(old, new);
-        crate::versions::rename(&self.history_base(), old, new);
     }
 }
 
@@ -26,9 +23,9 @@ impl Store {
 mod tests {
     use super::*;
 
-    /// A page that takes a new id keeps its pin, its place, its 最近打开 and its 版本历史.
+    /// A page that takes a new id keeps its pin, its place, and its 最近打开.
     #[test]
-    fn a_new_id_keeps_what_the_index_and_the_history_say() {
+    fn a_new_id_keeps_what_the_index_says() {
         let root = crate::vfs::TestDir::new("fdl-reid");
         crate::vfs::create_dir_all(&root).unwrap();
         let mut s = Store::open_top_folder(&root).unwrap();
@@ -40,9 +37,6 @@ mod tests {
         let mut edited = s.load(&id).unwrap();
         edited.title = crate::model::RichText::plain("页二");
         s.save(&id, &edited).unwrap();
-        s.save_version_now(&id).unwrap();
-        let versions = s.versions(&id).len();
-        assert!(versions > 0);
         assert!(s.rekey(&[id.clone()].into_iter().collect()).unwrap());
         assert!(!s.has(&id));
         let list = s.list();
@@ -50,8 +44,6 @@ mod tests {
         assert_ne!(e.id, id);
         assert_eq!(e.meta.parent.as_deref(), Some(folder.as_str()), "still in its folder");
         assert!(e.meta.pinned && e.meta.opened > 0, "pinned and opened as before");
-        assert_eq!(s.versions(&e.id).len(), versions, "the history came along");
-        assert!(s.versions(&id).is_empty());
         // Saved again under the new id: no conflict with what it loaded under the old one.
         let new = e.id.clone();
         let mut again = s.load(&new).unwrap();

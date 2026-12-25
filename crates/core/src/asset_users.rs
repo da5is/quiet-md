@@ -1,7 +1,7 @@
 //! Which documents use a picture or an attachment (云端空间's 用在《…》, docs/design/cloud-space.md):
 //! the folder's documents are read once and each listed file is looked for by name, the way
 //! `Store::unused_assets_at` matches one (a name, or an attachment's `files/<id>/` id; the ways a name is
-//! written down undone first). Only the documents of the folder itself: not its 回收站 or history, which
+//! written down undone first). Only the documents of the folder itself: not its 回收站, which
 //! is what keeps a file "in use" there but not what a person means by "used in". Nothing is written.
 
 use crate::vfs::KindExt as _;

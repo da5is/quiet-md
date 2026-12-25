@@ -1,13 +1,13 @@
 //! An editor's save written off the window's thread. Serializing and writing a big page takes tens
 //! of milliseconds (a million characters: 12 ms to serialize, 7 to write and sync, 4 to read it
-//! back twice, 85 to keep the text it replaces in the object store), which typing feels.
+//! back twice), which typing feels.
 //!
 //! Three hops. The window's thread hands over what the save needs ([`Store::save_job`]: how to
-//! make a copy of the page, what its file held when last read or written, where its versions go);
+//! make a copy of the page, what its file held when last read or written);
 //! another thread makes the copy and finds what in it is to be looked up in the library
 //! ([`SaveJob::prepare`]: its 数据表, the pages it mentions), which the window's thread looks up
 //! ([`Store::save_job_ready`]: a few ids); another thread puts the page in the form its file takes,
-//! reads, serializes, writes and keeps the text it replaces as a version, under the library's lock
+//! reads, serializes and writes it, under the library's lock
 //! ([`SaveJob::run`]); the window's thread takes the result back ([`Store::save_done`]: the index,
 //! the baseline, the title's file name). Nothing walks or copies the page on the window's thread:
 //! between two saves of steady typing its core is clocked down and its caches are cold, and there a
@@ -55,7 +55,6 @@ pub struct SaveJob {
     key: String,
     rel: String,
     seen: Option<PathBuf>,
-    history: Option<Keep>,
     /// A Markdown page: what its text is written with (`markdown_text`).
     md: Option<MdJob>,
     /// The cuts of the text it was last written as, and what may have changed since (`since`).
@@ -65,9 +64,6 @@ pub struct SaveJob {
 /// A Markdown page's `MdWrite`, owned: the library, its file, the copies made beside it, its folder
 /// (which mentions are relative to) and where each page it mentions is (`Store::save_job_ready`).
 struct MdJob { top: PathBuf, path: PathBuf, copied: Option<HashMap<PathBuf, String>>, mentions: HashMap<String, String>, reads_as: Option<std::sync::Arc<String>> }
-
-/// Where the text a save replaces is kept, and whether it was this library's own last save.
-struct Keep { quiet_dir: PathBuf, top: PathBuf, recording: bool, objects: Option<(crate::objects::Objects, String)>, limit: u32, ours: bool }
 
 /// What `SaveJob::run` did, for `Store::save_done`.
 pub struct Written { id: String, title: String, outcome: Outcome, row: Option<SavedRow>, doc: Option<Document>, md: Option<MarkdownMeta>, near: Option<Near> }
@@ -106,7 +102,7 @@ impl SavedRow {
 
 enum Outcome {
     /// `xml` is on disk.
-    Wrote { xml: String, warnings: Vec<String>, late: bool },
+    Wrote { xml: String, late: bool },
     /// A Markdown page read from elsewhere that the save doesn't change (`ReadsAs`): its file left alone.
     Same,
     /// Not as it was when handed over: saved on the window's thread instead.
@@ -183,7 +179,7 @@ impl SaveJob {
             if !self.links.is_empty() { links_to_paths_by(&self.dir, &mut doc, &|id| self.links.get(id).cloned()); }
             docxml::serialize(&doc)
         };
-        let (mut warnings, mut late) = (vec![], false);
+        let mut late = false;
         if disk != xml {
             // Over what was just read and nothing else; what another program wrote at the very moment is kept (`write_text_over`).
             match write_over(&self.file, xml.as_bytes(), Some(disk.as_bytes()), true, Flush::Full).and_then(|done| guard::keep_late(done, &self.key, &self.rel, &xml, "另一个程序")) {
@@ -192,16 +188,8 @@ impl SaveJob {
                 Err(e) => return Outcome::Failed(e),
             }
             if let Some(p) = &self.seen { guard::note_seen(p, xml.as_bytes(), true); }
-            // As `write_doc_against`: best-effort, never failing the save.
-            if let Some(k) = &self.history {
-                let ours = k.ours;
-                if k.recording { if ours { crate::objects::keep(&k.top, k.objects.as_ref().map_or("", |(_, rel)| rel), disk.as_bytes()) } else if let Some((o, rel)) = &k.objects { record_previous_in(o, &k.top, rel, disk.as_bytes(), true) } }
-                else if let Err(e) = crate::versions::snapshot(&k.quiet_dir, &self.id, if self.md.is_some() { "md" } else { "xml" }, &disk, crate::time::now_ms(), k.limit, !ours) {
-                    warnings.push(format!("保存版本历史失败：{e}"));
-                }
-            }
         }
-        Outcome::Wrote { xml, warnings, late }
+        Outcome::Wrote { xml, late }
     }
 }
 
@@ -232,17 +220,12 @@ impl Store {
         // (what another copy changed in the library meanwhile is read once the job is back: `save_done`)
         let file = self.doc_file(id).ok()?;
         let base = self.loaded.borrow().get(id).cloned();
-        let (keeps, limit) = self.history_setting();
-        let history = keeps.then(|| Keep {
-            quiet_dir: self.history_base(), top: self.top_dir.clone(), recording: self.recording(), objects: self.objects().zip(self.rel_of(id)), limit,
-            ours: base.is_some() && self.written.borrow().get(id) == Some(&true),
-        });
         let mut locks = vec![self.lock_path()];
         if !self.v5 { locks.push(self.internal().join(".lock")); }
         *self.saving.borrow_mut().entry(id.to_string()).or_default() += 1;
         Some(SaveJob {
             id: id.to_string(), file, make: Some(Box::new(make)), doc: None, row: None, found: Found::default(), tops: self.library_tops(id), dir: self.doc_dir(id), links: HashMap::new(),
-            base, locks, format: (self.internal().join("format.json"), self.v5, self.v6), noting: self.noting(), key: self.key.clone(), rel: self.index[id].rel.clone(), seen: self.seen_file(id), history,
+            base, locks, format: (self.internal().join("format.json"), self.v5, self.v6), noting: self.noting(), key: self.key.clone(), rel: self.index[id].rel.clone(), seen: self.seen_file(id),
             md: markdown.then(|| MdJob { top: self.top_dir.clone(), path: self.path(id), copied: self.copied.borrow().get(id).cloned(), mentions: HashMap::new(), reads_as }),
             last: None,
         })
@@ -268,17 +251,16 @@ impl Store {
     pub fn save_done(&mut self, w: Written) -> Result<Option<(Meta, bool)>> {
         let id = w.id.as_str();
         self.job_gone(id);
-        let (xml, warnings) = match w.outcome {
+        let xml = match w.outcome {
             Outcome::Again => return Ok(None),
             Outcome::Failed(e) => return Err(e),
-            Outcome::Wrote { xml, warnings, late } => {
+            Outcome::Wrote { xml, late } => {
                 if late { self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: None, conflicts: 1, by: "另一个程序".into() }); }
-                (Some(xml), warnings)
+                Some(xml)
             }
-            Outcome::Same => (None, vec![]),
+            Outcome::Same => None,
         };
         let _lock = self.begin_write()?;
-        self.warnings.extend(warnings);
         // As `write_doc_against` under `save_editor_naming_later`: a move the title asks for is left to `follow_name`.
         // (a Markdown page is named by its file: renamed when its title isn't the file's name, never to nothing)
         let named = self.named_by_file(id);
@@ -332,8 +314,8 @@ mod tests {
     }
 
     /// Off the window's thread the file is what the window's own save writes, byte for byte
-    /// (every block kind: all-blocks.xml; a mention, written as a path), and the history and
-    /// baseline follow as they do.
+    /// (every block kind: all-blocks.xml; a mention, written as a path), and the
+    /// baseline follows as it does.
     #[test]
     fn a_job_writes_what_the_window_would() {
         let fixture = crate::vfs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/all-blocks.xml")).unwrap();
@@ -367,7 +349,6 @@ mod tests {
         let w = through(&mut b, &ib, page("Renamed", "two"));
         let (_, due) = b.save_done(w).unwrap().unwrap();
         assert!(due);
-        assert_eq!(a.versions(&ia).len(), b.versions(&ib).len(), "versions kept as the window's save keeps them");
     }
 
     /// While a job writes, the file holding its text is not taken for a change made outside.
@@ -453,7 +434,7 @@ mod tests {
 
     /// Off the window's thread a Markdown page is written as the window writes it, byte for byte
     /// (formatting kept where blocks didn't change, front matter, a mention as a path, a folded
-    /// heading in its `Meta`), versions kept alike.
+    /// heading in its `Meta`).
     #[test]
     fn a_markdown_job_writes_what_the_window_would() {
         let text = "---\ntags: [a]\n---\n\n# Head\n\nkept  *as*   typed\n\n* one\n* two\n\n## Fold\n\nunder it\n";
@@ -492,7 +473,6 @@ mod tests {
         assert_eq!(mb.folds, a.index[&na].folds);
         assert!(!mb.folds.is_empty(), "the fold kept in its Meta");
         assert!(b.refresh_external(&nb).unwrap().is_none(), "its own write is no change made outside");
-        assert_eq!(a.versions(&na).len(), b.versions(&nb).len(), "versions kept alike");
         // and the next one goes off the thread again
         assert!(b.save_job(&nb, || None).is_some());
     }
@@ -500,8 +480,7 @@ mod tests {
     /// A big Markdown page opened goes off the thread from its first save, once what its file reads
     /// as is known (`ReadsAs`): unchanged, its file is left alone as the window's save leaves it (a
     /// picture it carries inline opens as an asset, which only a change writes); changed, it is
-    /// written as the window writes it, the text it replaces kept as a version (one read, not this
-    /// library's own).
+    /// written as the window writes it.
     #[test]
     fn a_big_markdown_pages_first_save_goes_off_the_thread() {
         let text = "# Head\n\n![](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==)\n\nkept  *as*   typed\n";
@@ -519,7 +498,7 @@ mod tests {
         b.save_done(w).unwrap().expect("taken off the thread");
         assert_eq!(crate::vfs::read_to_string(b.path(&nb)).unwrap(), text, "left alone");
         assert_eq!(crate::vfs::read_to_string(a.path(&na)).unwrap(), text, "as the window leaves it");
-        assert!(b.written.borrow().get(&nb).is_none() && b.versions(&nb).is_empty());
+        assert!(b.written.borrow().get(&nb).is_none());
         // changed
         pa.blocks.last_mut().unwrap().text.push(" more", Default::default());
         pb.blocks.last_mut().unwrap().text.push(" more", Default::default());
@@ -528,8 +507,6 @@ mod tests {
         b.save_done(w).unwrap().expect("written off the thread");
         let (fa, fb) = (crate::vfs::read_to_string(a.path(&na)).unwrap(), crate::vfs::read_to_string(b.path(&nb)).unwrap());
         assert!(fa == fb && fb.contains(".assets/") && fb.contains("kept  *as*   typed more"), "the same bytes as the window's save:\n{fa}\n---\n{fb}");
-        assert_eq!(a.versions(&na).len(), b.versions(&nb).len(), "the text read kept alike");
-        assert!(!b.versions(&nb).is_empty());
         // from now on its own: off the thread as before, with nothing left of what it read as
         assert!(b.reads_as.lock().unwrap().is_empty() && b.save_job(&nb, || None).is_some());
     }
@@ -589,6 +566,5 @@ mod tests {
         save(&mut b, &p, Some((near, Since::Blocks(vec![at]))));
         same(&a, &b);
         assert!(by_sections() == 2 && crate::vfs::read_to_string(b.path(&nb)).unwrap().contains("fourth"), "whole again");
-        assert_eq!(a.versions(&na).len(), b.versions(&nb).len(), "versions kept alike");
     }
 }

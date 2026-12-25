@@ -1,5 +1,5 @@
 //! A store on an Obsidian vault: Quiet's own files kept apart from it (docs/design/obsidian-vault.md, F2),
-//! and what no change may lose (F3, F9, F10, F11), each with 版本历史 off.
+//! and what no change may lose (F3, F9, F10, F11).
 use super::*;
 use crate::model::Block;
 
@@ -30,7 +30,7 @@ impl Vault {
     }
 }
 impl Drop for Vault {
-    fn drop(&mut self) { if let Some(d) = crate::library_paths::apart(&self.0) { crate::vfs::settle(&self.0); let _ = crate::vfs::remove_dir_all(d); } }
+    fn drop(&mut self) { if let Some(d) = crate::library_paths::apart(&self.0) { let _ = crate::vfs::remove_dir_all(d); } }
 }
 
 fn id_of(s: &mut Store, rel: &str) -> String { s.list(); s.ids_at(rel).remove(0) }
@@ -145,16 +145,11 @@ fn a_pasted_picture_waits_outside_the_vault() {
 
 // ------------------------------------------------------------ no text is lost, with no history to go back to
 
-/// A vault holding `Note.md`, open in an editor, 版本历史 off.
+/// A vault holding `Note.md`, open in an editor.
 fn open_note(name: &str, text: &str) -> (Vault, Store, String, Document) {
     let v = Vault::new(name);
     v.write("Note.md", text);
     let mut s = v.open();
-    s.save_settings(&Settings { local_history: Some(false), ..s.settings() }).unwrap();
-    // (what was started before it was off)
-    crate::vfs::settle(&v.0);
-    s.clear_history().unwrap();
-    for d in ["history", "objects"] { let _ = crate::vfs::remove_dir_all(s.internal().join(d)); }
     let id = id_of(&mut s, "Note.md");
     let doc = s.load_for_edit(&id, false).unwrap();
     (v, s, id, doc)
@@ -168,9 +163,9 @@ fn copies(s: &Store) -> Vec<String> {
     out.sort();
     out
 }
-fn none_kept_by_history(v: &Vault, s: &Store, id: &str) {
+fn none_kept_by_history(v: &Vault, s: &Store) {
     let has = |sub: &str| s.internal().join(sub).fs_exists();
-    assert!(s.versions(id).is_empty() && !has("history") && !has("objects") && !v.0.join(".quiet").exists());
+    assert!(!has("history") && !has("objects") && !v.0.join(".quiet").exists());
 }
 
 /// A page edited inside another (`linked.rs`) saves through `save_editor`: the same paragraph changed
@@ -189,7 +184,7 @@ fn an_edit_in_place_never_silently_wins_a_conflict() {
     let taken = String::from_utf8(conflict::apply(v.read("Note.md").as_bytes(), &c, Pick::Theirs).unwrap()).unwrap();
     assert_eq!(taken, "first, as Obsidian has it\n\nsecond\n");
     assert_eq!(s.take_outside_merge(&id).unwrap().conflicts, 1, "the page is told to show its bar");
-    none_kept_by_history(&v, &s, &id);
+    none_kept_by_history(&v, &s);
     conflict::resolve(&file).unwrap();
 }
 
@@ -213,7 +208,7 @@ fn a_page_cut_short_outside_is_not_taken_in() {
         s.save_editor(&id, &doc).unwrap();
         assert_eq!(v.read("Note.md"), long.replace("paragraph 3\n", "typed here\n"));
         assert!(copies(&s).is_empty());
-        none_kept_by_history(&v, &s, &id);
+        none_kept_by_history(&v, &s);
     }
 }
 
@@ -338,7 +333,7 @@ fn a_write_landing_during_a_save_is_never_lost() {
         save(&mut s, typed(&doc, 0, "one quiet"));
         assert!(recorded(&s).len() == 2 && s.take_outside_merge(&id).is_none());
         assert_eq!(v.all(), ["Note.md"], "no backup is left behind");
-        none_kept_by_history(&v, &s, &id);
+        none_kept_by_history(&v, &s);
     }
 }
 
@@ -384,7 +379,7 @@ fn a_page_held_back_is_settled_either_way_with_both_texts_kept() {
             drop(s);
             let s = v.open();
             assert_eq!(s.load_for_edit(&id, false).unwrap().blocks.len() > 5, !use_file);
-            none_kept_by_history(&v, &s, &id);
+            none_kept_by_history(&v, &s);
         }
     }
 }
@@ -428,7 +423,7 @@ fn a_save_failing_after_the_swap_keeps_the_other_side() {
     let r = s.save_editor(&id, &typed(&doc, 0, "first, once more"));
     crate::disk::set_crash_after(None);
     assert!(r.is_err() && v.read("Note.md") == "first, again\n\nsecond\n" && recorded(&s).len() == 1);
-    none_kept_by_history(&v, &s, &id);
+    none_kept_by_history(&v, &s);
 }
 
 /// Another program writes after the save looked whether the file changed: what is written over is what was looked at.
@@ -520,7 +515,7 @@ fn an_older_version_put_back_leaves_the_last_save_in_a_copy() {
             }
         }
         assert_eq!(copies(&s), [new], "{case}");
-        none_kept_by_history(&v, &s, &id);
+        none_kept_by_history(&v, &s);
     }
 }
 
@@ -553,7 +548,7 @@ fn a_tool_never_lowers_what_was_last_seen() {
         if page { let d = t.load_for_edit(&id, false).unwrap(); t.save_editor(&id, &typed(&d, 0, "from a tool")).unwrap(); }
         else { assert!(t.rewrite_text(&id, |_| Some("---\na: 1\n---\n".into())).unwrap()); }
         assert_eq!(copies(&t), std::slice::from_ref(&long), "{page}");
-        none_kept_by_history(&v, &t, &id);
+        none_kept_by_history(&v, &t);
     }
 }
 
@@ -722,7 +717,7 @@ fn a_new_vault_at_a_renamed_ones_path_is_its_own() {
     for d in [first, second] { let _ = crate::vfs::remove_dir_all(d); }
 }
 
-// ------------------------------------------------------------ what only 版本历史 kept before
+// ------------------------------------------------------------ what version history used to keep
 
 /// A tool (the command line, an agent) takes text out of a page the app has never seen changed: nobody saw it
 /// go, so what the page was is in a copy. One that only adds or rewords leaves none.
@@ -787,4 +782,71 @@ fn an_older_board_or_table_put_back_leaves_the_last_save_in_a_copy() {
     crate::vfs::write(&path, &old).unwrap();
     s.table_opened(&id).unwrap();
     assert_eq!(kept(&s), [saved]);
+}
+
+/// Nothing keeps earlier versions of a page, in a plain library or a vault: whatever is done to its pages, no
+/// `history/` or `objects/` folder is made, in it or where Quiet keeps its own files about it.
+#[test]
+fn no_library_keeps_a_history() {
+    for vault in [false, true] {
+        let v = Vault::new("no-history");
+        if !vault { crate::vfs::remove_dir_all(v.0.join(".obsidian")).unwrap(); }
+        for (p, t) in [("Note.md", "one\n\ntwo\n"), ("In/Link.md", "[n](../Note.md) and [[Note]]\n"), ("Page.xml", "<title>Page</title>\n<p>one</p>\n<p>two</p>\n")] { v.write(p, t); }
+        let mut s = v.open();
+        assert_eq!(s.internal().starts_with(&*v.0), !vault);
+        let none = |s: &Store, after: &str| for at in [s.internal(), v.0.join(".quiet"), v.0.to_path_buf()] {
+            for d in ["history", "history-trash", "objects"] { assert!(!at.join(d).fs_exists(), "vault {vault}, after {after}: {d}"); }
+        };
+        none(&s, "opening");
+        for rel in ["Note.md", "Page.xml"] {
+            let id = id_of(&mut s, rel);
+            let mut doc = s.load_for_edit(&id, false).unwrap();
+            let edit = |doc: &mut Document, t: &str| doc.blocks[0].text = crate::model::RichText::plain(t);
+            for t in ["edited", "edited again"] { edit(&mut doc, t); s.save_editor(&id, &doc).unwrap(); }
+            none(&s, "saves");
+            // off the window's thread
+            edit(&mut doc, "a job's");
+            let d = doc.clone();
+            if let Some(mut job) = s.save_job(&id, move || Some(d)) { job.prepare(); assert!(s.save_job_ready(&mut job)); let w = job.run(); s.save_done(w).unwrap().unwrap(); }
+            none(&s, "a save job");
+            // taken in, then a conflict and its pick
+            v.write(rel, &v.read(rel).replace("two", "two, outside"));
+            doc = s.refresh_external(&id).unwrap().unwrap();
+            v.write(rel, &v.read(rel).replace("a job's", "theirs"));
+            edit(&mut doc, "mine");
+            s.save_editor(&id, &doc).unwrap();
+            let records = crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), rel);
+            assert_eq!(records.len(), 1, "{rel}");
+            crate::remote::cloud::conflict::settle(&v.0, &records[0].0, crate::remote::cloud::conflict::Pick::Both).unwrap();
+            s.refresh_external(&id).unwrap();
+            s.keep_unsaved(&id, &doc).unwrap();
+            s.forget_loaded(&id);
+            none(&s, "a conflict");
+        }
+        let (note, page, folder) = (id_of(&mut s, "Note.md"), id_of(&mut s, "Page.xml"), id_of(&mut s, "In"));
+        s.rename(&note, "Renamed").unwrap();
+        s.rename(&page, "Page two").unwrap();
+        s.set_parent(&note, Some(&folder)).unwrap();
+        s.rename(&folder, "Within").unwrap();
+        s.rewrite_text(&note, |t| Some(format!("---\na: 1\n---\n{t}"))).unwrap();
+        s.convert(&page, true).unwrap();
+        none(&s, "renames, moves and rewrites");
+        for id in [&note, &folder] { s.delete(id, None).unwrap(); s.restore(id).unwrap(); s.delete(id, None).unwrap(); }
+        s.purge(&folder).unwrap();
+        none(&s, "the 回收站");
+        s.create_board_in("Board", &Default::default(), None).unwrap();
+        if crate::table::sqlite::available() {
+            let t = s.create_table_in("Books", &crate::table::Base::blank_named(0, "Books", "Title"), None).unwrap();
+            s.table_opened(&t).unwrap();
+            s.table_left(&t);
+        }
+        let other = Vault::new("no-history-other");
+        s.move_across(&mut other.open(), &page, None, Place::Before(None)).unwrap();
+        drop(s);
+        let mut t = Store::open_for_tools(v.0.to_path_buf()).unwrap();
+        let made = t.create_from(&Document { title: crate::model::RichText::plain("A tool's"), ..Default::default() }).unwrap();
+        t.delete(&made, None).unwrap();
+        drop(t);
+        none(&v.open(), "all of it");
+    }
 }

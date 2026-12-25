@@ -1849,13 +1849,6 @@ pub fn download_to(run: &Run, library: &str, commit: Option<&str>, dest: &Path) 
     Ok(files.len())
 }
 
-/// A version of `path` in `library` (from [`Api::history`]), checked against its commit.
-pub fn version(run: &Run, library: &str, commit: &str, path: &str) -> Result<Vec<u8>> {
-    let remote = run.remote(library)?;
-    let (_, item) = remote.files(commit)?.into_iter().find(|(p, _)| p == path).ok_or_else(|| Error::NotFound(format!("{path} at {commit}")))?;
-    remote.blob(&item.sha)
-}
-
 /// `dest` is new or an empty folder.
 pub fn empty_dest(dest: &Path) -> Result<()> {
     match crate::vfs::read_dir(dest) {
