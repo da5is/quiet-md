@@ -63,7 +63,11 @@ impl Store {
         let dir = self.copies_dir();
         crate::vfs::create_dir_all(&dir)?;
         let path = self.path(id);
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // (its end, with the extension: a name as long as a disk takes has no room for the time before it)
+        let name: String = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut cut = name.len().saturating_sub(150);
+        while !name.is_char_boundary(cut) { cut += 1; }
+        let name = &name[cut..];
         let to = (crate::time::now_ms()..).map(|t| dir.join(format!("{t}-{name}"))).find(|p| p.fs_symlink_metadata().is_err()).expect("a free time");
         write_atomic(&to, text.as_bytes())?;
         Ok(to)

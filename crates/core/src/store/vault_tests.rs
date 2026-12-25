@@ -231,6 +231,20 @@ fn a_page_cut_short_while_closed_opens_as_it_was() {
     assert_eq!((copies(&s), v.read("Note.md").as_str()), (vec![long], "paragraph 0\n"));
 }
 
+/// The longest name a page can have here still leaves room for its copy's.
+#[test]
+fn a_page_with_a_very_long_name_is_guarded_too() {
+    let v = Vault::new("long-name");
+    let name = format!("{}.md", "长".repeat(68));
+    v.write(&name, &long_note());
+    let mut s = v.open();
+    let id = id_of(&mut s, &name);
+    s.load_for_edit(&id, false).unwrap();
+    v.write(&name, "");
+    assert!(s.refresh_external(&id).unwrap_err().is::<Shrunk>());
+    assert_eq!(copies(&s), [long_note()]);
+}
+
 /// What the owner deletes here is a deletion, however much: saved, and no question on the next opening. So is an
 /// ordinary one outside (F10).
 #[test]

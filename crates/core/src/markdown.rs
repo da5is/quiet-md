@@ -1227,10 +1227,9 @@ pub fn wiki_page_embeds(blocks: &mut [Block]) {
 pub fn obsidian_setting(vault: &Path, key: &str) -> Option<serde_json::Value> { obsidian_setting_in(vault, "app.json", key) }
 
 /// `obsidian_setting` from another of its files (`daily-notes.json`: a core plugin's). Never written
-/// to; one still only in the cloud is not fetched, and reads as not set.
+/// to. One still only in the cloud is fetched, small as it is: taken for not set, attachments would go to the wrong folder.
 pub fn obsidian_setting_in(vault: &Path, file: &str, key: &str) -> Option<serde_json::Value> {
     let path = vault.join(crate::library_paths::OBSIDIAN).join(file);
-    if crate::vfs::is_dataless(&path) { return None }
     let set: serde_json::Value = serde_json::from_slice(&crate::vfs::read(path).ok()?).ok()?;
     set.get(key).filter(|v| !v.is_null()).cloned()
 }
