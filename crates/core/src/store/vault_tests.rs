@@ -721,3 +721,70 @@ fn a_new_vault_at_a_renamed_ones_path_is_its_own() {
     }
     for d in [first, second] { let _ = crate::vfs::remove_dir_all(d); }
 }
+
+// ------------------------------------------------------------ what only 版本历史 kept before
+
+/// A tool (the command line, an agent) takes text out of a page the app has never seen changed: nobody saw it
+/// go, so what the page was is in a copy. One that only adds or rewords leaves none.
+#[test]
+fn a_tool_taking_text_out_of_a_page_leaves_a_copy() {
+    let was = "one\n\ntwo\n\nthree\n";
+    for seen in [false, true] {
+        for props in [false, true] {
+            let v = Vault::new("tool-cuts");
+            v.write("Note.md", was);
+            if seen { let mut s = v.open(); let id = id_of(&mut s, "Note.md"); s.load_for_edit(&id, false).unwrap(); s.forget_loaded(&id); }
+            let mut t = Store::open_for_tools(v.0.to_path_buf()).unwrap();
+            let id = id_of(&mut t, "Note.md");
+            let mut doc = t.load_for_edit(&id, false).unwrap();
+            doc.blocks.push(Block::text("four"));
+            t.save_editor(&id, &doc).unwrap();
+            assert!(copies(&t).is_empty(), "added to: nothing lost");
+            let had = v.read("Note.md");
+            if props { t.rewrite_text(&id, |_| Some("one\n".into())).unwrap(); }
+            else { doc.blocks.truncate(1); t.save_editor(&id, &doc).unwrap(); }
+            assert_eq!(v.read("Note.md"), "one\n");
+            assert_eq!(copies(&t), [had], "seen {seen}, props {props}");
+        }
+    }
+}
+
+/// A 画板 or a 数据表 closed as it was saved here, then an older one put back by a sync service: that save is in a copy.
+#[test]
+fn an_older_board_or_table_put_back_leaves_the_last_save_in_a_copy() {
+    let kept = |s: &Store| crate::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| crate::vfs::read(e.path()).unwrap()).collect::<Vec<_>>();
+    let v = Vault::new("older-board");
+    let mut s = v.open();
+    let id = s.create_board_in("Plan", &Default::default(), None).unwrap();
+    let old = crate::vfs::read(v.0.join("Plan.excalidraw")).unwrap();
+    let mut doc = s.load_for_edit(&id, false).unwrap();
+    let crate::model::BlockKind::Board(b) = &mut doc.blocks[0].kind else { panic!("a board's page") };
+    std::sync::Arc::make_mut(b).app.view_background_color = "#ffc9c9".into();
+    s.save_editor(&id, &doc).unwrap();
+    let saved = crate::vfs::read(v.0.join("Plan.excalidraw")).unwrap();
+    assert_ne!(old, saved);
+    s.forget_loaded(&id);
+    drop(s);
+    crate::vfs::write(v.0.join("Plan.excalidraw"), &old).unwrap();
+    let s = v.open();
+    s.load_for_edit(&id, false).unwrap();
+    assert_eq!(kept(&s), [saved]);
+
+    if !crate::table::sqlite::available() { return }
+    let v = Vault::new("older-table");
+    let mut s = v.open();
+    let id = s.create_table_in("Books", &crate::table::Base::blank_named(0, "Books", "Title"), None).unwrap();
+    let path = v.0.join("Books.sqlite");
+    let old = crate::vfs::read(&path).unwrap();
+    s.table_opened(&id).unwrap();
+    crate::vfs::write(&path, [&old[..], &[0; 512]].concat()).unwrap();   // (stands for an edit)
+    let saved = crate::vfs::read(&path).unwrap();
+    s.table_left(&id);
+    drop(s);
+    let s = v.open();
+    s.table_opened(&id).unwrap();
+    assert!(kept(&s).is_empty(), "as it was left");
+    crate::vfs::write(&path, &old).unwrap();
+    s.table_opened(&id).unwrap();
+    assert_eq!(kept(&s), [saved]);
+}

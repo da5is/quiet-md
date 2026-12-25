@@ -148,12 +148,12 @@ impl Store {
 
     fn seen_dir(&self) -> PathBuf { crate::app_dirs::kept_about(&self.top_dir).join("last-seen").join(&self.key) }
 
-    /// Where what was last seen of page `id` is kept, for one the guard is for.
-    pub(super) fn seen_file(&self, id: &str) -> Option<PathBuf> { (self.guarded(id) && safe_entry_id(id)).then(|| self.seen_dir().join(id)) }
+    /// Where what was last seen of page `id` is kept: one the guard is for, or a 画板 (a 数据表's: `table_seen`).
+    pub(super) fn seen_file(&self, id: &str) -> Option<PathBuf> { ((self.guarded(id) || self.kind(id) == DocKind::Board) && safe_entry_id(id)).then(|| self.seen_dir().join(id)) }
 
     /// Page `id` as its file is now, read here: what the next opening compares it with. The app alone keeps it:
     /// a tool that reads a page cut short leaves what the app last saw of it.
-    pub(super) fn note_read(&self, id: &str, text: &str) { if !self.tools && let Some(p) = self.seen_file(id) { note_seen(&p, text, false) } }
+    pub(super) fn note_read(&self, id: &str, text: &str) { if !self.tools && let Some(p) = self.seen_file(id) { note_seen(&p, text.as_bytes(), false) } }
 
     /// Page `id` as last seen here, and whether that is as this library wrote it.
     fn last_seen(&self, id: &str) -> Option<(String, bool)> {
@@ -171,7 +171,7 @@ impl Store {
     }
 
     /// Page `id`'s file as just written here.
-    pub(super) fn wrote(&self, id: &str, text: &str) { if let Some(p) = self.seen_file(id) { note_seen(&p, text, true) } }
+    pub(super) fn wrote(&self, id: &str, text: &str) { if let Some(p) = self.seen_file(id) { note_seen(&p, text.as_bytes(), true) } }
 
     /// `wrote`, of a page that may never have been opened (a link in it follows a move).
     pub(super) fn rewrote(&self, id: &str, text: &str) { if self.seen_file(id).is_some_and(|p| p.fs_exists()) { self.wrote(id, text) } }
@@ -188,6 +188,33 @@ impl Store {
     pub(super) fn set_loaded(&self, id: &str, text: String) {
         if !self.accepted(id, &text) { self.shrunk_ok.borrow_mut().remove(id); }
         self.loaded.borrow_mut().insert(id.to_string(), text);
+    }
+
+    // ------------------------------------------------------------ 数据表 files
+
+    /// A 数据表 is written as it is edited, past any save here: its file as it is left (closed, another page
+    /// opened) is this library's last save of it.
+    pub fn table_left(&self, id: &str) { let _ = self.table_seen(id, true); }
+
+    /// 数据表 `id` is about to be shown: when its file isn't as it was left here (a sync service put another in its
+    /// place), what it was is a recovery copy first. An error: it couldn't be, and what was seen stays as it was.
+    pub fn table_opened(&self, id: &str) -> Result<()> { self.table_seen(id, false) }
+
+    fn table_seen(&self, id: &str, own: bool) -> Result<()> {
+        if self.tools || self.kind(id) != DocKind::Table || !safe_entry_id(id) { return Ok(()) }
+        let (path, seen) = (self.path(id), self.seen_dir().join(id));
+        // Neither has changed since they were last found the same: nothing to read.
+        if self.tables_seen.borrow().get(id).is_some_and(|s| meta::still(&path, &Some(s.clone()))) { return Ok(()) }
+        let at = meta::seen_now(&path);
+        if crate::vfs::metadata(&path)?.len() > SEEN_BYTES as u64 { let _ = crate::vfs::remove_file(&seen); return Ok(()) }
+        let now = crate::vfs::read(&path)?;
+        let was = crate::vfs::read(&seen).ok();
+        if was.as_ref() != Some(&now) {
+            if !own && own_mark(&seen).fs_exists() && let Some(was) = &was { crate::recovery::keep_once(&self.copies_dir(), &self.copy_name(id), was)?; }
+            note_seen(&seen, &now, own);
+        }
+        if let Some(at) = at { self.tables_seen.borrow_mut().insert(id.to_string(), at); }
+        Ok(())
     }
 
     // ------------------------------------------------------------ the shrink guard
@@ -301,6 +328,8 @@ impl Store {
     pub(super) fn write_text_over(&self, id: &str, text: &str, was: Option<&str>) -> Result<()> {
         let path = self.doc_file(id)?;
         self.keep_unseen(id, was, text)?;
+        // Taken out by a tool, text goes with no one watching, and no undo to bring it back.
+        if self.tools && let Some(was) = was { self.keep_replaced_text(id, was, text, false)?; }
         let batch = self.batch.lock.is_some();
         let done = write_over(&path, text.as_bytes(), was.map(str::as_bytes), !batch, if batch { Flush::Ordered } else { Flush::Full })?;
         if batch && let Some(dir) = path.parent() { let mut dirs = self.batch.dirs.borrow_mut(); if !dirs.iter().any(|d| d == dir) { dirs.push(dir.to_path_buf()); } }
@@ -340,12 +369,12 @@ fn own_mark(seen: &Path) -> PathBuf { seen.with_extension("own") }
 
 /// `text` as what was last seen at `path`, `own` when written here: a cache, not synced to the disk. The same
 /// text read again is still the save it was.
-pub(super) fn note_seen(path: &Path, text: &str, own: bool) {
+pub(super) fn note_seen(path: &Path, text: &[u8], own: bool) {
     let mark = own_mark(path);
     if text.len() > SEEN_BYTES { let _ = crate::vfs::remove_file(path); let _ = crate::vfs::remove_file(mark); return }
-    if !crate::vfs::read(path).is_ok_and(|b| b == text.as_bytes()) {
+    if !crate::vfs::read(path).is_ok_and(|b| b == text) {
         if let Some(d) = path.parent() { let _ = crate::vfs::create_dir_all(d); }
-        if write_cache(path, text.as_bytes()).is_err() { return }
+        if write_cache(path, text).is_err() { return }
         if !own { let _ = crate::vfs::remove_file(&mark); }
     }
     if own && !mark.fs_exists() { let _ = crate::vfs::write(&mark, b""); }

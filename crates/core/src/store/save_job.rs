@@ -191,7 +191,7 @@ impl SaveJob {
                 Err(e) if e.is::<Changed>() => return Outcome::Again,
                 Err(e) => return Outcome::Failed(e),
             }
-            if let Some(p) = &self.seen { guard::note_seen(p, &xml, true); }
+            if let Some(p) = &self.seen { guard::note_seen(p, xml.as_bytes(), true); }
             // As `write_doc_against`: best-effort, never failing the save.
             if let Some(k) = &self.history {
                 let ours = k.ours;

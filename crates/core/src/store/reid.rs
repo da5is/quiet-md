@@ -13,6 +13,7 @@ impl Store {
         carry(&mut self.written.borrow_mut(), old, new);
         carry(&mut self.copied.borrow_mut(), old, new);
         carry(&mut self.tables_kept.borrow_mut(), old, new);
+        carry(&mut self.tables_seen.borrow_mut(), old, new);
         carry(&mut self.parsed, old, new);
         carry(&mut self.checked, old, new);
         if let Some(s) = self.inodes.remove(old) { self.inodes.insert(new.to_string(), s); self.inodes_due.set(true); }
