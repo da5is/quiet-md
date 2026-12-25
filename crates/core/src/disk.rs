@@ -97,7 +97,9 @@ fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill:
 }
 
 pub(crate) fn not_written(path: &Path) -> anyhow::Error {
-    anyhow::anyhow!("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if cfg!(windows) { return anyhow::anyhow!("{name}只在云端，这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、云盘正常，稍后再试") }
+    anyhow::anyhow!("{name}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试")
 }
 
 /// Replace a cache file through a temporary file, without syncing it to

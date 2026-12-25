@@ -196,8 +196,9 @@ pub fn sync_all(file: &File) -> io::Result<()> {
 /// cloud (iCloud's optimized storage, #406): reading it blocks until it is
 /// downloaded, so nothing reads one on the main thread or in a background
 /// scan; stat and listing a folder don't download. macOS: the stat flag
-/// `SF_DATALESS`; false elsewhere. The one place that decides it (sync 1d
-/// may ask the file provider instead, and Windows' RECALL_ON_DATA_ACCESS).
+/// `SF_DATALESS`; Windows: OneDrive's online-only files and the like, by the
+/// attributes their folder lists them with (`recalled`), the file itself not opened; false
+/// elsewhere. The one place that decides it (sync 1d may ask the file provider instead).
 pub fn is_dataless(path: &Path) -> bool {
     #[cfg(test)]
     if DATALESS.with(|d| d.borrow().iter().any(|p| p == path)) { return true }
@@ -207,8 +208,47 @@ pub fn is_dataless(path: &Path) -> bool {
         const SF_DATALESS: u32 = 0x4000_0000;
         std::fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & SF_DATALESS != 0)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    { recalled(listed_attributes(path)) }
+    #[cfg(not(any(target_os = "macos", windows)))]
     { let _ = path; false }
+}
+
+/// Whether a file with these Windows attributes is fetched from the cloud by reading it
+/// (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) or already by opening it (…_RECALL_ON_OPEN). One kept
+/// on this computer, or fetched since, has neither; FILE_ATTRIBUTE_OFFLINE alone is an archive's, not a cloud's.
+#[cfg(any(windows, test))]
+fn recalled(attributes: u32) -> bool { attributes & (0x0040_0000 | 0x0004_0000) != 0 }
+
+/// `path`'s attributes as its folder lists them: RECALL_ON_OPEN is only given there, and asking the file
+/// itself would open it. 0 when there is none.
+#[cfg(windows)]
+fn listed_attributes(path: &Path) -> u32 {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a plain C struct of integers, for which all zeroes is a value.
+    let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: a string ending in a nul, and a struct of the right size, both alive for the call.
+    let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
+    if h == INVALID_HANDLE_VALUE {
+        // (a path too long for it: what the file says, opened for its attributes alone)
+        return std::fs::symlink_metadata(path).map_or(0, |m| m.file_attributes());
+    }
+    // SAFETY: the handle just made, closed once.
+    unsafe { FindClose(h); }
+    found.dwFileAttributes
+}
+
+#[cfg(test)]
+#[test]
+fn online_only_files_are_told_by_their_attributes() {
+    let [archive, readonly, offline, sparse, reparse, pinned, unpinned] = [0x20, 0x1, 0x1000, 0x200, 0x400, 0x8_0000, 0x10_0000];
+    // as OneDrive marks an online-only file, and one it would fetch on opening
+    assert!(recalled(archive | sparse | reparse | offline | unpinned | 0x0040_0000) && recalled(archive | 0x0004_0000));
+    // on this computer: an ordinary file, one fetched since, one always kept, a tape archive's
+    for here in [0, archive, archive | readonly, archive | reparse, archive | reparse | pinned, archive | offline] { assert!(!recalled(here), "{here:#x}"); }
 }
 
 #[cfg(test)]

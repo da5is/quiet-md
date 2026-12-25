@@ -1138,7 +1138,7 @@ impl Workspace {
     /// document was opened meanwhile. No retry when the read fails.
     fn download_then_open(&mut self, id: &str, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.downloading = Some(id.to_string());
-        self.show_toast(crate::l10n::tr("正在从 iCloud 下载…", "Downloading from iCloud…"), cx);
+        self.show_toast(if cfg!(windows) { crate::l10n::tr("正在从云端下载…", "Downloading from the cloud…") } else { crate::l10n::tr("正在从 iCloud 下载…", "Downloading from iCloud…") }, cx);
         let target = id.to_string();
         let read = cx.background_spawn(async move { std::fs::read(&path).map(|_| ()) });
         cx.spawn_in(window, async move |this, cx| {
@@ -1149,8 +1149,8 @@ impl Workspace {
                 match r {
                     // Listed by its name until now: its title and words come with it.
                     Ok(()) if w.store.cloud_only(&target).is_none() => { w.entries.set(w.store.list()); w.sort(cx); w.open(&target, window, cx); }
-                    Ok(()) => w.show_toast_kind(ToastKind::Error, crate::l10n::tr("这篇文档仍在从 iCloud 下载", "This document is still downloading from iCloud"), cx),
-                    Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::l10n::tr("从 iCloud 下载失败", "Downloading from iCloud failed")).description(e.to_string()), cx),
+                    Ok(()) => w.show_toast_kind(ToastKind::Error, if cfg!(windows) { crate::l10n::tr("这篇文档仍在从云端下载", "This document is still downloading from the cloud") } else { crate::l10n::tr("这篇文档仍在从 iCloud 下载", "This document is still downloading from iCloud") }, cx),
+                    Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, if cfg!(windows) { crate::l10n::tr("从云端下载失败", "Downloading from the cloud failed") } else { crate::l10n::tr("从 iCloud 下载失败", "Downloading from iCloud failed") }).description(e.to_string()), cx),
                 }
                 cx.notify();
             });
