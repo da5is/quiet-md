@@ -26,7 +26,7 @@
 2. **没改的块逐字节保留。** 改了一块，其他块连同它们之间的空行原样写回（按块做最长公共子序列匹配）。测试：`markdown::tests::saving_keeps_untouched_lines`、`random_edits_keep_files_readable`；探针：70 种 Obsidian 写法「改邻居」全部不变。
 3. **front matter 原样保留**，BOM、CRLF 保留（`serialize_with_copies`，`store.rs`）。
 4. **只改动过的块重新生成**，用 Quiet 的标准写法，但只加读回必需的转义：Quiet 读成普通文字的写法（`- [/]`、`<mark>`、`#my_tag`、`^[…]`）原样写回，文件里作者写的转义保留，行首像块标记的文字会被转义（`markdown::least_escaped`、`hold_start`）。各页「改这一块时」一列列出剩下的改写。
-5. Quiet 在顶层文件夹里只新增 `.quiet/`（元数据、历史版本）和第一次插图时的 `.assets/`；不读写 `.obsidian/`、`.git/`、`.trash/`（扫描跳过所有点开头的名字）。
+5. Quiet 在顶层文件夹里只新增 `.quiet/`（元数据、回收站）和第一次插图时的 `.assets/`；不读写 `.obsidian/`、`.git/`、`.trash/`（扫描跳过所有点开头的名字）。
 
 已知的全局例外（待修，见各页）：
 - **整篇回退**：保留后的结果读回和文档不一致、而标准写法读得回时，整篇按标准写法重写，第 2 条失效（标准写法也读不回时保留没动的行）。待改为逐块回退。

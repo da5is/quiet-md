@@ -82,7 +82,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 
 ### Et aussi
 
-- **Historique des versions** : chaque note garde des instantanés à l'enregistrement (20 par défaut, jusqu'à 30). Ouvrez-en un pour voir sur place ce qui a changé, restaurez-le en un clic ou donnez-lui un nom.
+- **Rien ne se perd en silence** : quand une autre app, un service de synchronisation ou un autre appareil retire du texte d'une note, ce qu'elle contenait est gardé en copie de récupération pendant 90 jours, et deux modifications du même paragraphe attendent votre choix. Quiet ne conserve pas l'historique de vos propres modifications.
 - **Notes rapides** : sur macOS, un raccourci global (`⌥ Espace` par défaut) ouvre une petite fenêtre de note par-dessus n'importe quelle app.
 - **Votre style** : quatre styles intégrés — Craft, Feishu, Notion et Obsidian —, chacun avec une variante sombre, ou votre propre CSS ([docs/THEMES.md](../../docs/THEMES.md)). Choisissez la police de l'interface et celle des documents.
 - **Vos touches** : appuyez sur `⌘ /` pour voir tous les raccourcis et réaffecter ou effacer n'importe lequel. Sous Windows et Linux, Ctrl remplace ⌘ et Alt remplace ⌥.

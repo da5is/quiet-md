@@ -42,7 +42,7 @@
 | 段落之间的换行 | 往返 | 文件的每一行读成一个段落；空行只是分隔 | Obsidian 库里（`strictLineBreaks` 关，默认）新写的段落之间只隔一个换行，和 Obsidian 里一行一行写的一样；文件原有的空行保留（改了两边的段落也保留）；空段落写成一行 `&nbsp;`；两行连起来会读成别的（表格开头）时仍隔空行（#463） | `Writer::lines`、`Writer::soft`、`preserve` | `markdown::tests::paragraphs_in_an_obsidian_vault_are_lines` |
 | 末尾没有换行 | 往返 | — | 不变（改了最后一块也不补换行） | `preserve` | `compat_obsidian` |
 | 新建笔记的格式 | 有 | ⌘N、快速笔记在 Obsidian 库和 `.md` 占多数的文件夹里建 `.md`；快捷新建固定为「文档」时照设置；「新建」菜单不变 | — | `markdown::markdown_by_default`、`folders.rs` `quick_markdown`、`settings::quick_new_markdown_in` | `markdown::tests::new_documents_are_markdown_where_markdown_lives` |
-| Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
+| Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`trash/`、`local/`；打开的是 Obsidian 库时都放在这台电脑的应用数据里）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
 | 内嵌 base64 图片 | 等价改写 | 抽到 `.assets/b64-*` | 下次保存时那一块改写为文件引用 | `data_images::absorb` | — |
 | `.obsidian/` | 不碰 | 扫描跳过 | — | `markdown::INTERNAL_FOLDERS`、扫描跳过点开头 | 待补（Store 级） |
 | `.canvas` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接 | 不变 | — | `compat_obsidian` |

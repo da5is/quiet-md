@@ -2,6 +2,8 @@
 
 目标：让 Quiet 的文档库成为人和 Agent 共用的知识库。人用应用，Agent 用 `quiet`。两边读写同一批普通文件，互不打断。实现以 `crates/cli` 的代码为准，和本文对不上时以代码为准。
 
+> 版本历史已从这个分支移除：`history`、`restore`、`log`、`show`、`diff`、`blame`、`revert`、`sync history`、`sync restore` 会报 `removed`（docs/design/obsidian-vault.md 3.1）。`export --git` 和 `sync mirror` 保留。
+
 ## 原则
 
 1. **文件是底座，CLI 是上限。** 文档库本身就是 Agent 能直接读的普通文件夹（`.xml`、`.md`、`.excalidraw`、`.sqlite`）。CLI 不替代读文件，它提供的是文件做不到的事：
@@ -21,7 +23,7 @@
    - 脚本失败就什么都不写。
 4. **输出省 token。** 默认输出紧凑文本，`--json` 给全字段。长文档先给大纲，读的时候按章节取。
 5. **不和应用抢。**
-   - 写入走引擎同一套 `Store`：文档库写锁、原子写、版本历史快照、链接改写。
+   - 写入走引擎同一套 `Store`：文档库写锁、原子写、恢复副本、链接改写。
    - 应用开着时，能自动接收外部改动的就接收。接收不了的，冲突要能看见，不能静默覆盖。
 6. **GUI 能做的，CLI 都能做**（用户 2026-11-26 定）。用户在应用里能做的每个操作，CLI 都要能做同样的动作，功能才算闭环：管理侧栏里的文件夹、在应用里打开并定位到某一块，也算在内。新增 GUI 操作时同时想好对应的 CLI 命令；暂时没有的，记在下面「GUI 操作 → CLI 命令」表里。
 
@@ -34,7 +36,7 @@
   - 两个顶层文件夹重名：第一段报 `ambiguous`，列出两边的磁盘路径和 key；用 key 当第一段就能指定。
   - 只有一个文档的路径或标题，可以不带顶层文件夹；多个文档同名报 `ambiguous`，列出各自从主页算起的路径。按 id 直接定位（id 跨文件夹唯一，W14）。
   - 新建、建文件夹、导入的落点：`--in` 指的文件夹，否则第一个能打开的顶层文件夹（和应用一致）；输出的路径写明落在哪里。`--in` 的第一段不是顶层文件夹名时，按文件夹路径或名字在所有顶层文件夹里找，唯一才用。
-  - 回收站、版本历史按顶层文件夹各自处理；`untrash` 放回原处。`mv` 移到另一个顶层文件夹时，和侧栏拖过去一样走 `Store::move_across`：文件搬过去，id 不变，别处对它的提及照样有效（2026-12-03，cli-parity）；移到主页本身报 `bad_args`。
+  - 回收站按顶层文件夹各自处理；`untrash` 放回原处。`mv` 移到另一个顶层文件夹时，和侧栏拖过去一样走 `Store::move_across`：文件搬过去，id 不变，别处对它的提及照样有效（2026-12-03，cli-parity）；移到主页本身报 `bad_args`。
   - `--library DIR`：只操作这一个文件夹，路径从它里面算起，不带名字。
   - 一个顶层文件夹都没有：`no_library`。
   - 写入走各顶层文件夹自己的 `Store`（各自的写锁），CLI 不另加全局锁。
@@ -54,7 +56,7 @@
 - **评论：** `comments`（一篇或一个文件夹里各篇的讨论串，默认只列未解决的）、`comment`（在块上、块里的一段文字上或全文留评论）、`comment reply|edit|solve|reopen|delete`。见下面「评论」一节。
 - **数据表：** `table`（按视图、条件、排序、分组读，统计，导出 csv/md），`table add|update|delete|import`，字段 `table field …`，视图 `table view …`，多表 `table new|rename|remove`。见下面「数据表」一节。
 - **画板：** `board`，以及 `board add|rm`（Excalidraw 骨架；箭头写两端 id 就能自动连线），`board set`（位置、颜色、透明度、链接）和选中菜单的动作（复制、图层、组合、对齐、分布、翻转、锁定，都走 core 的 `board::actions`）。
-- **撤销和导入：** `history`（含 `save|label|delete|copy`）、`restore`、`trash`（含 `purge`、`empty`）、`untrash`、`import`（文件、整个文件夹、思源笔记）、`settings`（回收站天数、保留版本数）、`assets`（未使用的图片和附件，`clean` 清理）。
+- **撤销和导入：** `trash`（含 `purge`、`empty`）、`untrash`、`import`（文件、整个文件夹、思源笔记）、`settings`（回收站天数）、`assets`（未使用的图片和附件，`clean` 清理）。
 - **批量：** `quiet batch` 一次提交一串操作，一个失败就都不写。
 - **和应用联动：** `folders`（列出、`add`、`remove` 顶层文件夹）、`open`（在应用里打开文档并定位到块，或打开文件夹页、回收站），`new --open`。见下一节。
 - **脚本：**
@@ -66,7 +68,7 @@
   - `quiet mcp`（两个工具）
 - **和应用共存：**
   - 共用 `Store` 的写锁。
-  - 每次保存都存版本快照。
+  - 不保存历史版本。一次保存如果删掉了内容，先把原来的内容存成恢复副本，并在结果里写出位置（`text_before`）。
   - 应用里打开的同一篇文档，编辑器干净时自动载入 CLI 写入的内容。
 
 代码在 `crates/cli/src`，各文件的分工：
@@ -79,7 +81,7 @@
 | `table_schema.rs` | 数据表：字段、视图、多表、导入 |
 | `boards.rs` | 画板 |
 | `comments.rs` | 评论：列出、新建、回复、改回复、解决、重新打开、删除 |
-| `library.rs` | 版本历史、回收站、设置、未使用资源、导入（文件、文件夹、思源） |
+| `library.rs` | 回收站、设置、未使用资源、导入（文件、文件夹、思源） |
 | `js.rs`、`prelude.js` | 脚本 |
 | `mcp.rs` | MCP 服务 |
 | `app_control.rs` | 和应用联动：`folders`、`open` |
@@ -149,8 +151,6 @@
 | 文档菜单 | 下载为 › PDF、打印 | — | 只属于界面（排版和出 PDF 靠 WebView，在界面 crate） |
 | 文档菜单 | 文档信息 | `quiet info ITEM`（字数、字符数和应用共用 `doc_stats`） | 有 |
 | 文档菜单 | 转换为 Markdown / Quiet 文档 | `quiet convert DOC --to md\|doc [--force]`（会丢的内容先列出，和应用的确认框一致） | 有 |
-| 文档菜单 | 版本历史：看、比较、恢复 | `quiet history`、`quiet restore` | 有 |
-| 版本历史 | 保存当前版本、命名、删除、另存为副本 | `quiet history save\|label\|delete\|copy` | 有 |
 | 文档菜单 | 查找和替换 › 全部替换 | `quiet replace-text DOC FIND WITH [--regex]`（和应用共用 `fdl_core::find`） | 有 |
 | 文档菜单 | 查找和替换 › 逐个替换、上一个 / 下一个 | `blocks --grep` 找到后 `set`/`replace` | 部分（逐个跳转是界面上的光标操作） |
 | 文档菜单 | 整理本文空格 | `quiet tidy-spacing DOC`（`Core::space_document`） | 有 |
@@ -183,17 +183,17 @@
 | 导入 | 打开 Markdown 文件…（原位编辑库外文件） | — | 只属于界面（「本机文件」只在打开它的窗口里存在；CLI 直接读写那个文件即可） |
 | 回收站 | 打开回收站、列出、恢复 | `quiet open --trash`、`quiet trash`、`quiet untrash NAME…` | 有 |
 | 回收站 | 彻底删除、清空回收站 | `quiet trash purge NAME… --force`、`quiet trash empty --force` | 有 |
-| 回收站 / 设置 › 编辑 | 回收站自动删除天数、每篇保留的版本数 | `quiet settings [--trash-days N] [--history-limit N]` | 有 |
+| 回收站 / 设置 › 编辑 | 回收站自动删除天数 | `quiet settings [--trash-days N]` | 有 |
 | 文件夹的 ⋯ | 检查未使用资源 | `quiet assets`、`quiet assets clean [NAME…]` | 有 |
 | 设置 › 编辑 | 快速笔记存到哪个文件夹 | `quiet settings` 显示 | 部分（只读：它是应用的偏好，不在文档库里） |
 | 设置 › 编辑 | 退格回到标题、中英空格、Markdown 快捷输入、自动配对、智能标点、插入菜单、Vim、快捷新建、代码块自动换行和缩进、页码、粘贴方式、平滑光标、打字机和段落聚焦、图片宽度和对齐、评论栏、拼写和语法 | `quiet settings` 显示，`--set KEY=VALUE` 修改（写应用的 preferences.json，应用回到前台时读到） | 有 |
 | 设置 › 同步 | 迁移旧版布局 | — | 只属于界面（要用户在应用里同意；CLI 打开旧布局时照样能读写） |
-| 设置 › 同步 | 登录、退出、设备列表、文件夹同步开关、立即同步、云端文件夹、版本历史、导出 | `quiet sync login\|logout\|devices\|status\|on\|off\|now\|list-remote\|clone\|history\|restore\|export` | 有 |
+| 设置 › 同步 | 登录、退出、设备列表、文件夹同步开关、立即同步、云端文件夹、导出 | `quiet sync login\|logout\|devices\|status\|on\|off\|now\|list-remote\|clone\|export` | 有 |
 | 设置 › 同步 › 飞书 | 连接飞书（扫码注册个人应用 / 自带应用）、断开、同步列表和状态、添加同步（含预览和损失清单）、立即同步、断开同步 | `quiet feishu login [--lark] [--app ID]\|logout\|whoami\|status\|spaces\|tree PLACE\|link FOLDER PLACE… [--dry-run]\|unlink\|sync [--all] [--watch]` | 有（账号和钥匙串与桌面共用 `remote::feishu::local`，连接存在顶层文件夹的 `_root`，页面走 `feishu_pages::StorePages`） |
 | 新建菜单 / 文档的 ⋯ | 从飞书链接新建、在飞书中打开 | `quiet feishu pull URL [FOLDER]`、`quiet feishu open DOC` | 有 |
 | 设置 › 关于 | 导入最新的开始指南 | `quiet guide import` | 有 |
 | 设置 › 其他 | 语言、主题、字体、动画、快捷键、检查更新、匿名统计 | `quiet telemetry` 管 CLI 自己的统计 | 只属于界面 |
-| 文件操作撤销 | ⌘Z 撤销移动、删除 | `--dry-run`、`untrash`、`history`/`restore` | 只属于界面（撤销栈在窗口里） |
+| 文件操作撤销 | ⌘Z 撤销移动、删除 | `--dry-run`、`untrash` | 只属于界面（撤销栈在窗口里） |
 | 数据表 | 行、字段、视图、筛选排序分组、统计、导入导出 | `quiet table …` | 有 |
 | 数据表 | 复制记录、拖动记录、复制字段 | `quiet table duplicate`、`quiet table move`、`quiet table field duplicate` | 有 |
 | 画板 | 列出、加、删元素，导出 SVG | `quiet board`、`board add\|rm`、`quiet export BOARD --to F.svg` | 有 |
@@ -223,7 +223,7 @@
 | `replace_text` / `tidy_spacing` | `path`、`replaced` / `spaces` |
 | `set` | `path`、`set`（块的 ref） |
 | `trash_purge` | `purge`：`[{folder, title, id}]` |
-| `settings` | `folders`：`[{folder, key, trash_days, history_limit}]`、`quick_note_folder` |
+| `settings` | `folders`：`[{folder, key, trash_days}]`、`quick_note_folder` |
 | `assets` / `assets_clean` | `unused`：`[{path, size}]` |
 | `version_*` | `path`；`version_copy` 提交后在 `changes` 里给出新文档 |
 | `table_duplicate` / `table_move` / `table_field_duplicate` | `src`；`added`（行 id）/ `moved`、`changed` / `added`（字段名）、`type` |
@@ -250,7 +250,7 @@ quiet comment delete DOC ID [--reply RID]
 - **署名**：`--author`，否则环境变量 `QUIET_AUTHOR`，否则系统账户名。Agent 写自己的名字（`Claude`、`Codex`），用户在应用里一眼能分出哪条是 Agent 回的。`solve` 的 `--author` 记在「由谁解决」里。
 - **回复和处理**：`reply` 回复，`edit --reply RID` 改一条回复（会记 `edited`），`solve` / `reopen` 解决、重新打开，`delete` 删讨论串；`delete --reply RID` 删一条回复，删第一条（评论本身）或最后剩下的一条等于删掉整个讨论串（和飞书一样）。ID 从 `quiet comments DOC` 来；不存在报 `not_found`，提示用 `--status all` 看。
 - **和正文编辑的关系**：锚点是文字上的标记，`insert`、`replace-text` 这些编辑不碰被评论的文字时锚点跟着走；被评论的文字被改写、删掉（`set --text` 重写整块就会）时锚点没了，讨论串留着，显示「原文已删除」，照样能回复、解决。所以「按评论改正文 → 回复 → 解决」这个流程里锚点丢了是正常的。
-- 每个写命令都和其他写命令一样走 `editor::Core`、一次提交、存版本，支持 `--dry-run` 和 `--expect-rev`；Markdown 页的评论在提交时写进 sidecar（`.quiet/comments/`），正文文件不变。
+- 每个写命令都和其他写命令一样走 `editor::Core`、一次提交，支持 `--dry-run` 和 `--expect-rev`；Markdown 页的评论在提交时写进 sidecar（`.quiet/comments/`），正文文件不变。
 - **脚本**：`doc.comments({status})`、`doc.comment(ref, text, {quote, occurrence, author})`（`ref` 为 null 是全文评论）、`doc.reply(id, text, {author})`、`doc.editReply(id, replyId, text)`、`doc.solve(id, {author})`、`doc.reopen(id)`、`doc.deleteComment(id, replyId?)`，`lib.comments(folder?, {status})`。`quiet call` 的操作名是 `comments`、`comment_add`、`comment_reply`、`comment_edit`、`comment_solve`、`comment_reopen`、`comment_delete`。
 - **还没有**：`read` 的输出不带评论（读评论用 `comments`）；一次评论跨几个块的文字只能在应用里选。
 
@@ -298,7 +298,7 @@ CLI 能做应用里数据表的大部分事：读视图、按条件查、改字�
 | CLI 打开文档库有副作用 | `Store::open_at` 会恢复上次异常退出留下的副本，这本该是应用的事 | 加 `Store::open_for_tools`，不做恢复 | ✅ |
 | 数据表只读 | Agent 不能往表里加行、改单元格 | 行级操作：`table add/update/delete`，行有持久 id（`r12`）。值按字段类型解析（复用粘贴的解析）。按 sqlite 事务写入，应用按文件戳刷新。 | ✅ |
 | 画板只读 | Agent 不能画图 | 画板读成元素列表。写入接受 Excalidraw 骨架（`convertToExcalidrawElements`，最少只要 type/x/y/label），追加到画板，或整体替换。 | ✅ |
-| 改错了没法撤回 | Agent 只能手工改回去 | `history`：列出某篇文档的版本，看某个版本和当前的 diff，`restore` 恢复到某个版本（恢复本身也存一次快照）。回收站：`trash` 列出，`untrash` 恢复。 | ✅ |
+| 改错了没法撤回 | Agent 只能手工改回去 | 删掉内容的保存先留一份恢复副本，结果里写出位置。回收站：`trash` 列出，`untrash` 恢复。（原来的 `history` / `restore` 已随版本历史移除） | ✅ |
 | 不能导入文件 | 外部的 md/csv/excalidraw 进不了库 | `import FILE… [--in FOLDER]`：md（解析相对路径图片）、DocxXML、csv（转成数据表）、excalidraw | ✅ |
 | 搜索太原始 | 只能整串匹配，结果没有排序 | 多个词同时出现才算命中（AND），标题命中和整串命中排在前面，命中多的排在前面 | ✅ |
 | 一次读整篇大文档 | 输出可能几万字，浪费上下文 | `read` 默认最多 40k 字符，超出时提示按章节读。`--max-chars 0` 不限。 | ✅ |
@@ -307,11 +307,10 @@ CLI 能做应用里数据表的大部分事：读视图、按条件查、改字�
 | 没装到 PATH | 用户拿不到 `quiet` | 见「分发」 | ✅（打包脚本） |
 | 不知道 Agent 用得好不好 | 设计没验证 | 用模拟文档库和一组真实任务，让不同档位的模型只看 `quiet guide`（当时叫 `quiet skill`）去完成，记录成功率、调用次数和卡住的地方，再据此改 | ✅ |
 | Windows 没编过 | QuickJS 是 C 代码 | 在 sida-windows 上编译并跑测试 | ✅ |
-| CLI 保存不留历史版本 | 原来用 `Store::load` 读文档，没有登记编辑基线，`Store` 不存快照，改错了也无法 `restore` | 改用 `load_for_edit`，和编辑器一样登记基线。`restore` 前强制存一次快照，所以恢复本身也能撤销。 | ✅ |
+| CLI 保存没有登记编辑基线 | 原来用 `Store::load` 读文档 | 改用 `load_for_edit`，和编辑器一样登记基线，磁盘上变了就合并。 | ✅ |
 | 写不出文档之间的链接（评估发现） | `[标题](路径.xml)` 会变成普通网页链接，读出时提及也只剩纯文本，复制章节会丢链接 | 写入时，`[[路径或标题]]` 和指向库内文件的相对链接都转成 @提及；找不到目标就报 `not_found`。按 Markdown 读出时，提及写回 `[[路径]]`，读出的内容可以原样写回。 | ✅ |
 | 没法写到某节末尾（评估发现） | 只能写到全文末尾或某块之后，要先查最后一块的 ref | `--end-of 标题`（脚本里是 `{endOf}`） | ✅ |
 | 按章节读会带上标题（评估发现） | 拆分文档时，标题既是文档名又出现在正文里 | `--no-heading`（脚本里是 `{heading: false}`），指南里的拆分示例也改用它 | ✅ |
-| 看不出每个版本改了什么（评估发现） | `restore` 只能凭时间猜 | `history` 每个版本附「那次保存改了几行」（`then +3 -1`） | ✅ |
 | 指南误导（评估发现） | 指南说新建的文档要到脚本结束才生效，三个模型都以为同一脚本里不能往新画板上画，多跑了一次 | 改写说明，补上画板示例；示例优先用脚本文件，不用 heredoc | ✅ |
 
 ## 用量统计

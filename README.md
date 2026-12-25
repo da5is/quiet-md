@@ -88,7 +88,7 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 
 ### And more
 
-- **Version history**: every note keeps snapshots as it saves (20 by default, up to 30). Open one to see what changed in place, restore it in one click, or give it a name.
+- **Nothing lost silently**: when another app, a sync service or another device takes text out of a note, what it held is kept as a recovery copy for 90 days, and two edits of one paragraph wait for you to choose. Quiet does not keep a history of your own edits.
 - **Quick notes**: on macOS, a global shortcut (`⌥ Space` by default) opens a small note window over any app.
 - **Your look**: four built-in styles — Craft, Feishu, Notion and Obsidian — each with a dark look worked out from its colours, or your own CSS ([docs/THEMES.md](docs/THEMES.md)). Choose the interface and document fonts.
 - **Your keys**: press `⌘ /` to see every shortcut, and rebind or clear any of them. On Windows and Linux, Ctrl stands in for ⌘ and Alt for ⌥.

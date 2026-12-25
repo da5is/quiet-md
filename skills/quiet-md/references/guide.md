@@ -7,7 +7,7 @@ it; `quiet help COMMAND` shows one command in detail.
 
 The library is plain files, and you may read them directly. Edit through
 `quiet` instead: it keeps the structure valid, rewrites links when a document
-moves, keeps the replaced text as a version, and refuses to overwrite a
+moves, keeps a copy of text it takes out, and refuses to overwrite a
 change made since you read. A person may have the same document open in the
 app; a clean editor there takes in what you wrote.
 
@@ -79,7 +79,7 @@ quiet mv ITEM --before ITEM | --after ITEM | --start | --end [--in FOLDER]   the
 quiet rm ITEM…               to the trash (kept 30 days unless `quiet settings` says otherwise)
 quiet duplicate ITEM [TITLE] a copy beside it ("<title> 副本")
 quiet pin|unpin ITEM…        the sidebar's 置顶 list
-quiet info ITEM              where, created/modified, words, characters, size, versions
+quiet info ITEM              where, created/modified, words, characters, size
 quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--width standard|wide|full]
               [--reading on|off] [--refs on|off] [--outline on|off] [--info-row off|created,modified]
               [--set K=V] [--type K=text|list|number|checkbox|date|datetime] [--add K=ITEM]
@@ -114,15 +114,12 @@ quiet board set DOC ID… [--x N] [--y N] [--stroke #hex] [--fill #hex|none] [--
 quiet board duplicate|front|back|forward|backward|group|ungroup|lock|unlock DOC ID…
 quiet board align DOC left|right|top|bottom|center|middle ID… | board distribute DOC x|y ID… | board flip DOC x|y ID…
 
-quiet history DOC [VERSION]  versions kept (1 = newest), or what changed since one
-quiet restore DOC VERSION    put DOC back as it was (undoable: the current text is kept first)
-quiet history save DOC [--label NAME] | history label DOC VERSION [NAME] | history delete DOC VERSION… | history copy DOC VERSION [TITLE]
 quiet trash                  what is in the trash
 quiet trash purge NAME… --force | quiet trash empty --force   delete for good
 quiet untrash NAME…          bring documents and folders back
 quiet import PATH… [--in FOLDER]   .md/.txt, .xml, .csv/.tsv (as a 数据库), .excalidraw; a folder of notes
                              (Obsidian, Typora…) with its folders; 思源笔记 (workspace, notebook, .sy.zip)
-quiet settings [--trash-days N] [--history-limit N] [--set KEY=VALUE]…   days the trash keeps things, versions kept;
+quiet settings [--trash-days N] [--set KEY=VALUE]…   days the trash keeps things;
                              设置 › 编辑 (code_wrap=on, code_indent=2, paste=text, auto_pair=on …) and crash_reports=on|off; `quiet help settings`
 quiet assets | quiet assets clean [NAME…]   pictures and files no document uses
 quiet guide import [--in FOLDER] [--lang zh|en]   Quiet's 开始指南 as a new folder
@@ -176,8 +173,8 @@ one document has works without the top folder; one that several have is
 `ls --json`. Two top folders of one name: the error lists them with their
 keys; a key works as the first part instead of the name. New documents,
 folders and imports go into the `--in` folder, else the first top folder,
-and the output's path says where. Each top folder keeps its own trash and
-versions; `mv` into another one moves the files over, mentions still
+and the output's path says where. Each top folder keeps its own trash;
+`mv` into another one moves the files over, mentions still
 working. Global options: `--library DIR` (that folder on its own,
 paths starting in it, not the app's list) and `--json` (every field, for
 parsing).
@@ -360,8 +357,8 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `lib.check()` → `{documents, issues: [{path, code, message}]}`
 - `lib.trash()` → `[{id, title, folder, deleted}]`; `lib.untrash(name)`; `lib.purge(name | "all", {force})`
 - `lib.rename(path, title)`, `lib.move(path, folder, {before, after, to})`, `lib.remove(path)`, `lib.pin(path, on = true)`, `lib.duplicate(path, title?)` — documents and folders (`"工作/项目/"`) alike, applied when the script ends
-- `lib.info(path)` → `{path, id, kind, folder, created, modified, words?, chars?, size?, versions?, documents?, disk}`
-- `lib.settings({folder, trashDays, historyLimit})` → `{folders: [{folder, trash_days, history_limit}], quick_note_folder}`; `lib.unusedAssets()` → `[{path, size}]`
+- `lib.info(path)` → `{path, id, kind, folder, created, modified, words?, chars?, size?, documents?, disk}`
+- `lib.settings({folder, trashDays})` → `{folders: [{folder, trash_days}], quick_note_folder}`; `lib.unusedAssets()` → `[{path, size}]`
 - `lib.call(op, args)` → any operation, as `quiet call`; `load` is the one `lib.doc` uses (a document's path, title, rev… loaded into the script). It used to be called `open`, a name that still works for one more version, with a warning; `quiet open` is something else: it shows a document in the app
 - `doc.path`, `doc.title`, `doc.kind`, `doc.rev`, `doc.block_count`
 - `doc.outline()` → `{headings: [{ref, level, seq_auto, text, chars}], top?, chars, …}`
@@ -388,7 +385,6 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.boardAction(action, ids)` (action: duplicate, front, back, forward, backward, group, ungroup, align-left…middle, distribute-x|y, flip-x|y, lock, unlock); `doc.setOnBoard(ids, {x, y, stroke, fill, opacity, link})`
 - `doc.comments({status})` → `[{id, status, anchor, quote, refs, author, at, replies, solved_by?}]` (open ones unless `status: "solved"|"all"`); `lib.comments(folder?, {status})` → `[{path, rev, comments}]`, the pages with any
 - `doc.comment(ref, text, {quote, occurrence, author})` → the new comment (`ref` null: 全文评论); `doc.reply(id, text, {author})`, `doc.editReply(id, replyId, text)`, `doc.solve(id, {author})`, `doc.reopen(id)` → the comment; `doc.deleteComment(id, replyId?)`
-- `doc.history(version?)` → `{versions}` or `{diff}`; `doc.restore(version)`; `doc.saveVersion(label?)`, `doc.labelVersion(v, label)`, `doc.deleteVersions(vs)`, `doc.copyVersion(v, title?)`
 - `console.log(...)` / `print(...)`: objects print as JSON
 
 Wherever a ref is taken, a block object or its id works too; wherever a row
@@ -494,7 +490,7 @@ board.addToBoard(steps.flatMap((h, i) => [
 - Look before you edit: `outline` for structure, `read DOC#REF --section` for a part.
 - Long documents: `outline` first, then read only the sections you need.
 - Use `--dry-run` on a large change and read the diff before writing it.
-- Made a mistake? `quiet history DOC` and `quiet restore DOC 1` undo your last save.
+- No earlier versions are kept. A save that takes text out says where the text before is (`the text before is kept at …`, `text_before` in JSON): read it from there to put it back.
 - Consecutive list items read as one list. To add a separate list after
   another (at the end of a document, say), start it with a heading or a line of text.
 - In a script, print a small result (counts, paths, refs), not whole documents.
@@ -544,7 +540,7 @@ These are the user's own notes; they may have the app open while you work.
 - Put new documents where the user said; if they did not say, where related
   documents are, and tell them where.
 - After writing, tell the user what changed: the paths, and what was added or changed.
-- If you got it wrong, undo it: `quiet history DOC`, then `quiet restore DOC 1`.
+- If you got it wrong, put the text back yourself: a save that took text out said where the text before is kept; what you deleted is in the trash (`quiet untrash`).
 - On `stale_ref`, `stale_rev` or `conflict` the document changed since you read
   it (the user may be typing in it): read it again and redo the edit; never force it.
 - Never write the library's files directly, and leave its `.quiet/` folder alone.

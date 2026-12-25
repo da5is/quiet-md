@@ -82,7 +82,7 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 
 ### Y además
 
-- **Historial de versiones**: cada nota guarda instantáneas al guardarse (20 por defecto, hasta 30). Abre una para ver en su sitio qué cambió, restáurala con un clic o ponle nombre.
+- **Nada se pierde sin avisar**: cuando otra app, un servicio de sincronización u otro dispositivo quita texto de una nota, lo que tenía se guarda como copia de recuperación durante 90 días, y dos cambios en el mismo párrafo esperan a que elijas. Quiet no guarda un historial de tus propios cambios.
 - **Notas rápidas**: en macOS, un atajo global (`⌥ Espacio` por defecto) abre una pequeña ventana de nota sobre cualquier app.
 - **Tu aspecto**: cuatro estilos integrados —Craft, Feishu, Notion y Obsidian—, cada uno con variante oscura, o tu propio CSS ([docs/THEMES.md](../../docs/THEMES.md)). Elige la fuente de la interfaz y la de los documentos.
 - **Tus teclas**: pulsa `⌘ /` para ver todos los atajos y reasignar o borrar cualquiera. En Windows y Linux, Ctrl sustituye a ⌘ y Alt a ⌥.

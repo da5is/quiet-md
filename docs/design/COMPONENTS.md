@@ -87,7 +87,7 @@
 | `ButtonGroupSeparator` | `ButtonGroupSeparator::new()` | — | 1px `input` 竖线，和这一行一样高，上下各缩 1 | `Styled` |
 | `Toolbar` | `Toolbar::new(id)` | — | `.child()` 是一排工具（Toggle、ghost `Button`、`ButtonGroup`、分隔线）；`.overlay(el)` / `.overlays(..)` 挂下拉（绝对定位，从工具条左上角算） | `Styled`、`InteractiveElement`、`StatefulInteractiveElement`、`ParentElement` |
 | `block_handle(key, glyph, w, open)` | 函数：编辑器的块手柄 | 42 宽（类型图标 + ⋮⋮），没有 glyph 时是 28 宽的 + | `open`：菜单开着 | 返回 `Stateful<Div>`，调用方挂按下 |
-| `Progress` | `Progress::new(0–1)` | — | `.then(v)`（后面再接一段浅色：云空间的历史版本）；6pt `muted` 轨道，`primary` 段 | `Styled` |
+| `Progress` | `Progress::new(0–1)` | — | `.then(v)`（后面再接一段浅色：云空间的旧版本）；6pt `muted` 轨道，`primary` 段 | `Styled` |
 | `Avatar` | `Avatar::new(名字)` | `.sized(f32)`（默认 32） | `.picture(Option<url>)`（有图盖在首字母上）、`.tinted(名字)`（chip 颜色）；占位 `muted` 底、`muted-foreground` 字，外面一圈 1pt 描边 | `Styled` |
 | `Spinner` | `Spinner::new(size)`，转着时要 `.id(id)` | — | `.color(c)`（默认 `muted_foreground`：GPUI 的 svg 不继承文字颜色）；`sync-ring` 一秒转一圈 | — |
 | `StatusDot` | `StatusDot::new()` | `.size(px(..))`（Styled，默认 8） | `.color(c)`（默认 `warning`） | `Styled` |
@@ -185,5 +185,5 @@ shadcn 没有 Toolbar，这里按它已有的零件拼（2026-11-23，维护者�
 - **表格的行 / 列选择条**（`table.rs`）：贴着表格边的细条，带插入点，不是按钮。
 - **侧栏的「更新」药丸**：带下载进度的波浪填充。
 - **没有对应组件、各只有一两处的**：表情格子、封面面板和查找框顶部带下划线的页签、引用列表的页签、颜色色块、尺寸选择器格子、倒计时的两张选项卡片。
-- **列表行**（侧栏树、主页列表、回收站、搜索结果、设置导航、版本历史行）：按约定保持列表行的样子，只把颜色换成 token。
+- **列表行**（侧栏树、主页列表、回收站、搜索结果、设置导航）：按约定保持列表行的样子，只把颜色换成 token。
 - **对话框的键盘**：导出 Markdown、文档信息已用 `DialogFocus`（Esc、↩ 不再落到编辑器上）；确认框用它自己的 `confirm_focus`（key context `Confirm`，`ConfirmOk` / `ConfirmCancel` 动作）。没套的：移动到（打开时焦点就在它的搜索框里，Esc 由搜索框收）、搜索（同样有自己的输入框）、强制更新（窗口在 capture 阶段吞掉所有按键）、倒计时（编辑器里，已有自己的 `CountdownDialog` 焦点）、数据表记录详情（有自己的头部和关闭逻辑，没动）。

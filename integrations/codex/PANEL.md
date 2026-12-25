@@ -16,12 +16,12 @@ iframe (sandbox origin) ── page JS (MCP Apps bridge: ui/initialize, ui/messa
      └─ Quiet wasm: fdl_core::vfs in memory = a mirror of the real files; its Store is the desktop's Store
 ```
 
-The panel's `Store` is the same code as the desktop's and the CLI's: versions, link rewrites, metadata
+The panel's `Store` is the same code as the desktop's and the CLI's: recovery copies, link rewrites, metadata
 shards, renames all happen there. The server adds what the browser can't: the real write lock, atomic
 writes on disk, and a check that nothing changed behind the panel's back.
 
 - **Mirror.** At boot the panel loads a snapshot of every file under the mounts: small text files with
-  their bytes, the rest (pictures, history versions, big files) as *remote* entries (path, size) whose
+  their bytes, the rest (pictures, big files) as *remote* entries (path, size) whose
   bytes are read on first use. The vfs then holds the whole tree.
 - **Writes.** Every vfs mutation under a mount is sent synchronously (sync XHR) before it returns:
   `put`, `mkdir`, `remove`, `rmdir`, `rename`. Each carries the version token the panel last saw for
@@ -167,7 +167,7 @@ u64 mtime        ms since the epoch (0 for 3)
 ```
 
 Parents come before children. Kind 1 for files up to 512 KB that aren't pictures, media, archives or
-databases, outside `.quiet/history/` and `.quiet/trash/` (those are kind 2).
+databases, outside `.quiet/trash/` and an older build's `.quiet/history/` (those are kind 2).
 
 ## MCP (stdio), with `--app`
 

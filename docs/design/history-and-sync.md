@@ -1,5 +1,7 @@
 # 设计：历史与同步（C 路线）
 
+> **这个分支不再保存历史版本。** 本文的第 3、4、5 节（逐篇快照、本机对象库、`log` / `show` / `diff` / `blame` / `revert` / `restore --at`、版本历史界面）已经移除，只作设计记录；`objects.rs`、`history_ops.rs`、`versions.rs` 等文件已删。仍然有效的是第 6 节：`export --git` 和 `sync mirror` 用云端保留的提交，以及提交里的 `Quiet-By:` 尾注。替代的保护见 `obsidian-vault.md` 3.1。
+
 状态：2026-12-09 用户已定走 C 路线：保留现在的云同步协议和对象格式，云端是唯一的真相；`quiet` CLI 在功能上对齐 Git，但避开 Git 的缺点。本文是技术验证和方案，第 12 节是待用户拍板的点。不涉及待拍板项的部分（第 4 节的命令、`export --git`、`sync mirror`）先开工。
 
 相关文档：`cloud-sync.md`（云同步，第 2 节对象格式、第 5.2 节服务端历史）、`agent-safety-net.md`（Agent 安全网）、`cloud-self-host.md`（自部署，停着）。

@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: the first half of phase 0 is built: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how). Removing version history, the rest of phase 0, is next. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phase 0 is built: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -8,20 +8,20 @@ All names below are made up. This repository is public: never put real vault con
 
 Open an existing Obsidian vault in place and work the way its owner does: dated notes whose linked headings send each section to a topic, and empty topic files that show those sections. Aggregation is computed. It is never written into a note.
 
-**Out of scope:** version history, which this fork removes (section 3.1), and all theme work: Border, Style Settings, card layouts, folder colours. Quiet keeps its current look.
+**Out of scope:** version history, which this fork removed (section 3.1), and all theme work: Border, Style Settings, card layouts, folder colours. Quiet keeps its current look.
 
 ## 2. How the editor works today
 
 | Part | Where | What it does |
 |---|---|---|
-| File model | `store.rs`, `shown.rs`, `doc_kind.rs` (core) | A top-level folder is a `Store`. Notes are real files, titled by file name. Metadata, version history and trash go in `<folder>/.quiet/` |
+| File model | `store.rs`, `shown.rs`, `doc_kind.rs` (core) | A top-level folder is a `Store`. Notes are real files, titled by file name. Metadata and trash go in `<folder>/.quiet/` (a vault's: 3.2) |
 | Parser | `paste.rs` `markdown_to_blocks_with_lines`, `markdown.rs` `parse_file` | Text to a block tree, plus the source lines of each **top-level** block. Fenced code is a block, so `#` inside it is never a heading. `[[x]]` becomes a link mark `quiet-wiki:x` |
 | Writer | `markdown.rs` `write_file_with`, `preserve` | Untouched blocks keep their exact source lines; only edited blocks are written again. `compat_obsidian.rs` tests this byte for byte |
 | Link resolution | `markdown.rs:1370` `resolve_wiki`, `:1462` `link_files` | Looks up by file name across the vault, shortest path first. A click on an ambiguous name already asks (`Confirm::ChooseLink`) |
 | Link index | `model.rs` `Document::doc_links`, cached in `Store::parsed` | One entry per (target, block). **`@` mentions only** |
 | Backlinks | `app.rs:2368` `sync_links`, `editor/links.rs:418` `refs_list` | A list of linking lines at the end of the page. A click opens the source; no editing there |
 | Editing another page in place | `editor/linked.rs`, `editor/embed.rs` | A whole second `Editor` on the same live document, mirrored to every window showing it |
-| Save | `app.rs:1940` `schedule_save`, `store/save_job.rs`, `store.rs:3771` `save_editor_since` | 500 ms after an edit: read the file again, three-way merge if it changed, write a temporary file, rename it over the original, keep the old text as a version |
+| Save | `app.rs:1940` `schedule_save`, `store/save_job.rs`, `store.rs:3771` `save_editor_since` | 500 ms after an edit: read the file again, three-way merge if it changed, write a temporary file, rename it over the original; a text that would be lost is copied first (3.1) |
 | Outside changes | `disk_watch.rs`, `disk_poll.rs` | The Windows folder watcher says when to look again |
 
 Most of the hard parts exist: in-place saves that keep untouched lines, merging with outside changes, link rewriting on rename, and shared live documents. Missing are the routing index, a view of one section, and vault settings.
@@ -48,13 +48,17 @@ Most of the hard parts exist: in-place saves that keep untouched lines, merging 
 
 ### 3.1 Removing version history
 
-**Goes:** the history drawer and in-page preview, the folder history page, its menu items, shortcuts and settings, the `quiet` history commands, and every write of a snapshot or history object. The drawer and settings code is deleted, along with its strings and tests.
+Done, for every library, not only vaults.
 
-**Stays:** the object store in core (`objects.rs`, `object_model.rs`, `history_ops.rs`), because cloud sync is built on it and upstream changes it often. It is never turned on for a folder's own history. An existing `.quiet/history/` or `.quiet/objects/` is not deleted without asking.
+**Gone:** the history drawer and in-page preview, change highlighting, the folder history page, their menu items and settings; the `quiet` commands `history`, `restore`, `log`, `show`, `diff`, `blame`, `revert`, `sync history` and `sync restore`, with their operations in `run`, `batch`, `call` and MCP (they answer with the error `removed`); every write of a snapshot or history object, and in core `versions.rs`, `objects.rs`, `history_ops.rs`, `file_diff.rs` and `changes.rs`.
 
-**Also stays, as it is not version history:** undo in the editor, undo of file operations (rename, move, delete), the trash, and conflict records.
+This section first said the last three would stay because cloud sync is built on them. It isn't: sync keeps its own objects through `object_model.rs` and `remote/cloud/`, and used `objects.rs` only to put aside the text it was about to replace. With that moved to recovery copies nothing used them, so they were deleted rather than left switched off.
 
-History was the safety net in a few places. Each needs a replacement in the same change:
+**Stays:** `object_model.rs`, `git_export.rs`, `mirror.rs` and `remote/cloud/history.rs`: `quiet export --git` and the Git mirror work from the commits the cloud keeps. The service still keeps older versions of synced files; Cloud storage shows their size and clears them, and can bring back a deleted file. Undo in the editor, undo of file operations (rename, move, delete), the trash, and conflict records are not version history and stay too.
+
+An existing `.quiet/history/`, `.quiet/history-trash/` or `.quiet/objects/` is never read, added to, changed or deleted. Old settings files still load; `history_limit` and `local_history` are ignored. The search for unused pictures no longer counts what only an old snapshot shows as in use; it does count recovery copies.
+
+History was the safety net in a few places. Each has a replacement:
 
 | Relied on history for | Replacement |
 |---|---|
@@ -65,9 +69,16 @@ History was the safety net in a few places. Each needs a replacement in the same
 | A smaller loss: a section or a few paragraphs gone outside | Taken in or merged as before, with a recovery copy of the text that lost them |
 | An older version put back by a sync over Quiet's last save | A recovery copy of that save, made only when it is replaced, whether the note is open, being edited or closed |
 | Edits given up with "reload from disk" (`keep_unsaved`) | A recovery copy in local app data, in the existing `recovery/` folder |
+| Leaving a page (`forget_loaded`) | What was last saved of it is in `last-seen/`, and becomes a recovery copy if something older is there at the next opening. Whiteboards are kept the same way, and data tables as they are left (`table_left`, `table_opened`) |
+| A save by the command line or an agent | A recovery copy of the text when any of it is taken out; the command prints where |
+| Links rewritten by a move, a page back from the trash, a title typed in the sidebar | Only the links or the title change, and only over what was read; undo of the move writes them back |
+| Properties written from a folder's table | Only those lines change; the table's own undo |
+| Converting to Markdown or back | The old file goes to the trash |
+| A cloud sync that takes text away with no conflict | A recovery copy of what was here, also when it was saved a moment ago and never synced, and when the other device removed the file (unless its text is elsewhere in the library: moved, or in the trash) |
+| Both sides of a cloud conflict | A conflict record, always. "The later write wins" is gone: it relied on history for the side that lost |
 | Taking back a lint or a link rewrite | Diff first, then one undo step. After the app closes, only OneDrive's own version history can bring the old text back |
 
-### 3.2 What phase 0 built so far
+### 3.2 What phase 0 built
 
 - **Quiet's own files (F2, D1).** `library_paths::quiet_dir` is the one place that says where they are: `<library>/.quiet/`, or for a library in a vault `<app data>/quiet-md/vaults/<id>/`, the pictures waiting in `.assets/` with them. `place`, `source_in` and `name_in` take a path as a page writes it there and back. The folder is found again when the vault is renamed, by Quiet or by hand (`vault.json`: its path, and which folder on the disk). A folder is taken only when `vault.json` names this path, by any spelling or through a link, and the folder on the disk is not seen to be another one; so a new vault where a renamed one was gets a folder of its own. A vault folder deleted and made again at the same path counts as new too: what Quiet knew of the old one stays on the disk but is not shown. A `.quiet/` the vault already has is copied once, on the first opening, without its history, and never read, changed or removed afterwards. What a folder is gets decided when it is opened, so one that becomes a vault while it is open changes over the next time. A page goes to the trash and back between two disks (`store/across.rs`, `move_entry`): copied, put in place whole, then removed.
 - **Conflicts (F3).** Every save that meets a change to the same blocks writes a conflict record, whoever changed the file and whoever saves; before, a change by a program Quiet does not know was dropped when the save did not say it was a window's. The record is written before the file is: no record, no write. A page edited inside another one shows the bars and settles them there.
@@ -262,7 +273,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Concurrent edits | The file is changed before the save, during the merge, and just before the rename; the same block and another block; the source is deleted or renamed. No text is lost: each version is in the file, a conflict record or a recovery copy. Also: the write after a save's look, a failure after the swap, a pick racing a write, a leftover backup, and records after a rename (`store/vault_tests.rs`) |
 | Broken reads | A note emptied, cut to half, locked, or not downloaded, while open, while edited and while closed: never saved over, and the text can be recovered. An ordinary section deletion does not set off the guard, but leaves a copy. An older version put back; a note read or written by the command line; an emptied file accepted once, then emptied again |
 | Vault identity | A vault renamed, a new one at its old path, a link left there: each has its own metadata and trash. The case-only rename on Windows needs a check by hand |
-| History removed | After edits, saves, conflicts, renames and deletions, no `history/` or `objects/` folder exists; cloud sync's own tests still pass; the guides no longer mention it |
+| History removed | After edits, saves, conflicts, renames, moves, deletions and restores, no `history/` or `objects/` folder exists, in a plain library or a vault (`no_library_keeps_a_history`); what an older build left is untouched; cloud sync's own tests still pass; the guides no longer mention it |
 | Rename | Links in headings, aliases, anchors and embeds follow; undo restores every byte |
 | Daily note | Present, missing, appearing during a draft, midnight, month change; scrolling the stream changes no file and never moves the editable day |
 | Attachments | Name clash, characters Windows does not allow, two files at once, docx and image |
