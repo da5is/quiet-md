@@ -33,7 +33,7 @@ The checks come in three tiers (`scripts/check.py` picks what to run from the fi
 ```sh
 scripts/check.sh --dev [FILTER]   # while working: clippy, plus the tests whose names contain FILTER; seconds to a minute once warm
 scripts/check.sh                  # before pushing to main (the maintainer's pre-push hook runs it): clippy with zero warnings, tests and guide checks for what changed; one to two minutes
-scripts/check.sh --full           # before a release (CI runs it too): every test and both clippy passes in release, the web build, FDL_FUZZ_SEEDS=2000 random_edits
+scripts/check.sh --full           # before a release (CI runs it too): every test and both clippy passes in release, the web build (not on CI), FDL_FUZZ_SEEDS=2000 random_edits
 ```
 
 The first two build in the `quick` profile (Cargo.toml: the workspace at opt-level 1 and incremental, dependencies optimised) into `target/quick`. Only Markdown, `docs/` or `site/` changed: no Rust is built; only `cloud/`: its `npm test`. What the push tier leaves out (the release profile, clippy without `devtools`, Rust when no Rust changed) the nightly full CI covers; a red nightly is fixed first. After changes to the editing engine, run more random seeds with `FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits`.
@@ -46,9 +46,10 @@ Create commits only when the user explicitly requests one.
 
 ## CI
 
-- A push to main runs only the quick job: clippy for Linux, for the Windows cfg and for the website's wasm32 build (`clippy.toml` denies std calls that panic in a browser there). It takes a few minutes and builds no packages.
-- The full jobs (macOS tests, packages and self-test; Windows installer; Linux build and checks) run every night at 07:00 UTC, skipped when main has not moved. Pull requests still run them in full.
-- Before a release, or whenever you need it, run the full jobs by hand: `gh workflow run ci.yml --ref main` (workflow_dispatch).
+- This fork builds for Windows only: CI has no macOS, Linux, web, Android, iOS or AUR jobs. The code and packaging scripts for those systems stay, so upstream's changes still merge, but nothing here checks them.
+- A push to main runs only the quick job: clippy for the Windows cfg. It takes a few minutes and builds no packages.
+- The full job (Windows tests, x64 packages and self-test) runs every night at 07:00 UTC, skipped when main has not moved. Pull requests still run it in full.
+- Before a release, or whenever you need it, run the full job by hand: `gh workflow run ci.yml --ref main` (workflow_dispatch).
 - `windows.yml` builds and self-tests Windows packages by hand only, ARM64 unless told otherwise: `gh workflow run windows.yml --ref <branch> -f arch=arm64` (`x64`, `both`).
 - An agent loop on the maintainer's side follows up the nightly result and prepares fixes on `fix/nightly-<date>` branches.
 

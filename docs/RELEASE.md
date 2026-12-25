@@ -4,6 +4,8 @@ The whole path from a commit on main to a published version, in order. A release
 
 Secrets (signing identities, notary and API keys, the minisign key's password, OAuth client secrets) never appear in this file, in the repository or in a log. They live in the maintainer's keychain and are piped into the commands that need them; the maintainer's own values (key ids, machine names, keychain item names) are in their local notes, not here.
 
+**This fork releases Windows packages only** (steps 5, 7 and 8). Its CI no longer builds the macOS, Linux, Android, web or AUR ones; what is said about them below describes upstream's releases.
+
 ## 0. What a release contains
 
 | Platform | Package | Built where |

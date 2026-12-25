@@ -56,7 +56,7 @@ FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits   # more
 
 To run the checks on every commit: `git config core.hooksPath scripts/hooks`.
 
-CI runs the full checks (tests, packages and self-tests on macOS, Windows and Linux) on every pull request. Pushes to main run only a quick clippy job; the full set runs nightly.
+CI builds for Windows only: it runs the full checks (tests, packages and self-test) there on every pull request. Pushes to main run only a quick clippy job; the full set runs nightly.
 
 ## Documentation
 

@@ -1,11 +1,11 @@
 name: CI
 
-# Pushes to main run only the quick job (clippy for Linux, the Windows cfg and the web build, a few
-# minutes). The full jobs (tests, packages, self-tests on macOS, Windows and Linux)
-# run on pull requests, every night and on workflow_dispatch (run it before a release).
+# Windows is the only system this fork builds for. Pushes to main run only the quick job (clippy for the
+# Windows cfg, a few minutes). The full job (tests, x64 packages, self-test on Windows)
+# runs on pull requests, every night and on workflow_dispatch (run it before a release).
 on:
   push:
-    # check/*: a branch pushed there gets the quick job alone, to lint the other systems before it goes to main.
+    # check/*: a branch pushed there gets the quick job alone, to lint it before it goes to main.
     branches: [main, 'check/**']
     # Docs-only pushes skip CI. Pull requests run all required check jobs,
     # but skip expensive compilation and packaging if only docs/site files changed.
@@ -29,59 +29,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
+  # Type-checks the cfg(windows) code without a Windows runner; it never links.
   quick:
-    # GitHub appends the matrix values: "quick (Linux clippy, …)"; a skipped run shows just "quick".
     name: quick
     if: github.event_name == 'push'
-    runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
-    # The iOS entry needs a macOS runner, which GitHub sometimes can't give ("not acquired by Runner … capacity",
-    # three pushes in a row on 12-15): that is no failure of the code, so it doesn't turn main red. Its result still
-    # shows here when it runs, and the nightly macOS job checks the same target in full.
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux clippy
-            target: x86_64-unknown-linux-gnu
-          # Type-checks the cfg(windows) code without a Windows runner; it never links.
-          - name: Windows cfg clippy
-            target: x86_64-pc-windows-gnu
-          # The website's demo builds the app for wasm32 (web/README.md); what only the desktop uses is cfg'd
-          # out of it, and clippy.toml's panicking std calls are denied in source for wasm32.
-          - name: Web wasm32 clippy
-            target: wasm32-unknown-unknown
-          # The Android app (packaging/android): the cfg(target_os = "android") code and vendor/gpui_android.
-          - name: Android clippy
-            target: aarch64-linux-android
-          # The iOS app (packaging/ios): the cfg(target_os = "ios") code, for the simulator. The C dependencies
-          # need Xcode's iOS SDK, so this one runs on macOS; it only lints, no app is built.
-          - name: iOS clippy
-            target: aarch64-apple-ios-sim
-            os: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install dependencies
         run: |
-          if [ "${{ matrix.target }}" = aarch64-apple-ios-sim ]; then rustup target add aarch64-apple-ios-sim; exit; fi
           sudo apt-get update
-          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then :
-          elif [ "${{ matrix.target }}" = aarch64-linux-android ]; then sudo apt-get install -y zsh
-          elif [ "${{ matrix.target }}" = x86_64-pc-windows-gnu ]; then sudo apt-get install -y gcc-mingw-w64-x86-64
-          else sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev; fi
-          rustup target add ${{ matrix.target }}
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: quick-${{ matrix.target }}
+          key: quick-x86_64-pc-windows-gnu
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The layering (docs/ARCHITECTURE.md, Layering): seconds, no build, so once, on the Linux entry.
+      # The layering (docs/ARCHITECTURE.md, Layering): seconds, no build.
       - name: Layering (DSM)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: python3 tools/dsm/dsm.py --check
 
       # Debug profile: only type-checks and lints, so it is much faster than check.py --full's release clippy.
@@ -90,17 +60,10 @@ jobs:
           # mingw on 22.04 targets an old Windows by default; sqlite needs Vista+ APIs (GetTickCount64).
           CFLAGS_x86_64_pc_windows_gnu: -D_WIN32_WINNT=0x0A00
         run: |
-          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md -- -D warnings; exit; fi
-          if [ "${{ matrix.target }}" = aarch64-apple-ios-sim ]; then
-            IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings; exit
-          fi
-          if [ "${{ matrix.target }}" = aarch64-linux-android ]; then
-            zsh -c 'export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME; source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'; exit
-          fi
-          cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} -- -D warnings
-          cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} --features devtools -- -D warnings
+          cargo clippy --workspace --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+          cargo clippy --workspace --locked --all-targets --target x86_64-pc-windows-gnu --features devtools -- -D warnings
 
-  # Decides whether the full jobs run: always on PRs and manual runs; the nightly
+  # Decides whether the full job runs: always on PRs and manual runs; the nightly
   # skips when main has not moved since the last nightly that finished.
   gate:
     name: full run gate
@@ -125,130 +88,13 @@ jobs:
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
 
-  check:
-    name: test + clippy
-    needs: gate
-    if: needs.gate.outputs.full == 'true'
-    # Exercise AppKit and Metal on macOS; Windows checks run separately.
-    runs-on: macos-15
-    # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
-    # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
-    timeout-minutes: 180
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check for code changes
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
-            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)' && ! echo "$CHANGED" | grep -q '^skills/'; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Only docs/site/markdown changed; skipping build."
-            fi
-          fi
-
-      # rust-toolchain.toml pins the channel and asks for clippy; rustup
-      # installs both here, so local and CI use the same compiler.
-      - name: Install toolchain
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          rustup component add clippy
-          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.filter.outputs.skip != 'true'
-        with:
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          env-vars: MACOSX_DEPLOYMENT_TARGET
-
-      - name: Build application
-        if: steps.filter.outputs.skip != 'true'
-        run: cargo build --release --locked
-
-      - name: Tests, bundled guides and clippy
-        if: steps.filter.outputs.skip != 'true'
-        run: scripts/check.sh --full
-
-      # The iOS app's code (packaging/ios), for the simulator: lint only, no app (the quick job does the same on pushes).
-      - name: Clippy (iOS simulator)
-        if: steps.filter.outputs.skip != 'true'
-        run: IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings
-
-      # Three devices syncing through a bad network, many more seeds than check.sh's four
-      # (docs/testing/cloud-sync-matrix.md).
-      - name: Sync fuzz (multi-device, faulty network)
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          FDL_FUZZ_SEEDS: "200"
-        run: cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
-
-      # Both packages share this ARM runner; do not allocate a second Mac job.
-      # Ad-hoc CI packages are for validation, not public distribution.
-      - name: Package Apple Silicon
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          SIGNING_IDENTITY: '-'
-        run: scripts/release.sh
-
-      - name: Cross-compile and package Intel
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          SIGNING_IDENTITY: '-'
-          MACOS_TARGET: x86_64-apple-darwin
-        run: scripts/release.sh
-
-      - name: Test Intel update validation under Rosetta
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          sudo softwareupdate --install-rosetta --agree-to-license
-          cargo test --release --locked --no-fail-fast --target x86_64-apple-darwin --bin quiet_md update::tests
-
-      # The packages as shipped, end to end (src/selftest.rs): unpacked into a
-      # path with spaces and CJK, each runs its built-in scenarios on a
-      # temporary library; Intel runs under Rosetta.
-      - name: Release self-test of both packages
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          status=0
-          for arch in arm64 x86_64; do
-            scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch" || status=1
-          done
-          exit $status
-
-      - name: Upload self-test reports
-        if: always() && steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: self-test-macos
-          path: |
-            self-test/
-            !self-test/**/文档库 Library/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload macOS validation packages
-        if: steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: macos-validation-packages
-          path: |
-            dist-release.*/quiet-md-*-macos-*-unsigned.zip
-            dist-release.*/quiet-md-*-macos-*-unsigned.zip.sha256
-          if-no-files-found: error
-          retention-days: 7
-
   windows-build:
     name: Windows x64 build
     needs: gate
     if: needs.gate.outputs.full == 'true'
     runs-on: windows-2022
-    timeout-minutes: 75
+    # The build, tests and packaging take 60 to 75 minutes, and the sync fuzz comes on top.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -290,6 +136,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
           & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
+          # Three devices syncing through a bad network, many more seeds than check.py's four
+          # (docs/testing/cloud-sync-matrix.md).
+          $env:FDL_FUZZ_SEEDS = '200'
+          & cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
+          if ($LASTEXITCODE -ne 0) { throw 'Sync fuzz failed' }
+          Remove-Item Env:FDL_FUZZ_SEEDS
           & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
 
@@ -325,219 +177,5 @@ jobs:
             dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe.sha256
             dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip
             dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-  linux-build:
-    name: Linux x64 build + checks
-    needs: gate
-    if: needs.gate.outputs.full == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
-    env:
-      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
-      # The commit a crash report names (src/crash.rs).
-      QUIET_COMMIT: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check for code changes
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
-            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)' && ! echo "$CHANGED" | grep -q '^skills/'; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Only docs/site/markdown changed; skipping build."
-            fi
-          fi
-
-      - name: Install dependencies
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev python3 imagemagick fonts-noto-core fonts-noto-cjk zsync
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.filter.outputs.skip != 'true'
-        with:
-          cache-on-failure: true
-
-      - name: Build application
-        if: steps.filter.outputs.skip != 'true'
-        run: cargo build --release --locked
-
-      - name: Install clippy
-        if: steps.filter.outputs.skip != 'true'
-        # check.py lints the website's wasm32 build (web/README.md) when the target is installed.
-        run: rustup component add clippy && rustup target add wasm32-unknown-unknown
-
-      - name: Tests, bundled guides and clippy
-        if: steps.filter.outputs.skip != 'true'
-        run: python3 scripts/check.py --full
-
-      # The website's demo and the web client (web/README.md) build the app and the sync worker for wasm32; type-check it so it can't break unnoticed.
-      - name: Web (wasm32) check
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo check --locked --target wasm32-unknown-unknown --bin quiet_md
-          cargo check --locked --target wasm32-unknown-unknown -p quiet_web_sync
-
-      - name: Verify Linux package
-        if: steps.filter.outputs.skip != 'true'
-        run: scripts/package-linux.sh
-
-      - name: Build and inspect AppImage
-        if: steps.filter.outputs.skip != 'true'
-        run: scripts/package-appimage.sh
-
-      - name: Upload Linux packages
-        if: steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: linux-x86_64-packages
-          path: dist/linux/*
-          if-no-files-found: error
-          retention-days: 14
-
-      # The AppImage's binary with its symbol files, for scripts/upload-symbols.sh <version> linux-x86_64
-      # at a release (crash reports' stacks, src/crash.rs); never published.
-      - name: Upload Linux debug symbols
-        if: steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: linux-x86_64-symbols
-          path: |
-            target/dist/quiet_md
-            target/dist/quiet_md.dwp
-          if-no-files-found: warn
-          retention-days: 30
-
-      # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
-      # failure here never holds a release's AppImage back.
-      - name: Build and install .deb
-        if: steps.filter.outputs.skip != 'true'
-        run: scripts/package-deb.sh
-
-      - name: Upload .deb
-        if: steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: linux-x86_64-deb
-          path: dist/linux/*.deb*
-          if-no-files-found: error
-          retention-days: 14
-
-  # The web build for Quiet in an agent's side panel (web/build.sh), checked to build: it is published on
-  # its own (scripts/publish-web-panel.sh), not packaged. wasm-bindgen-cli of Cargo.lock's version and
-  # binaryen's wasm-opt, as web/build.sh wants them.
-  web-panel:
-    name: Web build (agent panel)
-    needs: gate
-    if: needs.gate.outputs.full == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
-
-      - name: Build
-        run: |
-          sudo apt-get update && sudo apt-get install -y zsh
-          rustup target add wasm32-unknown-unknown
-          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
-          cargo install --locked wasm-bindgen-cli --version "$v" --root "$HOME/.local/wasm-bindgen-$v"
-          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
-          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
-          PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH" zsh web/build.sh "$RUNNER_TEMP/web-panel"
-          rm -rf "$RUNNER_TEMP/web-panel/libraries" "$RUNNER_TEMP/web-panel/index.html"
-
-      - name: Upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: web-panel
-          path: ${{ runner.temp }}/web-panel
-          if-no-files-found: error
-          retention-days: 14
-
-  # The Android app (packaging/android, docs/design/android.md): the Rust library for arm64 and the
-  # APK around it, unsigned (debug-signed); release APKs are signed on the maintainer's machine
-  # (packaging/android/apk.sh). The APK is kept as an artifact for testing on a phone or emulator.
-  android-build:
-    name: Android build
-    needs: gate
-    if: needs.gate.outputs.full == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.
-    env:
-      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
-      # The commit a crash report names (src/crash.rs).
-      QUIET_COMMIT: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check for code changes
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
-            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)'; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Only docs/site/markdown changed; skipping build."
-            fi
-          fi
-
-      - name: Install toolchains
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          sudo apt-get update && sudo apt-get install -y zsh
-          rustup target add aarch64-linux-android
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "platforms;android-36" "build-tools;36.0.0" > /dev/null
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: steps.filter.outputs.skip != 'true'
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.filter.outputs.skip != 'true'
-        with:
-          key: android
-          cache-on-failure: true
-
-      - name: Clippy (Android)
-        if: steps.filter.outputs.skip != 'true'
-        run: zsh -c 'source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'
-
-      - name: Rust library
-        if: steps.filter.outputs.skip != 'true'
-        run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
-
-      - name: APK
-        if: steps.filter.outputs.skip != 'true'
-        run: |
-          cd packaging/android && ./gradlew --no-daemon -q assembleDebug
-          f=app/build/outputs/apk/debug/app-debug.apk
-          "$ANDROID_HOME"/build-tools/36.0.0/zipalign -c -P 16 4 $f
-          ls -l $f
-
-      - name: Upload APK
-        if: steps.filter.outputs.skip != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: android-arm64-debug-apk
-          path: packaging/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

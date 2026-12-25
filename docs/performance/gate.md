@@ -1,5 +1,7 @@
 # Performance gate
 
+This is upstream's gate: this fork's CI builds for Windows only, so it makes no macOS package for it to measure.
+
 Every night the macOS package that CI built from main is measured on a Mac kept for UI runs, and
 compared with [tools/perf/baseline.json](../../tools/perf/baseline.json). The result is posted on the
 commit as the `perf/nightly` status: red when a metric got worse than its tolerance allows. The same

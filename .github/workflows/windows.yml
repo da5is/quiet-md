@@ -28,7 +28,7 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x64"]' || format('["{0}"]', inputs.arch)) }}
     env:
-      # Google sign-in's desktop secret (signin.rs), as ci.yml's Linux job builds it in.
+      # Google sign-in's desktop secret (signin.rs).
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
       # The commit a crash report names (src/crash.rs).
       QUIET_COMMIT: ${{ github.sha }}

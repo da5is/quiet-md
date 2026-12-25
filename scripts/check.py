@@ -160,7 +160,7 @@ if args.dev is not None:
 if crates: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs)
 if guides: round_trips(profile, pkgs)
 guide_assets()
-# The web build's clippy (see --full); a push to main lints it on CI too, a few minutes later.
+# The web build's clippy (see --full); CI no longer lints it.
 if wasm and wasm_installed():
     if "quiet_md" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md", "--", "-D", "warnings")
     if "quiet_web_sync" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync", "--", "-D", "warnings")
