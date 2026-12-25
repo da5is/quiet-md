@@ -1,0 +1,10 @@
+{
+  "attachmentFolderPath": "attachments",
+  "newLinkFormat": "shortest",
+  "useMarkdownLinks": false,
+  "alwaysUpdateLinks": true,
+  "newFileLocation": "folder",
+  "newFileFolderPath": "topics",
+  "openBehavior": "daily",
+  "promptDelete": false
+}

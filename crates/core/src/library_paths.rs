@@ -11,6 +11,12 @@ pub const INTERNAL: &str = ".quiet";
 /// The hidden folder holding pasted and inserted images and attachments.
 pub const ASSETS: &str = ".assets";
 
+/// The folder an Obsidian vault keeps its settings in: what makes a folder a vault.
+pub const OBSIDIAN: &str = ".obsidian";
+
+/// The Obsidian vault `dir` is in: the nearest folder, itself or above, holding `.obsidian/`.
+pub fn vault_of(dir: &Path) -> Option<PathBuf> { dir.ancestors().find(|d| d.join(OBSIDIAN).fs_is_dir()).map(Path::to_path_buf) }
+
 /// The library this run uses once first launch has picked it.
 static ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 

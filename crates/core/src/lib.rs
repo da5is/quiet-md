@@ -90,5 +90,6 @@ pub mod api;
 pub mod writers;
 pub mod whiteboard;
 pub mod top_folders;
+pub mod vault;
 #[cfg(not(target_family = "wasm"))]
 pub mod zip_export;

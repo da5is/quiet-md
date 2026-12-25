@@ -13,7 +13,6 @@
 
 use super::*;
 use super::folder::Folder;
-use crate::vfs::PathExt as _;
 use std::path::{Path, PathBuf};
 
 /// A YAML value as `.base` files use it: block maps and lists, flow lists, quoted or plain scalars.
@@ -198,7 +197,7 @@ pub fn is_base_name(name: &str) -> bool { name.rsplit_once('.').is_some_and(|(st
 /// The vault a base at `path` is in: the nearest folder above it holding `.obsidian`, else its own folder.
 pub fn vault_of(path: &Path) -> PathBuf {
     let own = path.parent().unwrap_or(Path::new("")).to_path_buf();
-    own.ancestors().find(|d| d.join(".obsidian").fs_is_dir()).map(Path::to_path_buf).unwrap_or(own)
+    crate::library_paths::vault_of(&own).unwrap_or(own)
 }
 
 /// What opening the base at `path` shows: the folder whose pages are its rows (`folder_of` from its

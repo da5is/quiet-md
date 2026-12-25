@@ -73,8 +73,8 @@ pub type Tables = fn(&Path, &crate::table_model::TableRef) -> String;
 pub struct Attach {
     pub vault: PathBuf,
     folder: String,
-    wiki: bool,
-    format: String,
+    pub(crate) wiki: bool,
+    pub(crate) format: String,
     /// Obsidian shows a single line break as one (`strictLineBreaks` off, its default):
     /// a line of the file is what a paragraph is to Quiet.
     lines: bool,
@@ -1149,12 +1149,9 @@ const PICTURES: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 /// `root` (the folder being imported). What can't be found or shown
 /// (`![[page#heading]]`, a missing file, an svg) stays the text it was.
 pub fn wiki_images(blocks: &mut [Block], page_dir: &Path, root: Option<&Path>) {
-    let vault = page_dir.ancestors().find(|d| d.join(".obsidian").fs_is_dir()).or(root);
-    let attachments = vault.and_then(|v| {
-        let f = obsidian_setting(v, "attachmentFolderPath")?;
-        let f = f.as_str()?.trim_end_matches('/');
-        Some(match f.strip_prefix("./") { Some(r) => page_dir.join(r), None if f == "." => page_dir.to_path_buf(), None => v.join(f.trim_start_matches('/')) })
-    });
+    let near = crate::library_paths::vault_of(page_dir);
+    let vault = near.as_deref().or(root);
+    let attachments = vault.map(|v| Attach::of(v).folder(page_dir));
     let mut by_name: Option<std::sync::Arc<Names>> = None;
     wiki_walk(blocks, &mut |name| {
         if crate::paths::blocked_share(name) { return None }
@@ -1227,15 +1224,21 @@ pub fn wiki_page_embeds(blocks: &mut [Block]) {
 
 /// One of the settings Obsidian keeps for `vault` (`.obsidian/app.json`), as written there;
 /// None when the vault has no such file or the file does not set it.
-pub fn obsidian_setting(vault: &Path, key: &str) -> Option<serde_json::Value> {
-    let app: serde_json::Value = serde_json::from_slice(&crate::vfs::read(vault.join(".obsidian").join("app.json")).ok()?).ok()?;
-    app.get(key).cloned()
+pub fn obsidian_setting(vault: &Path, key: &str) -> Option<serde_json::Value> { obsidian_setting_in(vault, "app.json", key) }
+
+/// `obsidian_setting` from another of its files (`daily-notes.json`: a core plugin's). Never written
+/// to; one still only in the cloud is not fetched, and reads as not set.
+pub fn obsidian_setting_in(vault: &Path, file: &str, key: &str) -> Option<serde_json::Value> {
+    let path = vault.join(crate::library_paths::OBSIDIAN).join(file);
+    if crate::vfs::is_dataless(&path) { return None }
+    let set: serde_json::Value = serde_json::from_slice(&crate::vfs::read(path).ok()?).ok()?;
+    set.get(key).filter(|v| !v.is_null()).cloned()
 }
 
 /// Whether a new document in `dir` is best a Markdown file: the folder is in
 /// an Obsidian vault, or its own files are more Markdown than DocxXML.
 pub fn markdown_by_default(dir: &Path) -> bool {
-    if dir.ancestors().any(|d| d.join(".obsidian").fs_is_dir()) { return true }
+    if crate::library_paths::vault_of(dir).is_some() { return true }
     let (mut md, mut xml) = (0, 0);
     for e in crate::vfs::read_dir(dir).into_iter().flatten().flatten() {
         match e.path().extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).as_deref() { Some("md" | "markdown" | "mdown" | "mdx") => md += 1, Some("xml") => xml += 1, _ => {} }
@@ -1351,7 +1354,7 @@ pub fn wiki_parts(raw: &str) -> (&str, &str) {
 /// the folder it is in.
 pub fn wiki_vault(from: &Path, library: Option<&Path>, mounts: &[PathBuf]) -> PathBuf {
     let dir = from.parent().unwrap_or(from);
-    if let Some(v) = dir.ancestors().find(|d| d.join(".obsidian").fs_is_dir()) { return v.to_path_buf(); }
+    if let Some(v) = crate::library_paths::vault_of(dir) { return v }
     if let Some(m) = mounts.iter().filter(|m| from.starts_with(m)).max_by_key(|m| m.components().count()) { return m.clone(); }
     if let Some(lib) = library && let Ok(rel) = from.strip_prefix(lib) {
         let mut parts = rel.components();
