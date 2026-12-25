@@ -120,6 +120,7 @@ impl Editor {
                 EditorEvent::OpenDocAt(d, at, how) => cx.emit(EditorEvent::OpenDocAt(d.clone(), *at, *how)),
                 EditorEvent::OpenPath(p) => cx.emit(EditorEvent::OpenPath(p.clone())),
                 EditorEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
+                EditorEvent::CloudPick(record, keep) => super::linked::pick(&d, ed, record.clone(), *keep, cx),
                 EditorEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
                 _ => {}
             });

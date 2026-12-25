@@ -1,4 +1,5 @@
-//! A store on an Obsidian vault: Quiet's own files kept apart from it (docs/design/obsidian-vault.md, F2).
+//! A store on an Obsidian vault: Quiet's own files kept apart from it (docs/design/obsidian-vault.md, F2),
+//! and what no change may lose (F3, F9, F10, F11), each with 版本历史 off.
 use super::*;
 use crate::model::Block;
 
@@ -140,4 +141,250 @@ fn a_pasted_picture_waits_outside_the_vault() {
     assert!(all.len() == 2 && all[0] == "A.md" && all[1].starts_with("attachments/Pasted image "), "{all:?}");
     assert!(v.read("A.md").starts_with("a\n\n![[Pasted image "), "{}", v.read("A.md"));
     let _ = crate::vfs::remove_file(png);
+}
+
+// ------------------------------------------------------------ no text is lost, with no history to go back to
+
+/// A vault holding `Note.md`, open in an editor, 版本历史 off.
+fn open_note(name: &str, text: &str) -> (Vault, Store, String, Document) {
+    let v = Vault::new(name);
+    v.write("Note.md", text);
+    let mut s = v.open();
+    s.save_settings(&Settings { local_history: Some(false), ..s.settings() }).unwrap();
+    // (what was started before it was off)
+    crate::vfs::settle(&v.0);
+    s.clear_history().unwrap();
+    for d in ["history", "objects"] { let _ = crate::vfs::remove_dir_all(s.internal().join(d)); }
+    let id = id_of(&mut s, "Note.md");
+    let doc = s.load_for_edit(&id, false).unwrap();
+    (v, s, id, doc)
+}
+
+/// What the conflict records of `Note.md` keep of the other side.
+fn recorded(s: &Store) -> Vec<String> { crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), "Note.md").into_iter().map(|(_, c)| String::from_utf8(c.theirs).unwrap()).collect() }
+/// Every recovery copy made of the vault's pages.
+fn copies(s: &Store) -> Vec<String> {
+    let mut out: Vec<_> = crate::vfs::read_dir(crate::app_dirs::kept_about(&s.top_dir).join("recovery").join(s.key()).join("copies")).into_iter().flatten().flatten().map(|e| crate::vfs::read_to_string(e.path()).unwrap()).collect();
+    out.sort();
+    out
+}
+fn none_kept_by_history(v: &Vault, s: &Store, id: &str) {
+    let has = |sub: &str| s.internal().join(sub).fs_exists();
+    assert!(s.versions(id).is_empty() && !has("history") && !has("objects") && !v.0.join(".quiet").exists());
+}
+
+/// A page edited inside another (`linked.rs`) saves through `save_editor`: the same paragraph changed
+/// by Obsidian meanwhile is in a conflict record, never only gone (F3).
+#[test]
+fn an_edit_in_place_never_silently_wins_a_conflict() {
+    use crate::remote::cloud::conflict::{self, Pick};
+    let (v, mut s, id, mut doc) = open_note("in-place", "first\n\nsecond\n");
+    v.write("Note.md", "first, as Obsidian has it\n\nsecond\n");
+    doc.blocks[0].text = crate::model::RichText::plain("first, typed here");
+    s.save_editor(&id, &doc).unwrap();
+    assert_eq!(v.read("Note.md"), "first, typed here\n\nsecond\n");
+    assert_eq!(recorded(&s), ["first, as Obsidian has it\n\nsecond\n"]);
+    let (file, c) = conflict::load(&local_data_dir(), s.key(), "Note.md").remove(0);
+    assert!(c.outside && c.regions.len() == 1);
+    let taken = String::from_utf8(conflict::apply(v.read("Note.md").as_bytes(), &c, Pick::Theirs).unwrap()).unwrap();
+    assert_eq!(taken, "first, as Obsidian has it\n\nsecond\n");
+    assert_eq!(s.take_outside_merge(&id).unwrap().conflicts, 1, "the page is told to show its bar");
+    none_kept_by_history(&v, &s, &id);
+    conflict::resolve(&file).unwrap();
+}
+
+fn long_note() -> String { (0..24).map(|i| format!("paragraph {i}\n\n")).collect::<String>() + "last\n" }
+
+/// Emptied, or cut to a few of its paragraphs, a page's file is not what the editor goes on from (F10): not
+/// while it is shown and unchanged, nor when it has edits to save.
+#[test]
+fn a_page_cut_short_outside_is_not_taken_in() {
+    for cut in ["", "\n", "paragraph 0\n\npar"] {
+        let long = long_note();
+        let (v, mut s, id, mut doc) = open_note("cut", &long);
+        v.write("Note.md", cut);
+        assert!(s.refresh_external(&id).is_err(), "{cut:?}: taken in by a clean editor");
+        doc.blocks[3].text = crate::model::RichText::plain("typed here");
+        assert!(s.save_editor(&id, &doc).is_err(), "{cut:?}: merged into the edits");
+        assert_eq!(v.read("Note.md"), cut);
+        assert_eq!(copies(&s), vec![long.clone()], "{cut:?}: what it held is kept");
+        // whole again: the edits are saved over it as ever, and nothing is left to ask
+        v.write("Note.md", &long);
+        s.save_editor(&id, &doc).unwrap();
+        assert_eq!(v.read("Note.md"), long.replace("paragraph 3\n", "typed here\n"));
+        assert!(copies(&s).is_empty());
+        none_kept_by_history(&v, &s, &id);
+    }
+}
+
+/// Cut short while it was closed: opened, it shows what it was when last seen here.
+#[test]
+fn a_page_cut_short_while_closed_opens_as_it_was() {
+    let long = long_note();
+    let (v, s, id, _) = open_note("cut-closed", &long);
+    s.forget_loaded(&id);
+    drop(s);
+    v.write("Note.md", "paragraph 0\n");
+    let s = v.open();
+    let doc = s.load_for_edit(&id, false).unwrap();
+    assert_eq!(doc.blocks.iter().filter(|b| !b.text.is_empty()).count(), 25);
+    assert_eq!((copies(&s), v.read("Note.md").as_str()), (vec![long], "paragraph 0\n"));
+}
+
+/// What the owner deletes here is a deletion, however much: saved, and no question on the next opening. So is an
+/// ordinary one outside (F10).
+#[test]
+fn deleting_most_of_a_page_is_the_owners_to_do() {
+    let (v, mut s, id, mut doc) = open_note("deleted-here", &long_note());
+    doc.blocks.truncate(1);
+    s.save_editor(&id, &doc).unwrap();
+    assert_eq!(v.read("Note.md"), "paragraph 0\n");
+    assert!(s.refresh_external(&id).unwrap().is_none());
+    s.forget_loaded(&id);
+    drop(s);
+    let mut s = v.open();
+    let mut doc = s.load_for_edit(&id, false).unwrap();
+    assert_eq!(doc.blocks[0].text.text, "paragraph 0");
+    doc.blocks = vec![Block::text("")];
+    s.save_editor(&id, &doc).unwrap();
+    assert_eq!(v.read("Note.md").trim(), "");
+    assert!(s.refresh_external(&id).unwrap().is_none() && copies(&s).is_empty());
+    // outside: a section gone
+    let (v, s, id, _) = open_note("deleted-outside", &long_note());
+    v.write("Note.md", &(0..12).map(|i| format!("paragraph {i}\n\n")).collect::<String>());
+    assert!(s.refresh_external(&id).unwrap().is_some() && copies(&s).is_empty());
+}
+
+/// A file that is there and can't be read is never taken for none (F11): not by a page's save with nothing to
+/// compare it with, not for its front matter, not by the metadata's own writes.
+#[test]
+fn a_file_that_cannot_be_read_is_not_written_over() {
+    let v = Vault::new("unreadable");
+    // (not text: as unreadable as a locked one, and so for root too)
+    let bytes = b"---\ntags: [a]\n---\nas it was \xff\xfe\n";
+    crate::vfs::write(v.0.join("Note.md"), bytes).unwrap();
+    let mut s = v.open();
+    let id = id_of(&mut s, "Note.md");
+    let doc = Document { title: crate::model::RichText::plain("Note"), blocks: vec![Block::text("written blind")], ..Default::default() };
+    assert!(s.save(&id, &doc).is_err());
+    assert!(crate::vfs::read(v.0.join("Note.md")).unwrap() == bytes);
+    // one there and unreadable (a folder of its name reads as an error on every system)
+    let json = v.0.join("x.json");
+    crate::vfs::create_dir_all(&json).unwrap();
+    assert!(save_json(&json, &1).is_err() && json.fs_is_dir());
+}
+
+/// Another program writes just as a save is putting the file in place (F9). Before the last look: the two are
+/// merged, or the clash recorded, from what it wrote. Between that and the swap (which keeps the file it
+/// replaces, as ReplaceFileW does): what it wrote is a conflict record. In both, by the window's save and by a job's.
+#[test]
+fn a_write_landing_during_a_save_is_never_lost() {
+    use crate::disk::{BEFORE_CHECK, BEFORE_SWAP};
+    let outside = |text: &'static str| -> Box<dyn FnOnce(&Path)> { Box::new(move |p: &Path| std::fs::write(p, text).unwrap()) };
+    let typed = |doc: &Document, i: usize, t: &str| { let mut d = doc.clone(); d.blocks[i].text = crate::model::RichText::plain(t); d };
+    for job in [false, true] {
+        let (v, mut s, id, doc) = open_note("late", "one\n\ntwo\n");
+        // (a job takes a page this library wrote last)
+        s.save_editor(&id, &typed(&doc, 0, "one here")).unwrap();
+        let save = |s: &mut Store, d: Document| {
+            if job {
+                let e = d.clone();
+                let mut j = s.save_job(&id, move || Some(e)).unwrap();
+                j.prepare();
+                assert!(s.save_job_ready(&mut j));
+                if s.save_done(j.run()).unwrap().is_some() { return }
+            }
+            s.save_editor(&id, &d).unwrap();
+        };
+        // before the last look: another paragraph, merged
+        BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(outside("one here\n\ntwo, outside\n")));
+        save(&mut s, typed(&doc, 0, "one again"));
+        assert_eq!(v.read("Note.md"), "one again\n\ntwo, outside\n", "{job}");
+        assert!(recorded(&s).is_empty());
+        let merged = s.take_outside_merge(&id).unwrap();
+        assert!(merged.conflicts == 0 && merged.doc.is_some());
+        // … the same one, recorded
+        let doc = s.load_for_edit(&id, false).unwrap();
+        s.save_editor(&id, &typed(&doc, 0, "one more")).unwrap();
+        BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(outside("one outside\n\ntwo, outside\n")));
+        save(&mut s, typed(&doc, 0, "one typed"));
+        assert_eq!(v.read("Note.md"), "one typed\n\ntwo, outside\n");
+        assert_eq!(recorded(&s), ["one outside\n\ntwo, outside\n"]);
+        s.take_outside_merge(&id).unwrap();
+        // after it: replaced, and in a record
+        BEFORE_SWAP.with(|h| *h.borrow_mut() = Some(outside("written at the last moment\n")));
+        save(&mut s, typed(&doc, 0, "one last"));
+        assert_eq!(v.read("Note.md"), "one last\n\ntwo, outside\n");
+        assert_eq!(recorded(&s), ["one outside\n\ntwo, outside\n", "written at the last moment\n"]);
+        let told = s.take_outside_merge(&id).unwrap();
+        assert!(told.conflicts == 1 && told.doc.is_none());
+        // nothing written meanwhile: nothing recorded
+        BEFORE_SWAP.with(|h| *h.borrow_mut() = Some(Box::new(|_| ())));
+        save(&mut s, typed(&doc, 0, "one quiet"));
+        assert!(recorded(&s).len() == 2 && s.take_outside_merge(&id).is_none());
+        assert_eq!(v.all(), ["Note.md"], "no backup is left behind");
+        none_kept_by_history(&v, &s, &id);
+    }
+}
+
+/// The file goes, or another program can't be told apart from none: the save fails and the edits stay the editor's.
+#[test]
+fn a_page_removed_during_a_save_is_not_made_again() {
+    let (v, mut s, id, mut doc) = open_note("gone", "one\n");
+    doc.blocks[0].text = crate::model::RichText::plain("typed");
+    crate::disk::BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(|p: &Path| std::fs::remove_file(p).unwrap())));
+    assert!(s.save_editor(&id, &doc).is_err());
+    assert!(v.all().is_empty());
+    s.keep_unsaved(&id, &doc).unwrap();
+    assert_eq!(copies(&s), ["typed\n"]);
+}
+
+/// The file stays cut short, and the owner answers (F10). Either way both texts are there afterwards.
+#[test]
+fn a_page_held_back_is_settled_either_way_with_both_texts_kept() {
+    let long = long_note();
+    let short = "paragraph 0\n";
+    for use_file in [true, false] {
+        for edited in [false, true] {
+            let (v, mut s, id, mut doc) = open_note("settle", &long);
+            if edited { doc.blocks[5].text = crate::model::RichText::plain("typed here"); }
+            let mine = if edited { long.replace("paragraph 5\n", "typed here\n") } else { long.clone() };
+            v.write("Note.md", short);
+            assert!(s.refresh_external(&id).unwrap_err().is::<Shrunk>());
+            let held = s.shrunk(&id).unwrap();
+            assert!(!held.stays() && held.text == short);
+            // changed again meanwhile: asked about anew, nothing done
+            v.write("Note.md", "");
+            assert!(s.settle_shrink(&id, &doc, use_file).is_err() && v.read("Note.md").is_empty());
+            v.write("Note.md", short);
+            let taken = s.settle_shrink(&id, &doc, use_file).unwrap();
+            assert_eq!(v.read("Note.md"), if use_file { short.to_string() } else { mine.clone() });
+            let mut all = copies(&s);
+            all.push(v.read("Note.md"));
+            for t in [short.to_string(), mine, long.clone()] { assert!(all.contains(&t), "use_file {use_file}, edited {edited}: {t:?} is gone"); }
+            assert_eq!(taken.is_some(), use_file);
+            assert!(s.shrunk(&id).is_none() && s.refresh_external(&id).unwrap().is_none());
+            // settled for good: the next opening shows the file
+            s.forget_loaded(&id);
+            drop(s);
+            let s = v.open();
+            assert_eq!(s.load_for_edit(&id, false).unwrap().blocks.len() > 5, !use_file);
+            none_kept_by_history(&v, &s, &id);
+        }
+    }
+}
+
+/// What a quitting app could not save waits in this computer's data for a vault: no page appears in it.
+#[test]
+fn an_unsaved_page_is_not_put_in_the_vault() {
+    let (v, s, id, doc) = open_note("quit", "one\n");
+    s.recover_later(&doc).unwrap();
+    drop(s);
+    let s = v.open();
+    assert_eq!(v.all(), ["Note.md"]);
+    assert!(s.warnings.len() == 1 && s.warnings[0].starts_with("上次退出时未保存的文档，副本在 "), "{:?}", s.warnings);
+    assert!(copies(&s).len() == 1 && copies(&s)[0].contains("one"));
+    drop(s);
+    assert!(v.open().warnings.is_empty(), "said once");
+    let _ = id;
 }

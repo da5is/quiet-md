@@ -64,7 +64,7 @@ fn on(cx: &mut Cx) -> OnAct {
 fn folder(key: &str, name: &str, state: SyncState) -> FolderSync { FolderSync { key: key.into(), name: name.into(), library: Some(format!("lib-{key}")), state, conflicts: 0 } }
 
 fn bar(place: conflict::Place, theirs: &str, places: usize) -> conflict::Bar {
-    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false, outside: false, stale: false }
+    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false, outside: false, stale: false, shrunk: false }
 }
 
 pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
@@ -141,7 +141,8 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("标题、图标或封面；一份记录有 3 处", conflict::bar_el("g-bar-3", &bar(conflict::Place::Head, "Weekly notes", 3), false, true, say(cx), |_, _| {}).w(px(640.))))
         .child(item("整个文件（不是文档，或没有共同的底）", conflict::bar_el("g-bar-4", &bar(conflict::Place::Whole, "", 1), false, true, say(cx), |_, _| {}).w(px(640.))))
         .child(item("反过来：这里已换成另一台的，折叠里是我的", conflict::bar_el("g-bar-5", &conflict::Bar { reverse: true, ..bar(blocks.clone(), "Ship the beta on Thursday.", 1) }, true, true, say(cx), |_, _| {}).w(px(640.))))
-        .child(item("编辑时 Agent 也改了同一段（保存时合并）", conflict::bar_el("g-bar-6", &conflict::Bar { outside: true, device: "Claude Code".into(), ..bar(blocks.clone(), "Ship the beta on Friday.", 1) }, false, true, say(cx), |_, _| {}).w(px(640.))));
+        .child(item("编辑时 Agent 也改了同一段（保存时合并）", conflict::bar_el("g-bar-6", &conflict::Bar { outside: true, device: "Claude Code".into(), ..bar(blocks.clone(), "Ship the beta on Friday.", 1) }, false, true, say(cx), |_, _| {}).w(px(640.))))
+        .child(item("文件在别处变空或少了大部分内容，没有载入", conflict::bar_el("g-bar-7", &conflict::Bar { outside: true, shrunk: true, ..bar(conflict::Place::Whole, "Weekly notes", 1) }, false, true, say(cx), |_, _| {}).w(px(640.))));
 
     let comps = row()
         .child(item("Progress 0 / 40% / 15%+5% / 100%", div().w(px(240.)).flex().flex_col().gap(px(12.)).child(Progress::new(0.)).child(Progress::new(0.4)).child(Progress::new(0.15).then(0.05)).child(Progress::new(1.))))

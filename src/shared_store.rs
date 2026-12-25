@@ -536,6 +536,8 @@ impl SharedStore {
     pub fn load(&self, id: &str) -> Result<Document> { self.on_res(id, |s| s.load(id)) }
     /// The file of `id` while it is still only in iCloud (#406).
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
+    /// `id`'s file emptied or cut down outside and held back (`Store::shrunk`).
+    pub fn shrunk(&self, id: &str) -> Option<crate::store::HeldBack> { self.on(id, |s| s.shrunk(id)).flatten() }
     pub fn loaded_html(&self, id: &str) -> Option<std::sync::Arc<str>> { self.on(id, |s| s.loaded_html(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
     pub fn preview_load(&self, id: &str) -> Option<crate::store::PreviewLoad> { self.on(id, |s| s.preview_load(id)).flatten() }
@@ -934,7 +936,8 @@ mod tests {
         s.with(Some(&inner), |st| st.save_editor_naming_later(&inner, &d)).unwrap();
         let m = s.with(Some(&inner), |st| Ok(st.take_outside_merge(&inner))).unwrap().expect("merged");
         assert_eq!(m.conflicts, 0);
-        assert!(m.doc.plain_text().contains('a') && m.doc.plain_text().contains('b'));
+        let text = m.doc.unwrap().plain_text();
+        assert!(text.contains('a') && text.contains('b'));
     }
     /// Two top-level folders come to hand out one id while the windows show the first (a file
     /// put in the second, found by the 2 s look's background listing): the rows stay one per page

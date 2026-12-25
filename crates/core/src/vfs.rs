@@ -55,6 +55,25 @@ pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> 
     crate::journal::saw(crate::journal::Op::Rename(from.to_path_buf(), to.to_path_buf()));
     Ok(())
 }
+/// `from` in the place of the file `to`, which is kept as `backup` (ReplaceFileW: `to` keeps its creation
+/// time, permissions and streams). When it fails `to` is as it was: the one failure that has already
+/// moved it away (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) is put right.
+#[cfg(windows)]
+pub fn replace_file(from: &Path, to: &Path, backup: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (a, b, c) = (wide(from), wide(to), wide(backup));
+    let marked = lock_flag(to);
+    if marked { set_lock_flag(to, false)?; }
+    // SAFETY: strings ending in a nul, alive for the call; the reserved arguments null.
+    let r = if unsafe { ReplaceFileW(b.as_ptr(), a.as_ptr(), c.as_ptr(), 0, std::ptr::null(), std::ptr::null()) } != 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    if r.is_err() && !to.fs_exists() && backup.fs_exists() { let _ = std::fs::rename(backup, to); }
+    if marked { let _ = set_lock_flag(to, true); }
+    r?;
+    crate::journal::saw(crate::journal::Op::Rename(from.to_path_buf(), to.to_path_buf()));
+    Ok(())
+}
 #[cfg(not(target_family = "wasm"))]
 pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
     let p = p.as_ref();

@@ -285,6 +285,7 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
     let sub = cx.subscribe_in(&editor, window, |v, _, ev: &EditorEvent, _, cx| match ev {
         EditorEvent::Changed => changed(v, cx),
         EditorEvent::Save => save(v, cx),
+        EditorEvent::CloudPick(record, keep) => if let Some(o) = &v.notes.open { crate::editor::linked::pick(&o.id, &o.editor, record.clone(), *keep, cx) },
         EditorEvent::OpenDoc(id, _) | EditorEvent::OpenDocAt(id, _, _) => { save(v, cx); cx.emit(TableEvent::OpenNote(id.clone())); }
         _ => {}
     });

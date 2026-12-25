@@ -19,7 +19,7 @@ use crate::app_dirs::{library_key, local_base};
 #[cfg(any(test, not(target_family = "wasm")))]
 use crate::app_dirs::local_data_dir;
 use crate::device::{Device, device};
-use crate::disk::{Flush, hold_dataless, in_cloud, not_written, placeholder_only, reread, unhold, write_atomic, write_atomic_then, write_atomic_with, write_cache};
+use crate::disk::{Flush, hold_dataless, in_cloud, not_written, placeholder_only, reread, unhold, write_atomic, write_atomic_with, write_cache};
 #[cfg(unix)]
 use crate::disk::sync_file;
 #[cfg(test)]
@@ -402,6 +402,12 @@ pub struct Store {
     /// An editor's save that found its file changed outside and merged the two
     /// (`save_editor_since`): the merged document, for the editor to take up.
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
+    /// Open pages whose file was emptied or cut down outside, not taken in (guard.rs), and the
+    /// texts (`text_hash`) the person said are right all the same.
+    shrunk: std::cell::RefCell<HashMap<String, guard::HeldBack>>,
+    shrunk_ok: std::cell::RefCell<HashMap<String, u64>>,
+    /// Opened by a tool beside the app (`open_for_tools`).
+    tools: bool,
     /// `Local::marked` as last read or written here (`None`: not read yet).
     marks: std::cell::RefCell<Option<std::collections::BTreeSet<String>>>,
     /// FORMAT 6: where this computer saw each page's file (`meta::Here`).
@@ -692,6 +698,8 @@ pub const COMMENTS: &str = "comments";
 mod folders;
 mod subdocs;
 mod across;
+mod guard;
+pub use guard::{HeldBack, Shrunk, SHRUNK_WAIT};
 #[cfg(test)]
 mod vault_tests;
 mod reid;
@@ -816,8 +824,9 @@ struct Local {
 /// A save that merged the editor's text with a change made outside (`Store::save_editor_since`).
 #[derive(Clone, Debug)]
 pub struct OutsideMerge {
-    /// What was written: both sides, the editor's where they clashed.
-    pub doc: Document,
+    /// What was written: both sides, the editor's where they clashed. None: what the editor has, and the other
+    /// side, written at the very moment of the save, is all in the conflict record.
+    pub doc: Option<Document>,
     /// How many places clashed (each has a bar from the conflict record).
     pub conflicts: usize,
     /// Who changed it outside: an agent's name, or 「另一个程序」.
@@ -963,7 +972,8 @@ fn save_json<T: Serialize>(path: &std::path::Path, v: &T) -> Result<()> {
     match crate::vfs::read(path) {
         Ok(old) if old == bytes => return Ok(()),
         Ok(old) => write_atomic(&with_suffix(path, ".bak"), &old)?,
-        Err(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     write_atomic(path, &bytes)
 }
@@ -1636,7 +1646,9 @@ impl Store {
             // nothing that would rewrite it (moving on, a new id) runs now.
             warnings.push(not_downloaded("format.json"));
         } else {
-            match crate::vfs::read(&marker).ok().and_then(|b| serde_json::from_slice::<FormatMarker>(&b).ok()) {
+            // (there and not readable for the moment, it isn't a new library: no marker of its own is written)
+            let read = match crate::vfs::read(&marker) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("reading {}", marker.display())), r => r.ok() };
+            match read.and_then(|b| serde_json::from_slice::<FormatMarker>(&b).ok()) {
                 Some(m) if m.format > FORMAT => anyhow::bail!("这个文档库由更新版本的 Quiet 创建，请升级后再打开"),
                 // Moved to the new layout; what was left of the old one is set aside.
                 Some(m) => {
@@ -1660,7 +1672,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -1708,6 +1720,7 @@ impl Store {
                 });
             }
         }
+        if recover { store.prune_copies(); }
         Ok(store)
     }
 
@@ -2022,7 +2035,7 @@ impl Store {
         let mine = crate::comment_sidecar::Sidecar::after(&seen, doc, now);
         let dir = self.comments_base().join(&self.me.id);
         let file = dir.join(format!("{id}.json"));
-        let old = crate::vfs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<crate::comment_sidecar::Sidecar>(&t).ok());
+        let old = crate::disk::text_if_there(&file)?.and_then(|t| serde_json::from_str::<crate::comment_sidecar::Sidecar>(&t).ok());
         // Unchanged but for stamps a field kept: nothing to write.
         let same = old.as_ref().is_some_and(|o| *o == mine);
         if !same {
@@ -2440,7 +2453,11 @@ impl Store {
     /// else reads the page meanwhile (not `shared`, no comments kept beside it).
     pub fn finish_markdown_load(&self, id: &str, read: ReadMarkdown, shared: bool, wait: bool) -> Result<(Document, Option<MarkdownRest>)> {
         anyhow::ensure!(self.index.contains_key(id) && self.path(id) == read.path, "文档在读取时被移动或删除了");
-        let ReadMarkdown { text, doc, rest, .. } = read;
+        let ReadMarkdown { mut text, mut doc, mut rest, .. } = read;
+        if !shared {
+            let opened = self.text_to_open(id, text.clone());
+            if opened != text { (doc, rest) = (crate::markdown::parse_file(&opened, &self.markdown_title(id), self.base(id).as_deref()), None); text = opened; }
+        }
         let (doc, rest) = match rest {
             Some(r) if wait || shared || !self.comment_files(id).is_empty() => (r.take(true).unwrap_or(doc), None),
             r => (doc, r),
@@ -3103,8 +3120,9 @@ impl Store {
             self.keep_version(&k, &text, true, false);
             kept = true;
             let path = match self.doc_file(&k) { Ok(p) => p, Err(_) => continue };
-            match write_atomic_then(&path, out.as_bytes(), false) {
-                Ok(()) => {
+            // (read before everything moved: a page changed outside since keeps that, its links as they were)
+            match crate::disk::write_over(&path, out.as_bytes(), Some(text.as_bytes()), false, Flush::Full).and_then(|d| guard::keep_late(d, &self.key, &self.record_path(&k), &out, &self.outside_author(&k))) {
+                Ok(_) => {
                     if let Some(dir) = path.parent() && !synced.iter().any(|d| d == dir) { synced.push(dir.to_path_buf()); }
                     // An open editor still holds the links as they were; its
                     // next save follows them (`follow_moved_links`).
@@ -3668,6 +3686,7 @@ impl Store {
     /// not hide external changes from an already open editor.
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> {
         let xml = self.read_doc_text(id)?;
+        let xml = if shared { xml } else { self.text_to_open(id, xml) };
         let doc = self.parse_doc(id, &xml)?;
         if !shared { self.loaded.borrow_mut().insert(id.to_string(), xml); self.written.borrow_mut().remove(id); }
         Ok(doc)
@@ -3684,9 +3703,13 @@ impl Store {
         // What a job is writing now is this library's own (`save_done` makes it the baseline).
         if self.saving(id) { return Ok(None) }
         let disk = self.read_doc_text(id)?;
-        if self.loaded.borrow().get(id).is_none_or(|base| base == &disk) { return Ok(None) }
+        let Some(base) = self.loaded.borrow().get(id).cloned() else { return Ok(None) };
+        if base == disk { self.not_shrunk(id); return Ok(None) }
         // An empty `.excalidraw` reads as an empty board: here it is a writer between truncating and writing.
         anyhow::ensure!(kind != DocKind::Board || !disk.trim().is_empty(), "画板文件是空的，可能正在写入");
+        // Emptied, or cut down to little of what it was (a sync service halfway through it): kept out, and looked
+        // at again; one that stays so is the person's to decide on (guard.rs).
+        self.guard_shrink(id, &base, &disk)?;
         // So does an empty DocxXML file as an empty page (a save never writes one), which a save would then keep (#488).
         anyhow::ensure!(self.is_markdown(id) || !disk.trim().is_empty(), "文档文件是空的，可能正在写入");
         let doc = self.parse_doc(id, &disk)?;
@@ -3694,7 +3717,9 @@ impl Store {
         // file cut short, would otherwise be all there is (#488). Another program saving as it
         // is typed in (a Markdown editor) adds one every five minutes, as a sitting here does.
         let taken = self.written.borrow_mut().insert(id.into(), false) == Some(false);
-        if let Some(base) = self.loaded.borrow_mut().insert(id.into(), disk) { self.keep_version(id, &base, !taken, true); }
+        self.remember_seen(id, &disk);
+        self.loaded.borrow_mut().insert(id.into(), disk);
+        self.keep_version(id, &base, !taken, true);
         Ok(Some(doc))
     }
 
@@ -3711,6 +3736,8 @@ impl Store {
     /// sync service putting an older copy back, another program) leaves it in 版本历史 (#488).
     pub fn forget_loaded(&self, id: &str) {
         let base = self.loaded.borrow_mut().remove(id);
+        // One held back is asked about again when the page is opened next; what was seen of it is kept as it was.
+        self.shrunk.borrow_mut().remove(id);
         if self.written.borrow_mut().remove(id) == Some(true) && let Some(t) = base { self.keep_version(id, &t, true, true); }
     }
 
@@ -3738,11 +3765,12 @@ impl Store {
         if budget { crate::versions::fit_budget(&base); }
     }
 
-    /// 放弃修改 (保存失败): the edits given up are kept as a version, never written to the file.
-    pub fn keep_unsaved(&self, id: &str, doc: &Document) {
+    /// 放弃修改 (保存失败): the edits given up are kept as a recovery copy, never written to the file.
+    pub fn keep_unsaved(&self, id: &str, doc: &Document) -> Result<()> {
         let disk = crate::vfs::read_to_string(self.path(id)).ok();
         let text = self.serialize_doc(id, doc, disk.as_deref());
-        if disk.as_deref() != Some(text.as_str()) { self.keep_version(id, &text, true, true); }
+        if disk.as_deref() != Some(text.as_str()) { self.keep_version(id, &text, true, true); self.keep_copy(id, &text)?; }
+        Ok(())
     }
 
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> {
@@ -3781,19 +3809,28 @@ impl Store {
     /// A live Markdown editor writes its current body even after an external save.
     pub fn save_editor(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.save_editor_since(id, doc, None) }
 
-    /// A live window can show the two versions and let the user resolve the conflict.
-    /// Non-interactive saves without an edit session keep the previous version in history.
-    pub fn save_editor_since(&mut self, id: &str, doc: &Document, since: Option<web_time::SystemTime>) -> Result<Meta> {
-        let interactive = since.is_some() || self.name_later.get().is_some();
+    /// `save_editor` of edits made since `since`. Whoever saves (a window, a page embedded in another,
+    /// the command line), a conflict is the person's to settle: the other side is always kept.
+    pub fn save_editor_since(&mut self, id: &str, doc: &Document, _since: Option<web_time::SystemTime>) -> Result<Meta> {
         let _lock = self.begin_write()?;
         self.ensure_unlocked(id)?;
         // Changed outside since the editor read it (an agent, a script, another app): neither side
         // is written over. The two are merged by block (`merge::merge3`, the read text the base);
         // where both changed the same blocks the editor's stay and a conflict record keeps theirs
-        // for the bar (用对方的 / 都保留); the text on disk is kept as a version, as is the base.
+        // for the bar (用对方的 / 都保留).
         // The editor takes up the merge from `take_outside_merge`.
-        if let Some(meta) = self.merge_outside(id, doc, interactive)? { return Ok(meta) }
-        if !self.is_markdown(id) { return self.save_now(id, doc) }
+        // Changed again while it was merged and written (`disk::Changed`): merged again from there.
+        let mut tries = 0;
+        loop {
+            match self.save_editor_once(id, doc) {
+                Err(e) if e.is::<crate::disk::Changed>() && tries < 4 => tries += 1,
+                r => return r,
+            }
+        }
+    }
+
+    fn save_editor_once(&mut self, id: &str, doc: &Document) -> Result<Meta> {
+        if let Some(meta) = self.merge_outside(id, doc)? { return Ok(meta) }
         let disk = self.read_doc_text(id)?;
         // No text it was read from: what is there now is, should it change before it is written.
         self.loaded.borrow_mut().entry(id.to_string()).or_insert_with(|| disk.clone());
@@ -3802,11 +3839,13 @@ impl Store {
     }
 
     /// `save_editor_since`'s merge, when the file changed outside since it was read.
-    fn merge_outside(&mut self, id: &str, doc: &Document, interactive: bool) -> Result<Option<Meta>> {
+    fn merge_outside(&mut self, id: &str, doc: &Document) -> Result<Option<Meta>> {
         if self.kind(id) != DocKind::Doc || self.is_read_only_file(id) { return Ok(None) }
         let Some(base) = self.loaded.borrow().get(id).cloned() else { return Ok(None) };
         let disk = self.read_doc_text(id)?;
-        if base == disk || self.serialize_doc(id, doc, Some(&disk)) == disk { return Ok(None) }
+        if base == disk || self.serialize_doc(id, doc, Some(&disk)) == disk { self.not_shrunk(id); return Ok(None) }
+        // Cut down, the file would take from the merge all it lost: neither is touched until that is settled.
+        self.guard_shrink(id, &base, &disk)?;
         // A truncated or unreadable external write cannot be safely merged.
         let b = self.parse_doc(id, &base)?;
         let t = self.parse_doc(id, &disk)?;
@@ -3818,30 +3857,26 @@ impl Store {
         self.loaded.borrow_mut().insert(id.to_string(), disk.clone());
         self.written.borrow_mut().insert(id.to_string(), false);
         let by = self.outside_author(id);
-        // A file watcher cannot rule out concurrent writes (#834). Keep the
-        // external text in history even if the conflict is subsequently dismissed.
-        let mut regions = regions;
-        if !regions.is_empty() && by == "另一个程序" {
-            self.record_previous(id, disk.as_bytes(), true);
-            if !interactive { regions.clear(); }
-        }
+        // The other side is kept first, in this computer's data: not kept, the file is not written
+        // over. A program nobody knows is no exception (#834: a file watcher cannot rule out two writing at once).
+        let kept = if regions.is_empty() || cfg!(target_family = "wasm") { Ok(None) } else {
+            let written = self.serialize_doc(id, &merged, Some(&disk));
+            self.keep_conflict(id, written.as_bytes(), disk.as_bytes(), &regions, &by).map(Some)
+        };
+        let kept = match kept { Ok(k) => k, Err(e) => { self.loaded.borrow_mut().insert(id.to_string(), base); return Err(e) } };
         let meta = match self.write_doc_against(id, &merged, Some(disk.clone()), false) {
             Ok(meta) => meta,
             Err(e) => {
                 // A retry still has to merge against the editor's original base.
                 self.loaded.borrow_mut().insert(id.to_string(), base);
+                // Not written over: the file has the other side still.
+                if let Some(k) = kept { let _ = crate::vfs::remove_file(k); }
                 return Err(e)
             }
         };
-        #[cfg(not(target_family = "wasm"))]
-        if !regions.is_empty() {
-            let rel = self.index.get(id).map(|m| m.rel.clone()).unwrap_or_default();
-            let written = crate::vfs::read(self.path(id)).unwrap_or_default();
-            let mut c = crate::conflict_record::from_found(&rel, &written, disk.as_bytes(), &regions, &by, crate::time::now_ms());
-            c.outside = true;
-            if let Err(e) = crate::conflict_record::save(&local_data_dir(), &self.key, &c) { self.warnings.push(format!("冲突记录 {rel}：{e}")); }
-        }
-        self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: merged, conflicts: regions.len(), by });
+        // (written into at the very moment too: that one's record is one more)
+        let late = self.outside.borrow().get(id).map_or(0, |m| m.conflicts);
+        self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: Some(merged), conflicts: regions.len() + late, by });
         Ok(Some(meta))
     }
 
@@ -3933,7 +3968,7 @@ impl Store {
             return Ok(m);
         }
         // Read without an editor's baseline too (a page renamed from the sidebar, the CLI): what it replaces is kept as a version.
-        let disk = crate::vfs::read_to_string(self.path(id)).ok();
+        let disk = self.text_to_replace(id)?;
         self.write_doc_against(id, doc, disk, false)
     }
 
@@ -3979,7 +4014,7 @@ impl Store {
                     self.copied.borrow_mut().entry(id.to_string()).or_default().insert(src.clone(), rel.clone());
                 }
             }
-            self.write_file(&self.doc_file(id)?, xml.as_bytes())?;
+            self.write_text_over(id, &xml, disk.as_deref())?;
             // The previous text is already in `disk`: a snapshot costs no
             // extra read. History is best-effort — it never fails the save.
             if let Some(previous) = disk.as_deref()
@@ -4185,10 +4220,10 @@ impl Store {
     }
 
     /// A Markdown document's front matter, as on disk.
-    pub fn front_matter_of(&self, id: &str) -> String {
-        if !self.is_markdown(id) { return String::new(); }
-        let text = crate::vfs::read_to_string(self.path(id)).unwrap_or_default();
-        crate::markdown::front_matter(text.trim_start_matches('\u{feff}')).0.to_string()
+    pub fn front_matter_of(&self, id: &str) -> Result<String> {
+        if !self.is_markdown(id) { return Ok(String::new()); }
+        let text = self.text_to_replace(id)?.unwrap_or_default();
+        Ok(crate::markdown::front_matter(text.trim_start_matches('\u{feff}')).0.to_string())
     }
 
     /// 文件夹表: page `id`'s file rewritten by `edit` (its properties, only their lines), as a
@@ -4198,11 +4233,10 @@ impl Store {
     pub fn rewrite_text(&mut self, id: &str, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
         if self.index.get(id).is_none_or(|m| m.folder.is_some()) { anyhow::bail!("no page {id}") }
         self.ensure_unlocked(id)?;
-        let path = self.doc_file(id)?;
-        let text = crate::vfs::read_to_string(&path)?;
+        let text = crate::vfs::read_to_string(self.doc_file(id)?)?;
         let Some(out) = edit(&text).filter(|o| *o != text) else { return Ok(false) };
         self.keep_version(id, &text, true, true);
-        write_atomic(&path, out.as_bytes())?;
+        self.write_text_over(id, &out, Some(&text))?;
         // its links and words as read are stale now; `list` reads it again
         self.parsed.remove(id);
         Ok(true)
@@ -6690,17 +6724,17 @@ mod tests {
         assert!(text.contains("typed") && text.contains("written outside"), "{text}");
         let m = s.take_outside_merge(&id).unwrap();
         assert_eq!(m.conflicts, 0);
-        assert!(m.doc.plain_text().contains("written outside"));
+        assert!(m.doc.unwrap().plain_text().contains("written outside"));
         // The merge is the new baseline: the next save is an ordinary one.
         assert!(s.refresh_external(&id).unwrap().is_none());
         assert!(s.take_outside_merge(&id).is_none());
     }
 
     /// Both changed the same paragraph, the other a program nobody knows (another Quiet on this
-    /// computer, an editor): one person's edits one after the other — the save, the later, keeps its
-    /// paragraph with no bar, and the text on disk before it is a version to take back.
+    /// computer, an editor): the save, the later, keeps its paragraph, and a record has the other's
+    /// for the bar, whoever saved.
     #[test]
-    fn a_clash_with_another_apps_save_goes_to_the_later_one() {
+    fn a_clash_with_another_apps_save_is_recorded() {
         let lib = Lib::new("outside-clash");
         let mut s = lib.open();
         let id = s.create_from(&Document { title: crate::model::RichText::plain("周报"), blocks: vec![crate::model::Block::text("第一段")], ..Default::default() }).unwrap();
@@ -6713,10 +6747,10 @@ mod tests {
         let text = crate::vfs::read_to_string(&path).unwrap();
         assert!(text.contains("我改的第一段") && !text.contains("Agent 改的第一段"));
         let m = s.take_outside_merge(&id).unwrap();
-        assert_eq!((m.conflicts, m.by.as_str()), (0, "另一个程序"));
+        assert_eq!((m.conflicts, m.by.as_str()), (1, "另一个程序"));
         let rel = s.index[&id].rel.clone();
-        assert!(crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), &rel).is_empty());
-        assert!(s.versions(&id).iter().any(|v| s.version_text(&id, &v.name).is_ok_and(|t| t.contains("Agent 改的第一段"))), "their text is a version");
+        let kept = crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), &rel);
+        assert!(kept.len() == 1 && kept[0].1.outside && kept[0].1.regions[0].theirs.contains("Agent 改的第一段"));
     }
 
     /// An agent (the CLI, which remembers itself as the file's last writer) changes a page open in
@@ -9361,7 +9395,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

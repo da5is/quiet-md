@@ -1650,7 +1650,7 @@ impl Editor {
         let mut cover = None;
         let content = match item {
             // a 嵌入's preview: its frame's header has the title
-            Item::Header if self.embedded => div().h(px(12.)).into_any_element(),
+            Item::Header if self.embedded => div().pt(px(12.)).children(self.cloud_bars_el(None, false, cx)).into_any_element(),
             Item::Header => {
                 // The page title above the document body.
                 let mut spec = TextSpec::body();

@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 /// records name it by another path.
 fn roots(store: &SharedStore, id: &str) -> Vec<(String, String)> {
     let Some(file) = store.file_path(id) else { return vec![] };
-    store.top_keys_dirs().into_iter().filter_map(|(k, dir)| file.strip_prefix(&dir).ok().map(|r| (k, r.to_string_lossy().replace('\\', "/")))).collect()
+    // a 本机文件's records are its library's, by its own path
+    let alone = store.local_path(id).and_then(|p| Some((store.with(Some(id), |s| Ok(s.key().to_string())).ok()?, p.to_string_lossy().into_owned())));
+    alone.into_iter().chain(store.top_keys_dirs().into_iter().filter_map(|(k, dir)| file.strip_prefix(&dir).ok().map(|r| (k, r.to_string_lossy().replace('\\', "/"))))).collect()
 }
 
 /// How many records the folders holding `id`'s file have: the bars are read again when it moves.
@@ -49,13 +51,58 @@ pub fn resolve_local(store: &SharedStore, record: &Path, keep: Keep) -> bool {
     // the sync's and Feishu's own records may sit in the same data: those go to their runtime
     if !c.outside { return false }
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
-    use fdl_core::remote::engine::Folder;
-    let folder = fdl_core::remote::engine::Dir(dir);
-    let current = folder.read(&c.path).unwrap_or_default();
-    if let Some(bytes) = conflict::apply(&current, &c, pick) && let Err(e) = folder.write(&c.path, &bytes) {
-        crate::logging::write(&format!("conflict: writing {}: {e:#}", c.path));
+    // (a 本机文件's path is its own)
+    let own = Path::new(&c.path);
+    let (dir, name) = if own.is_absolute() { (own.parent().map(Path::to_path_buf).unwrap_or_default(), own.file_name().unwrap_or_default().to_string_lossy().into_owned()) } else { (dir, c.path.clone()) };
+    let settled = match fdl_core::vfs::read(fdl_core::library_paths::place(&dir, &name)) {
+        Ok(current) => Ok(conflict::apply(&current, &c, pick)),
+        // gone since: theirs comes back when asked for, whole
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((pick != Pick::Mine).then(|| c.theirs.clone())),
+        // there and not to be read for the moment (locked, not downloaded): nothing is written, the bar stays
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = settled.and_then(|b| b.map_or(Ok(()), |b| fdl_core::library_files::write(&dir, &name, &b, false))) {
+        crate::logging::write(&format!("conflict: writing {}: {e}", c.path));
         return true
     }
     let _ = conflict::resolve(record);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fdl_core::model::RichText;
+
+    /// A vault's page edited inside another one (`editor::linked` saves so), against the same words changed by
+    /// another program: its bar is there, and a pick takes the other text. A file that can't be read at the
+    /// moment of the pick is left as it is, its record too.
+    #[test]
+    fn an_edit_in_places_conflict_has_a_bar_and_its_pick_is_careful() {
+        let d = fdl_core::vfs::TestDir::new("quiet-bars").canonical();
+        fdl_core::vfs::create_dir_all(d.join(".obsidian")).unwrap();
+        let file = d.join("Note.md");
+        fdl_core::vfs::write(&file, "one\n").unwrap();
+        let mut tops = fdl_core::top_folders::TopFolders::transient();
+        tops.add(&d).unwrap();
+        let mut store = SharedStore::with_top_folders(tops);
+        let id = store.list().iter().find(|e| e.meta.rel == "Note.md").unwrap().id.clone();
+        let mut doc = store.load_for_edit(&id, false).unwrap();
+        fdl_core::vfs::write(&file, "one, outside\n").unwrap();
+        doc.blocks[0].text = RichText::plain("one, here");
+        store.with(Some(&id), |s| s.save_editor(&id, &doc)).unwrap();
+        let bars = crate::editor::conflict_bar::bars(&records(&store, &id, 0));
+        assert_eq!((bars.len(), bars[0].theirs.as_str(), bars[0].outside), (1, "one, outside", true));
+        // not text, not a file: read as an error
+        fdl_core::vfs::rename(&file, d.join("aside")).unwrap();
+        fdl_core::vfs::create_dir_all(&file).unwrap();
+        assert!(resolve_local(&store, &bars[0].record, Keep::Theirs) && file.is_dir() && bars[0].record.exists());
+        fdl_core::vfs::remove_dir_all(&file).unwrap();
+        fdl_core::vfs::rename(d.join("aside"), &file).unwrap();
+        assert!(resolve_local(&store, &bars[0].record, Keep::Theirs) && !bars[0].record.exists());
+        assert_eq!(fdl_core::vfs::read_to_string(&file).unwrap(), "one, outside\n");
+        assert!(!d.join(".quiet").exists());
+        let _ = fdl_core::vfs::remove_dir_all(fdl_core::library_paths::quiet_dir(&d));
+        let _ = fdl_core::vfs::remove_dir_all(bars[0].record.ancestors().nth(3).unwrap());
+    }
 }

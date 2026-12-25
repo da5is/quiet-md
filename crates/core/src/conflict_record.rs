@@ -5,6 +5,7 @@
 use crate::merge::Conflict as Place;
 use crate::merge_file::{self, Kind};
 use crate::model::{Block, Document};
+use crate::vfs::PathExt as _;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -160,7 +161,8 @@ pub fn path_id(path: &str) -> String { let mut h = sha1_smol::Sha1::new(); h.upd
 pub fn save(app_data: &Path, root_key: &str, c: &Conflict) -> Result<PathBuf, String> {
     let d = dir(app_data, root_key).join(path_id(&c.path));
     crate::vfs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let p = d.join(format!("{}.json", c.time));
+    // (two found in one millisecond: the later one a file of its own)
+    let p = (c.time..).map(|t| d.join(format!("{t}.json"))).find(|p| !p.fs_exists()).expect("a free time");
     let bytes = serde_json::to_vec_pretty(c).map_err(|e| e.to_string())?;
     crate::disk::write_atomic(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(p)

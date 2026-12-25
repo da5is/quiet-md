@@ -63,7 +63,7 @@ impl Render for AssetsPage {
         let empty = match p.filter {
             _ if loading => tr("正在读取…", "Reading…"),
             3 if p.unused.is_none() => tr("正在检查哪些文件没有被引用…", "Checking what nothing uses…"),
-            3 if matches!(p.unused, Some(Err(_))) => tr("这次没能检查完：文件夹里有读不了的文件（比如还没从 iCloud 下载）。文件都保持原样。", "The check couldn't finish: something in the folder can't be read (not downloaded from iCloud, say). Every file stays as it was."),
+            3 if matches!(p.unused, Some(Err(_))) => if cfg!(windows) { tr("这次没能检查完：文件夹里有读不了的文件（比如还没从云端下载）。文件都保持原样。", "The check couldn't finish: something in the folder can't be read (not downloaded from the cloud, say). Every file stays as it was.") } else { tr("这次没能检查完：文件夹里有读不了的文件（比如还没从 iCloud 下载）。文件都保持原样。", "The check couldn't finish: something in the folder can't be read (not downloaded from iCloud, say). Every file stays as it was.") },
             3 => tr("所有文件都在使用中", "Everything here is in use"),
             1 => tr("还没有图片。粘贴、拖入或插入到文档里的图片会出现在这里。", "No pictures yet. Pictures pasted, dropped or inserted into documents show here."),
             2 => tr("还没有附件", "No files attached yet"),

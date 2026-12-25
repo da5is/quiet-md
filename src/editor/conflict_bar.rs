@@ -50,6 +50,15 @@ pub struct Bar {
     /// Its blocks were edited since and aren't found (`found`): it sits over the title, about the document;
     /// a pick puts theirs where ours was (`conflict::apply`). Set by the page as it places the bars.
     pub stale: bool,
+    /// Not a conflict: the page's file was emptied or cut down outside and is held back
+    /// (`Store::shrunk`). `record` is the recovery copy of what it held, `theirs` what it holds now.
+    pub shrunk: bool,
+}
+
+/// The bar over a page whose file is held back.
+pub fn shrunk_bar(held: &crate::store::HeldBack, name: &str) -> Bar {
+    let theirs = merge_file::parse_doc(held.text.as_bytes(), Kind::of_name(name)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| held.text.clone());
+    Bar { record: held.copy.clone(), device: String::new(), place: Place::Whole, theirs, places: 1, reverse: false, outside: true, stale: false, shrunk: true }
 }
 
 fn blocks_text(blocks: &[Block]) -> String {
@@ -74,7 +83,7 @@ pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {
     for (file, c) in records {
         let blocks: Vec<_> = c.regions.iter().filter(|r| !r.head).collect();
         let places = c.regions.len().max(1);
-        let bar = |place, theirs| Bar { record: file.clone(), device: outside_name(&c.theirs_device), place, theirs, places, reverse: c.reverse, outside: c.outside, stale: false };
+        let bar = |place, theirs| Bar { record: file.clone(), device: outside_name(&c.theirs_device), place, theirs, places, reverse: c.reverse, outside: c.outside, stale: false, shrunk: false };
         if c.regions.is_empty() {
             let theirs = merge_file::parse_doc(&c.theirs, Kind::of_name(&c.path)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| String::from_utf8_lossy(&c.theirs).into_owned());
             out.push(bar(Place::Whole, theirs));
@@ -134,7 +143,8 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
     let dev = bar.device.clone();
     let d = dev.as_str();
     // its place edited since: over the title, about the document
-    let text = if bar.stale && bar.reverse { crate::localized_format!("这篇文档有一处换成了 {} 的修改", "Part of this document was changed to {}’s edit", d) }
+    let text = if bar.shrunk { tr("文件在别处变空或少了大部分内容，这里还是原来的", "The file became empty or lost most of its contents elsewhere. This page still shows what it had").to_string() }
+    else if bar.stale && bar.reverse { crate::localized_format!("这篇文档有一处换成了 {} 的修改", "Part of this document was changed to {}’s edit", d) }
     else if bar.stale && bar.outside { crate::localized_format!("{} 也改了这篇文档的一处", "{} changed part of this document too", d) }
     else if bar.stale { crate::localized_format!("这篇文档有一处在 {} 上也改过", "Part of this document was also changed on {}", d) }
     else if bar.reverse { match &bar.place {
@@ -166,7 +176,7 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
     };
     let removed = matches!(bar.place, Place::Blocks { len: 0, .. });
     let has_theirs = !bar.theirs.trim().is_empty();
-    let version = if bar.reverse { tr("我的版本", "My version").to_string() } else { crate::localized_format!("{} 的版本", "{}’s version", dev) };
+    let version = if bar.shrunk { tr("文件里的内容", "In the file").to_string() } else if bar.reverse { tr("我的版本", "My version").to_string() } else { crate::localized_format!("{} 的版本", "{}’s version", dev) };
     let narrow = NARROW.with(|n| n.borrow().get(&id).copied().unwrap_or(false));
     let fold = std::rc::Rc::new(fold);
     let fold_btn = { let (id, version, fold) = (id.clone(), version.clone(), fold.clone()); move || Button::ghost(SharedString::from(format!("{id}-fold"))).sized(ButtonSize::Xs).icon_end(if open { "chevron-down" } else { "chevron-right" })
@@ -208,6 +218,6 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
         .when(!bar.reverse, |d| d.child(toggle_end(div().flex().flex_wrap().items_center().gap(px(8.))
             .child(button("mine", if removed { tr("保持删除", "Keep it removed").to_string() } else if bar.outside { tr("保留我的", "Keep mine").to_string() } else { tr("保留这台设备的", "Keep this device’s").to_string() }, Keep::Mine, false))
             .when(can_edit, |d| d
-                .child(button("theirs", if removed { crate::localized_format!("恢复 {} 的", "Restore {}’s", dev) } else { crate::localized_format!("用 {} 的", "Use {}’s", dev) }, Keep::Theirs, false))
-                .when(!removed, |d| d.child(button("both", tr("都保留", "Keep both").to_string(), Keep::Both, false)))))))
+                .child(button("theirs", if bar.shrunk { tr("用文件里的", "Use the file").to_string() } else if removed { crate::localized_format!("恢复 {} 的", "Restore {}’s", dev) } else { crate::localized_format!("用 {} 的", "Use {}’s", dev) }, Keep::Theirs, false))
+                .when(!removed && !bar.shrunk, |d| d.child(button("both", tr("都保留", "Keep both").to_string(), Keep::Both, false)))))))
 }

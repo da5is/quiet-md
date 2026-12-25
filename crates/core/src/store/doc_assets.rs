@@ -191,7 +191,7 @@ impl Store {
         let mut doc = self.parse_doc(id, &text)?;
         if !self.adopt_into(id, &mut doc, &mut HashMap::new()) { return Ok(()) }
         let out = self.serialize_doc(id, &doc, self.is_markdown(id).then_some(text.as_str()));
-        if out != text { write_atomic(&self.doc_file(id)?, out.as_bytes())?; }
+        if out != text { self.write_text_over(id, &out, Some(&text))?; }
         self.parsed.remove(id);
         Ok(())
     }

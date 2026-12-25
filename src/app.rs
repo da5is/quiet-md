@@ -1855,6 +1855,9 @@ impl Workspace {
         let _ = crate::editor::linked::HOST.set(crate::editor::linked::Host {
             showing: |id, cx| Self::showing(id, cx).into_iter().map(|(_, e)| e).collect(),
             mirror: Self::mirror_note,
+            merged: |id, m, cx| Self::for_linked(cx, |w, cx| w.show_outside_merge(id, m, cx)),
+            bars: |id, cx| Self::for_linked(cx, |w, cx| w.refresh_conflict_bars(id, cx)),
+            pick: |id, ed, record, keep, cx| Self::for_linked(cx, |w, cx| w.resolve_linked(id, ed, record, keep, cx)),
         });
     }
 
@@ -2022,9 +2025,9 @@ impl Workspace {
             .filter(|p| p.entity_id() != cx.entity_id())
             .any(|p| { let w = p.read(cx); w.unsaved && w.current.as_ref().is_some_and(|c| self.store.same_file(c, &id)) }) { return true }
         match self.store.with(Some(&id), |s| s.refresh_external(&id)) {
-            Ok(Some(doc)) => { self.adopt_external(&id, doc, cx); true }
-            Ok(None) => true,
-            Err(_) => false,
+            Ok(Some(doc)) => { self.adopt_external(&id, doc, cx); self.follow_shrunk(&id, cx); true }
+            Ok(None) => { self.follow_shrunk(&id, cx); true }
+            Err(_) => { self.follow_shrunk(&id, cx); false }
         }
     }
 
@@ -2046,7 +2049,7 @@ impl Workspace {
 
     /// All live views share the store's save baseline, so install the accepted
     /// revision in each of them before a sibling's pending autosave can run.
-    fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         let before = self.editor.as_ref().map(|e| e.read(cx).core.doc.clone());
         let core = fdl_core::editor::core::Core::new(doc);
@@ -2199,12 +2202,21 @@ impl Workspace {
                 }
                 self.sort(cx);
                 self.take_outside_merge(&id, cx);
+                self.follow_shrunk(&id, cx);
             }
             Err(e) => self.status = SaveStatus::Failed(crate::localized_format!("保存失败：{}", "Could not save: {}", crate::l10n::diagnostic(&e.to_string()))),
         }
         // A failed save tries again SAVE_MAX_DELAY after this attempt, not on every keystroke
         // (typed in while it was written: the edits since are as old as they are).
         if clean || r.is_err() { self.dirty_since = self.unsaved.then(Instant::now); }
+        // The file was cut down outside: tried again once a sync service would be done with it, then asked about.
+        if r.is_err() && self.store.shrunk(&id).is_some() {
+            self.follow_shrunk(&id, cx);
+            self.save_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::store::SHRUNK_WAIT + Duration::from_millis(500)).await;
+                let _ = this.update(cx, |w, cx| w.autosave(cx));
+            }));
+        }
         cx.notify();
         !self.unsaved
     }
@@ -2305,8 +2317,14 @@ impl Workspace {
             }
         } else {
             let Some(id) = self.current.clone() else { return };
-            // The edits given up stay in 版本历史 (#488): the file changed elsewhere meanwhile, say.
-            if self.unsaved && let Some(ed) = &self.editor { let _ = self.store.with(Some(&id), |s| { s.keep_unsaved(&id, &ed.read(cx).core.doc); Ok(()) }); }
+            // The edits given up stay in a recovery copy (#488): the file changed elsewhere meanwhile, say. Without one they aren't given up.
+            if self.unsaved && let Some(ed) = &self.editor && let Err(e) = self.store.with(Some(&id), |s| s.keep_unsaved(&id, &ed.read(cx).core.doc)) {
+                self.status = SaveStatus::Failed(e.to_string());
+                self.confirm = Some(Confirm::SaveFailed);
+                return;
+            }
+            // (and the file is asked for as it is, however little is in it)
+            let _ = self.store.with(Some(&id), |s| { s.accept_file(&id); Ok(()) });
             match self.store.load_for_edit(&id, false) {
                 Ok(doc) => {
                     if self.store.is_markdown(&id) { self.adopt_external(&id, doc, cx); }

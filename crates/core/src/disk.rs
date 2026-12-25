@@ -71,6 +71,11 @@ pub(crate) fn write_atomic_stream(path: &std::path::Path, fill: &mut dyn FnMut(&
 }
 
 fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
+    write_atomic_by(path, sync_dir, flush, fill, &mut |tmp| Ok(replace(tmp, path)?))
+}
+
+/// `write_atomic_fill`, `put` putting the temporary file in `path`'s place.
+fn write_atomic_by(path: &std::path::Path, sync_dir: bool, flush: Flush, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>, put: &mut dyn FnMut(&Path) -> Result<()>) -> Result<()> {
     if held(path) { return Err(not_written(path)) }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -84,7 +89,7 @@ fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill:
         drop(file);
         #[cfg(test)]
         if crash_point() { anyhow::bail!("simulated crash before replacing {}", path.display()) }
-        replace(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        put(&tmp).with_context(|| format!("replacing {}", path.display()))?;
         #[cfg(unix)]
         if sync_dir && let Some(parent) = path.parent() { sync_file(&crate::vfs::File::open(parent)?, flush)?; }
         // Windows has no directory fsync; the rename is as far as it goes.
@@ -94,6 +99,78 @@ fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill:
     })();
     if result.is_err() { let _ = crate::vfs::remove_file(&tmp); }
     result
+}
+
+/// The file is not as it was read (another program wrote it, removed it, or made one where there was
+/// none): nothing was written. The caller reads it again.
+#[derive(Debug)]
+pub(crate) struct Changed;
+impl std::fmt::Display for Changed { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件") } }
+impl std::error::Error for Changed {}
+
+/// A file replaced (`write_over`): `late`, what another program wrote in the moment between the last look
+/// and the swap, which the write replaced and only the backup still has. `forget` once it is kept elsewhere.
+#[must_use]
+pub(crate) struct Swapped { pub late: Option<Vec<u8>>, pub backup: Option<PathBuf> }
+impl Swapped {
+    pub fn forget(self) { if let Some(b) = self.backup { let _ = crate::vfs::remove_file(b); } }
+}
+
+/// `write_atomic_with` over a file read as `was` (None: there was none), never over anything else. It is read once
+/// more just before the swap (`Changed` when it differs), and where the system can keep the file it
+/// replaces (Windows' ReplaceFileW), that one is compared too: the two together leave no moment in
+/// which another program's write goes unseen there. Elsewhere the moment between look and rename is left.
+pub(crate) fn write_over(path: &Path, bytes: &[u8], was: Option<&[u8]>, sync_dir: bool, flush: Flush) -> Result<Swapped> {
+    let mut done = Swapped { late: None, backup: None };
+    write_atomic_by(path, sync_dir, flush, &mut |f| f.write_all(bytes), &mut |tmp| {
+        #[cfg(test)]
+        if let Some(f) = BEFORE_CHECK.with(|h| h.borrow_mut().take()) { f(path) }
+        match (crate::vfs::read(path), was) {
+            (Ok(now), Some(was)) if now == was => {}
+            (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => return Ok(replace(tmp, path)?),
+            (Err(e), _) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => return Err(Changed.into()),
+        }
+        // Named as a temporary file: neither listed, nor synced (OneDrive leaves `.tmp` alone).
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+        let backup = PathBuf::from(backup);
+        if swap(tmp, path, &backup)? {
+            // One that can't be read is left where it is: it may be the only copy of what was there.
+            let had = crate::vfs::read(&backup).with_context(|| format!("reading {}", backup.display()));
+            done.backup = Some(backup);
+            match had { Ok(had) => done.late = Some(had).filter(|h| Some(h.as_slice()) != was), Err(e) => { done.backup = None; log_kept(&e) } }
+        }
+        Ok(())
+    })?;
+    Ok(done)
+}
+
+fn log_kept(e: &anyhow::Error) { eprintln!("a replaced file could not be compared: {e:#}"); }
+
+/// `tmp` in `path`'s place, what was there kept as `backup`; false where it can't be kept (it is replaced).
+fn swap(tmp: &Path, path: &Path, backup: &Path) -> std::io::Result<bool> {
+    // Tests: another program's write lands here, and the system keeps what it replaces, as Windows does.
+    #[cfg(test)]
+    if let Some(f) = BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        f(path);
+        crate::vfs::rename(path, backup)?;
+        return crate::vfs::rename(tmp, path).map(|_| true)
+    }
+    #[cfg(windows)]
+    for wait in [5, 10, 20, 40, 80, 160, 320, 400, 0] {
+        match crate::vfs::replace_file(tmp, path, backup) {
+            // (as `replace`: a file the virus scanner or OneDrive has open for a moment)
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 1175)) && wait > 0 => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            // A disk or share without it (FAT, some network drives), or one a filter won't have it on.
+            Err(e) if matches!(e.raw_os_error(), Some(1 | 50 | 87)) => break,
+            Err(e) => return Err(e),
+            Ok(()) => return Ok(true),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = backup;
+    replace(tmp, path).map(|_| false)
 }
 
 pub(crate) fn not_written(path: &Path) -> anyhow::Error {
@@ -151,8 +228,24 @@ pub(crate) fn reread<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> 
     serde_json::from_slice(&crate::vfs::read(path).ok()?).ok()
 }
 
+/// `path`'s text, None when there is no such file. Any other failure (another program has it locked, no
+/// permission, not downloaded, not text) is an error: taken for no file, it would be written over.
+pub(crate) fn text_if_there(path: &Path) -> Result<Option<String>> {
+    match if in_cloud(path) { Err(std::io::Error::other(not_written(path).to_string())) } else { crate::vfs::read_to_string(path) } {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("无法读取文件，没有覆盖：{e}")),
+    }
+}
+
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(&Path)>;
 #[cfg(test)]
 thread_local! {
+    /// Another program at work during `write_over` (tests): before its last look at the file, or between
+    /// that and the swap (the replaced file is then kept, as on Windows). Once each.
+    pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_SWAP: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
     /// Atomic writes synced to the disk (each one or two full syncs).
     pub(crate) static SYNCED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CRASH_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };

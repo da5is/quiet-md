@@ -381,7 +381,7 @@ impl Store {
             let out = self.serialize_doc(&k, &doc, self.is_markdown(&k).then_some(text.as_str()));
             if out == text { continue; }
             self.keep_version(&k, &text, true, false);
-            match write_atomic(&self.path(&k), out.as_bytes()) {
+            match self.write_text_over(&k, &out, Some(&text)) {
                 Ok(()) => {
                     let mut loaded = self.loaded.borrow_mut();
                     if loaded.get(&k).is_some_and(|l| *l == text) { loaded.insert(k.clone(), out); }

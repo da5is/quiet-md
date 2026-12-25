@@ -753,7 +753,8 @@ fn put_shard(path: &Path, bytes: &[u8]) -> Result<bool> {
     match crate::vfs::read(path) {
         Ok(old) if old == bytes => return Ok(false),
         Ok(old) => { let _ = write_cache(&with_suffix(path, ".bak"), &old); }
-        Err(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     // Ordered, not flushed: old or new after a power cut; `write_own` decides on the flush.
     write_atomic_with(path, bytes, false, Flush::Ordered)?;

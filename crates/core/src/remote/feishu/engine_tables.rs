@@ -96,7 +96,7 @@ fn sync_or_warn(ts: &TableSync, assets: Option<&dyn LocalAssets>, path: &Path, a
 
 fn load(ts: &TableSync, src: &str, app: &str) -> Option<(BaseState, Tables)> {
     let st = table_sync::load_state(ts.dir, app).ok()?;
-    let base = crate::table::sqlite::load(&crate::library_paths::source_in(&ts.root, src)).ok()?;
+    let base = crate::table::sqlite::load(&crate::library_paths::source_in(ts.root, src)).ok()?;
     Some((st, base))
 }
 
@@ -156,7 +156,7 @@ pub(super) fn prepare(ts: &TableSync, assets: Option<&dyn LocalAssets>, doc: &st
     if let Some(d) = ours { each_table(&d.blocks, &mut |r| refs.push(r.clone())) }
     let mut embedded = false;
     for r in refs {
-        let path = crate::library_paths::source_in(&ts.root, &r.src);
+        let path = crate::library_paths::source_in(ts.root, &r.src);
         if !path.exists() { continue }
         let app = match dt.links.get(&r.src) {
             Some(a) => a.clone(),
@@ -189,7 +189,7 @@ pub(super) fn lift(ts: &TableSync, assets: Option<&dyn LocalAssets>, doc: &mut D
             Some((s, _)) => s.clone(),
             None if pull => {
                 let src = format!(".assets/feishu-{}.sqlite", app.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
-                let path = crate::library_paths::source_in(&ts.root, &src);
+                let path = crate::library_paths::source_in(ts.root, &src);
                 if path.exists() { sync_or_warn(ts, assets, &path, &app, done, tally, warnings)?; }
                 else {
                     if let Some(d) = path.parent() { crate::vfs::create_dir_all(d).map_err(|e| Error::Local(format!("{}: {e}", d.display())))? }
@@ -216,7 +216,7 @@ pub(super) fn lift(ts: &TableSync, assets: Option<&dyn LocalAssets>, doc: &mut D
 /// After a tree's round: every embedded base not synced yet.
 pub(super) fn sync_rest(ts: &TableSync, assets: Option<&dyn LocalAssets>, done: &Done, tally: &mut TableTally, warnings: &mut Vec<String>) -> Result<()> {
     for (src, app) in links(ts.dir)? {
-        let path = crate::library_paths::source_in(&ts.root, &src);
+        let path = crate::library_paths::source_in(ts.root, &src);
         if path.exists() { sync_or_warn(ts, assets, &path, &app, done, tally, warnings)?; }
     }
     Ok(())

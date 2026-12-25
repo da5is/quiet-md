@@ -12,12 +12,20 @@ use crate::shared_store::SharedStore;
 pub struct Host {
     pub showing: fn(&str, &mut App) -> Vec<Entity<Editor>>,
     pub mirror: fn(&str, &fdl_core::editor::core::Core, &mut App),
+    /// A save here met a change made outside: every view of the page takes the merge, and its bars come up.
+    pub merged: fn(&str, crate::store::OutsideMerge, &mut App),
+    /// The page's conflict bars, brought up to date in every view of it.
+    pub bars: fn(&str, &mut App),
+    /// A pick on one of them in this editor.
+    pub pick: fn(&str, &Entity<Editor>, std::path::PathBuf, crate::editor::conflict_bar::Keep, &mut App),
 }
 pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
 
 thread_local! {
     /// Every such view's editor, by document id.
     static OPEN: std::cell::RefCell<Vec<(String, WeakEntity<Editor>)>> = Default::default();
+    /// The pages whose last save from here failed: the edits are only in their editors.
+    static UNSAVED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
 
 /// The views' editors of document `id`, but `but`.
@@ -50,7 +58,19 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Resul
     });
     if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }
     OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade())));
+    bars_soon(id, cx);
     Ok(editor)
+}
+
+/// What the windows do for page `id` once this update is done: the one these views are in is being updated now.
+fn later(id: &str, cx: &mut App, f: impl FnOnce(&Host, &str, &mut App) + 'static) { let id = id.to_string(); if HOST.get().is_some() { cx.defer(move |cx| if let Some(h) = HOST.get() { f(h, &id, cx) }) } }
+
+fn bars_soon(id: &str, cx: &mut App) { later(id, cx, |h, id, cx| (h.bars)(id, cx)) }
+
+/// A pick on a conflict's bar in `editor`, which shows page `id`.
+pub(crate) fn pick(id: &str, editor: &Entity<Editor>, record: std::path::PathBuf, keep: crate::editor::conflict_bar::Keep, cx: &mut App) {
+    let editor = editor.clone();
+    later(id, cx, move |h, id, cx| (h.pick)(id, &editor, record, keep, cx));
 }
 
 /// `editor` changed: the windows and the other views showing its document follow at once.
@@ -67,14 +87,31 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
     let doc = editor.read(cx).core.doc.clone();
     match store.with(Some(id), |s| s.save_editor(id, &doc)) {
         Ok(meta) => {
-            // changed outside since it was read: the save merged the two, the editor takes the merge
-            if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
+            UNSAVED.with(|u| u.borrow_mut().remove(id));
+            // changed outside since it was read: the save merged the two, every view of it takes the merge,
+            // and where both changed the same words its bar comes up, as when a window saves
+            if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
+                if HOST.get().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
+                else if let Some(d) = &m.doc { editor.update(cx, |e, cx| e.receive_external(d, cx)); }
+            }
             editor.update(cx, |e, _| e.modified = meta.modified);
             let saved = crate::table::NoteSaved { id: id.to_string(), title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text().into(), meta };
             store.update_listed(id, |e| { (e.title, e.icon, e.body) = (saved.title.clone(), saved.icon.clone(), saved.body.clone()); e.meta.rel = saved.meta.rel.clone(); e.meta.modified = saved.meta.modified; });
             Some(saved)
         }
-        Err(e) => { log::error!("保存失败 {id}: {e:#}"); None }
+        Err(e) => {
+            log::error!("保存失败 {id}: {e:#}");
+            // Nothing is given up: the text stays in the editor and is tried again while it is shown (a
+            // file cut down outside, until it is whole again or its bar is answered: `Store::shrunk`).
+            let (first, id, ed) = (UNSAVED.with(|u| u.borrow_mut().insert(id.to_string())), id.to_string(), editor.downgrade());
+            bars_soon(&id, cx);
+            if first { cx.spawn(async move |cx| loop {
+                cx.background_executor().timer(crate::store::SHRUNK_WAIT + std::time::Duration::from_millis(500)).await;
+                let Some(ed) = ed.upgrade() else { break };
+                if !cx.update(|cx| UNSAVED.with(|u| u.borrow().contains(&id)) && save(&id, &ed, cx).is_none()) { break }
+            }).detach(); }
+            None
+        }
     }
 }
 
@@ -83,5 +120,12 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
 pub(crate) fn close(id: &str, editor: &Entity<Editor>, cx: &mut App) {
     OPEN.with(|o| o.borrow_mut().retain(|(_, e)| e.upgrade().is_some_and(|e| &e != editor)));
     let shown = !showing(id, cx).is_empty() || !editors(id, None).is_empty();
-    if !shown && let Some(store) = store(cx) { store.forget_loaded(id); }
+    if !shown && let Some(store) = store(cx) {
+        // Never written: a recovery copy, before the library forgets the page.
+        if UNSAVED.with(|u| u.borrow_mut().remove(id)) {
+            let doc = editor.read(cx).core.doc.clone();
+            if let Err(e) = store.with(Some(id), |s| s.keep_unsaved(id, &doc)) { log::error!("恢复副本 {id}: {e:#}"); }
+        }
+        store.forget_loaded(id);
+    }
 }

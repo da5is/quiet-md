@@ -264,7 +264,7 @@ pub(crate) fn import_file(store: &mut crate::store::Store, p: &Path, parent: Opt
 /// file's (`vfs::file_times`); its own file is changed then too. With
 /// neither it keeps the import's time.
 pub(crate) fn keep_times(store: &mut crate::store::Store, id: &str, src: &Path) {
-    let front = if store.is_markdown(id) { crate::markdown::front_matter_times(&store.front_matter_of(id)) } else { (None, None) };
+    let front = if store.is_markdown(id) { crate::markdown::front_matter_times(&store.front_matter_of(id).unwrap_or_default()) } else { (None, None) };
     // A page 思源 exported keeps its times in its own attribute list, which the import took out.
     let front = match front {
         (None, None) if crate::local_files::is_markdown_path(src) => fdl_core::vfs::read_bounded(src, IMPORT_FILE_LIMIT).map(|b| fdl_core::siyuan::markdown_times(&String::from_utf8_lossy(&b))).unwrap_or_default(),
@@ -747,7 +747,7 @@ mod tests {
         aged(&src, "# 本机\n\nbody\n", THEN);
         let local = store.open_local(&src).unwrap();
         let doc = store.load(&local).unwrap();
-        let copy = store.create_markdown(&doc, &store.front_matter_of(&local)).unwrap();
+        let copy = store.create_markdown(&doc, &store.front_matter_of(&local).unwrap()).unwrap();
         let path = store.local_path(&local).unwrap();
         super::keep_times(&mut store, &copy, &path);
         let m = store.list().iter().find(|e| e.id == copy).cloned().unwrap().meta;

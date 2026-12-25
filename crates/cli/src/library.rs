@@ -299,7 +299,7 @@ fn import_tree(store: &mut Store, top: &Path, t: &Scanned, root: &Path, parent: 
 /// in its attribute list), else the file's; made never after changed. As the app's import.
 fn keep_times(store: &mut Store, id: &str, src: &Path) {
     let md = matches!(kind_of_file(src), Ok(FileKind::Markdown));
-    let mut front = if store.is_markdown(id) { fdl_core::api::convert::markdown::front_matter_times(&store.front_matter_of(id)) } else { (None, None) };
+    let mut front = if store.is_markdown(id) { fdl_core::api::convert::markdown::front_matter_times(&store.front_matter_of(id).unwrap_or_default()) } else { (None, None) };
     if front == (None, None) && md { front = fdl_core::api::util::vfs::read_bounded(src, IMPORT_LIMIT).map(|b| fdl_core::api::convert::siyuan::markdown_times(&String::from_utf8_lossy(&b))).unwrap_or_default(); }
     let file = fdl_core::api::util::vfs::file_times(src);
     if file.is_none() && front == (None, None) { return; }

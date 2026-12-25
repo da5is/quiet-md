@@ -26,6 +26,7 @@
 //! where its text can be cut (`Written::take_near`), which the window hands to the next with what was
 //! typed since (`SaveJob::since`).
 use super::*;
+use crate::disk::{Changed, write_over};
 use crate::markdown::{NEAR_BYTES, Near, Since};
 
 /// What writing one page needs, taken on the window's thread (`Store::save_job`).
@@ -50,6 +51,10 @@ pub struct SaveJob {
     /// `.quiet/format.json`, and the layouts this library was opened as (`begin_write`'s checks).
     format: (PathBuf, bool, bool),
     noting: Option<PathBuf>,
+    /// Where a conflict is recorded (the library's key, the page's path there), and what was last seen of it.
+    key: String,
+    rel: String,
+    seen: Option<PathBuf>,
     history: Option<Keep>,
     /// A Markdown page: what its text is written with (`markdown_text`).
     md: Option<MdJob>,
@@ -101,7 +106,7 @@ impl SavedRow {
 
 enum Outcome {
     /// `xml` is on disk.
-    Wrote { xml: String, warnings: Vec<String> },
+    Wrote { xml: String, warnings: Vec<String>, late: bool },
     /// A Markdown page read from elsewhere that the save doesn't change (`ReadsAs`): its file left alone.
     Same,
     /// Not as it was when handed over: saved on the window's thread instead.
@@ -178,9 +183,15 @@ impl SaveJob {
             if !self.links.is_empty() { links_to_paths_by(&self.dir, &mut doc, &|id| self.links.get(id).cloned()); }
             docxml::serialize(&doc)
         };
-        let mut warnings = vec![];
+        let (mut warnings, mut late) = (vec![], false);
         if disk != xml {
-            if let Err(e) = write_atomic(&self.file, xml.as_bytes()) { return Outcome::Failed(e) }
+            // Over what was just read and nothing else; what another program wrote at the very moment is kept (`write_text_over`).
+            match write_over(&self.file, xml.as_bytes(), Some(disk.as_bytes()), true, Flush::Full).and_then(|done| guard::keep_late(done, &self.key, &self.rel, &xml, "另一个程序")) {
+                Ok(l) => late = l,
+                Err(e) if e.is::<Changed>() => return Outcome::Again,
+                Err(e) => return Outcome::Failed(e),
+            }
+            if let Some(p) = &self.seen { guard::note_seen(p, &xml); }
             // As `write_doc_against`: best-effort, never failing the save.
             if let Some(k) = &self.history {
                 let ours = k.ours;
@@ -190,7 +201,7 @@ impl SaveJob {
                 }
             }
         }
-        Outcome::Wrote { xml, warnings }
+        Outcome::Wrote { xml, warnings, late }
     }
 }
 
@@ -231,7 +242,7 @@ impl Store {
         *self.saving.borrow_mut().entry(id.to_string()).or_default() += 1;
         Some(SaveJob {
             id: id.to_string(), file, make: Some(Box::new(make)), doc: None, row: None, found: Found::default(), tops: self.library_tops(id), dir: self.doc_dir(id), links: HashMap::new(),
-            base, locks, format: (self.internal().join("format.json"), self.v5, self.v6), noting: self.noting(), history,
+            base, locks, format: (self.internal().join("format.json"), self.v5, self.v6), noting: self.noting(), key: self.key.clone(), rel: self.index[id].rel.clone(), seen: self.seen_file(id), history,
             md: markdown.then(|| MdJob { top: self.top_dir.clone(), path: self.path(id), copied: self.copied.borrow().get(id).cloned(), mentions: HashMap::new(), reads_as }),
             last: None,
         })
@@ -260,7 +271,10 @@ impl Store {
         let (xml, warnings) = match w.outcome {
             Outcome::Again => return Ok(None),
             Outcome::Failed(e) => return Err(e),
-            Outcome::Wrote { xml, warnings } => (Some(xml), warnings),
+            Outcome::Wrote { xml, warnings, late } => {
+                if late { self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: None, conflicts: 1, by: "另一个程序".into() }); }
+                (Some(xml), warnings)
+            }
             Outcome::Same => (None, vec![]),
         };
         let _lock = self.begin_write()?;

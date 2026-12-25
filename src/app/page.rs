@@ -1,5 +1,6 @@
 //! The open page as the window holds it: its mode (编辑 / 阅读), its 锁定 and the meta shown
 //! with it. The features that change them (`modes`, `lock_ui`, the info row) ask the window here.
+use crate::editor::view::Editor;
 use crate::app::Workspace;
 use crate::docmenu::{Act, Page, Shown};
 use crate::store::PageWidth;
@@ -91,8 +92,67 @@ impl Workspace {
         let now = Some((id.clone(), count));
         if self.conflicts_for == now { return }
         self.conflicts_for = now;
-        let records = crate::cloud::ui::conflicts::records(&self.store, &id, count);
-        ed.update(cx, |e, cx| e.set_cloud_bars(crate::editor::conflict_bar::bars(&records), cx));
+        let bars = self.bars_of(&id, count);
+        ed.update(cx, |e, cx| e.set_cloud_bars(bars, cx));
+    }
+
+    /// Page `id`'s bars: its conflict records', and first the one over a file held back
+    /// (`Store::shrunk`) once it has stayed that way.
+    fn bars_of(&self, id: &str, count: usize) -> Vec<crate::editor::conflict_bar::Bar> {
+        let held = self.store.shrunk(id).filter(|h| h.stays()).map(|h| crate::editor::conflict_bar::shrunk_bar(&h, &self.store.file_path(id).unwrap_or_default().to_string_lossy()));
+        held.into_iter().chain(crate::editor::conflict_bar::bars(&crate::cloud::ui::conflicts::records(&self.store, id, count))).collect()
+    }
+
+    /// The bar over a file held back follows it: up once it has stayed cut down, gone once it is whole again.
+    pub(crate) fn follow_shrunk(&mut self, id: &str, cx: &mut Context<Self>) {
+        let up = self.editor.as_ref().is_some_and(|e| e.read(cx).cloud_bars.iter().any(|b| b.shrunk));
+        if up != self.store.shrunk(id).is_some_and(|h| h.stays()) { self.refresh_conflict_bars(id, cx) }
+    }
+
+    /// The answer on that bar, given in `ed`: the file's text for the editors, or theirs for the file. The
+    /// other is in a recovery copy, which the toast names.
+    fn settle_shrunk(&mut self, id: &str, ed: &Entity<Editor>, use_file: bool, cx: &mut Context<Self>) {
+        let here = self.current.as_deref() == Some(id);
+        if here { self.finish_save_job(cx); self.take_rest(id, ed, true, cx); }
+        let doc = ed.read(cx).core.doc.clone();
+        let copy = self.store.shrunk(id).map(|h| h.copy);
+        match self.store.with(Some(id), |s| s.settle_shrink(id, &doc, use_file)) {
+            Ok(taken) => {
+                match taken {
+                    Some(doc) => self.take_in(id, doc, cx),
+                    // written: nothing is left to save, in any view of it
+                    None => for ws in std::iter::once(cx.entity()).chain(Self::other_workspaces(cx)) {
+                        let settle = |w: &mut Self, cx: &mut Context<Self>| {
+                            if w.current.as_deref().is_some_and(|c| w.store.same_file(c, id)) { (w.unsaved, w.dirty_since, w.save_task, w.status) = (false, None, None, crate::app::SaveStatus::Saved); }
+                            w.parked_unsaved(id, &[], false);
+                            cx.notify();
+                        };
+                        if ws == cx.entity() { settle(self, cx) } else { ws.update(cx, settle) }
+                    },
+                }
+                if let Some(c) = copy.filter(|c| c.exists()) { self.show_toast_kind(ToastKind::Info, &crate::localized_format!("之前的内容有一份副本在 {}", "A copy of the earlier text is kept at {}", c.display()), cx); }
+            }
+            Err(e) => self.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx),
+        }
+        self.refresh_conflict_bars(id, cx);
+    }
+
+    /// Page `id` as its file is now, `doc`, in every view of it: the windows' pages, or only the
+    /// views inside other pages.
+    fn take_in(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+        let shows = |w: &Self| w.current.as_deref().is_some_and(|c| w.store.same_file(c, id));
+        if shows(self) { return self.adopt_external(id, doc, cx) }
+        if let Some(w) = Self::other_workspaces(cx).into_iter().find(|w| shows(w.read(cx))) { return w.update(cx, |w, cx| w.adopt_external(id, doc, cx)) }
+        let core = fdl_core::editor::core::Core::new(doc);
+        for ed in self.parked_editors(id).into_iter().chain(crate::editor::linked::editors(id, None)) { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+        self.parked_unsaved(id, &[], false);
+    }
+
+    /// What the views inside other pages ask of the windows about page `id`'s bars (`editor::linked::Host`):
+    /// answered by the first window, for all of them.
+    pub(crate) fn for_linked(cx: &mut App, f: impl FnOnce(&mut Self, &mut Context<Self>)) {
+        let Some(h) = crate::app::workspaces(cx).into_iter().next() else { return };
+        let _ = h.update(cx, |w, _, cx| f(w, cx));
     }
 
     /// A save merged the editor's text with a change made outside (`Store::save_editor_since`):
@@ -100,15 +160,22 @@ impl Workspace {
     /// both changed, and a toast says whose change came in.
     pub(crate) fn take_outside_merge(&mut self, id: &str, cx: &mut Context<Self>) {
         let Ok(Some(m)) = self.store.with(Some(id), |s| Ok(s.take_outside_merge(id))) else { return };
-        let install = |w: &mut Self, cx: &mut Context<Self>| if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); };
-        install(self, cx);
+        self.show_outside_merge(id, m, cx);
+    }
+
+    /// `take_outside_merge` of `m`, from whichever view of page `id` saved it.
+    pub(crate) fn show_outside_merge(&mut self, id: &str, m: crate::store::OutsideMerge, cx: &mut Context<Self>) {
+        // (None: the file is as the editors have it, the other side only in the record)
+        let take = |ed: &Entity<Editor>, cx: &mut App| if let Some(d) = &m.doc { ed.update(cx, |e, cx| e.receive_external(d, cx)); };
+        let install = |w: &mut Self, cx: &mut Context<Self>| if let Some(ed) = &w.editor { take(ed, cx) };
+        if self.current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { install(self, cx); }
         // the same page in another pane or tab, here or in another window (tabs.rs), takes it too
         let mut parked = self.parked_editors(id);
         for peer in Self::other_workspaces(cx) {
             parked.extend(peer.read(cx).parked_editors(id));
             if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, install); }
         }
-        for ed in parked { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
+        for ed in parked.into_iter().chain(crate::editor::linked::editors(id, None)) { take(&ed, cx); }
         self.refresh_conflict_bars(id, cx);
         let by = crate::editor::conflict_bar::outside_name(&m.by);
         let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", by) }
@@ -122,23 +189,41 @@ impl Workspace {
         self.conflicts_for = None;
         self.sync_conflicts(cx);
         let count = crate::cloud::ui::conflicts::count(&self.store, id, cx);
-        let records = crate::cloud::ui::conflicts::records(&self.store, id, count);
+        let bars = self.bars_of(id, count);
         let mut parked = self.parked_editors(id);
         for peer in Self::other_workspaces(cx) {
             parked.extend(peer.read(cx).parked_editors(id));
             if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, |w, cx| { w.conflicts_for = None; w.sync_conflicts(cx) }) }
         }
-        for ed in parked { ed.update(cx, |e, cx| e.set_cloud_bars(crate::editor::conflict_bar::bars(&records), cx)) }
+        for ed in parked.into_iter().chain(crate::editor::linked::editors(id, None)) { ed.update(cx, |e, cx| e.set_cloud_bars(bars.clone(), cx)) }
     }
 
     /// A pick on a bar: what is typed is written first, then the pick goes to the file (a save's merge
     /// with a change made outside, settled here) or to the sync's runtime.
     pub(crate) fn resolve_conflict(&mut self, record: std::path::PathBuf, keep: crate::cloud::Keep, cx: &mut Context<Self>) {
+        // a file held back: answered as it is, a save would only be refused again
+        if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) && self.store.shrunk(&id).is_some_and(|h| h.copy == record) { return self.settle_shrunk(&id, &ed, keep == crate::cloud::Keep::Theirs, cx) }
         if !self.flush(cx) { self.confirm = Some(crate::app::Confirm::SaveFailed); cx.notify(); return }
-        if crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) { if let Some(id) = self.current.clone() { self.refresh_conflict_bars(&id, cx) } cx.notify(); return }
+        if crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) {
+            // however little of the page the pick leaves, it was asked for
+            if let Some(id) = self.current.clone() { let _ = self.store.with(Some(&id), |s| { s.accept_file(&id); Ok(()) }); self.refresh_conflict_bars(&id, cx) }
+            cx.notify();
+            return
+        }
         crate::cloud::Cloud::resolve(&record, keep, cx);
         self.conflicts_for = None;
         cx.notify();
+    }
+
+    /// `resolve_conflict` from `ed`, a view of page `id` inside another page: what is typed there is written
+    /// first, and every view takes the file in at once (no window may be looking at it).
+    pub(crate) fn resolve_linked(&mut self, id: &str, ed: &Entity<Editor>, record: std::path::PathBuf, keep: crate::cloud::Keep, cx: &mut Context<Self>) {
+        if self.store.shrunk(id).is_some_and(|h| h.copy == record) { return self.settle_shrunk(id, ed, keep == crate::cloud::Keep::Theirs, cx) }
+        if crate::editor::linked::save(id, ed, cx).is_none() { return self.show_toast_kind(ToastKind::Error, crate::l10n::text("文档保存失败"), cx) }
+        if !crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) { crate::cloud::Cloud::resolve(&record, keep, cx); return }
+        let fresh = self.store.with(Some(id), |s| { s.accept_file(id); s.refresh_external(id) });
+        if let Ok(Some(doc)) = fresh { self.take_in(id, doc, cx) }
+        self.refresh_conflict_bars(id, cx);
     }
 
     // The header's 「…」 (`docmenu`): drawn by the feature from what the window holds, its rows asking here.
