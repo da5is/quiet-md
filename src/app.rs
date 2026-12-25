@@ -2025,7 +2025,7 @@ impl Workspace {
             .filter(|p| p.entity_id() != cx.entity_id())
             .any(|p| { let w = p.read(cx); w.unsaved && w.current.as_ref().is_some_and(|c| self.store.same_file(c, &id)) }) { return true }
         match self.store.with(Some(&id), |s| s.refresh_external(&id)) {
-            Ok(Some(doc)) => { self.adopt_external(&id, doc, cx); self.follow_shrunk(&id, cx); true }
+            Ok(Some(doc)) => { self.adopt_external(&id, doc, cx); self.show_copy_of(&id, cx); self.follow_shrunk(&id, cx); true }
             Ok(None) => { self.follow_shrunk(&id, cx); true }
             Err(_) => { self.follow_shrunk(&id, cx); false }
         }
@@ -2334,6 +2334,7 @@ impl Workspace {
                         }
                         self.sync_document(window, cx);
                     }
+                    self.show_copy_of(&id, cx);
                     self.save_task = None;
                     self.unsaved = false;
                     self.status = SaveStatus::Idle;

@@ -26,6 +26,12 @@ use gpui::*;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+/// A pick on a conflict that couldn't be written (`conflict::settle`): nothing changed, and why.
+pub fn not_settled(e: &anyhow::Error) -> crate::design::Toast {
+    let why = e.to_string();
+    crate::design::Toast::new(crate::design::toast::ToastTone::Error, tr("没有处理，文件保持原样", "Not settled; the file is as it was")).description(crate::l10n::diagnostic(why.strip_prefix("this device: ").unwrap_or(&why)))
+}
+
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {

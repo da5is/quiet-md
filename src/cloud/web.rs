@@ -1125,19 +1125,19 @@ pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::app_dirs::local_data_dir(), key, path) }
 
 /// The pick applies to the page's file; both the file and the record's removal go to the worker as edits.
-pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
+pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
     let key = record.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string)
         .ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = cx.global::<crate::shared_store::SharedStore>().top_path(&key).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     flush_windows(cx);
     // the file gone (deleted or moved away), Theirs and Both bring theirs back
-    conflict::settle(&root, record, pick)?;
+    let done = conflict::settle(&root, record, pick)?;
     send_edits();
     sync_now(Some(&key), cx);
     PAGE.with(|p| p.borrow_mut().status_changed = true);
     rebuild(cx);
-    Ok(())
+    Ok(done.copy)
 }
 
 /// Every window saves what it holds (the pick applies to what is written).

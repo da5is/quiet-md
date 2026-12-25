@@ -1029,6 +1029,13 @@ impl SettingsView {
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
+            .when(crate::local_files::can_reveal(), |d| d.child(group("group-recovery", None, vec![row(tr("恢复副本", "Recovery copies"),
+                desc(tr("文件在别处少了内容，或选择了冲突的另一个版本时，被替换的内容会存一份在这台电脑上，保留 90 天。", "When a file loses text elsewhere, or you pick a side of a conflict, what was replaced is kept on this computer for 90 days.")),
+                button("open-recovery", tr("打开文件夹", "Open folder")).on_click(cx.listener(|w, _, _, cx| {
+                    let Some(dir) = w.store.copies_folder() else { return };
+                    let _ = std::fs::create_dir_all(&dir);
+                    if crate::devtools::scripted() { eprintln!("devtools: open {}", dir.display()) } else { cx.open_with_system(&dir) }
+                }))).into_any_element()])))
             .child(self.spelling_group(window, cx))
             .into_any_element()
     }

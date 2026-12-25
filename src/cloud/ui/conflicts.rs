@@ -4,7 +4,7 @@
 
 use crate::cloud::{Cloud, Keep};
 use crate::shared_store::SharedStore;
-use fdl_core::remote::cloud::conflict::Conflict;
+use fdl_core::remote::cloud::conflict::{self, Conflict};
 use gpui::App;
 use std::path::{Path, PathBuf};
 
@@ -40,33 +40,19 @@ pub fn records(store: &SharedStore, id: &str, count: usize) -> Vec<(PathBuf, Con
 
 /// A record of a save's merge with a change made outside (`Store::save_editor_since`), in this
 /// computer's data rather than the sync's: the pick goes to the file here, the record goes, and
-/// the page takes the file in as any outside change. False: not one of those (the sync's own).
-pub fn resolve_local(store: &SharedStore, record: &Path, keep: Keep) -> bool {
-    use fdl_core::remote::cloud::conflict::{self, Pick};
-    if !record.starts_with(fdl_core::app_dirs::local_data_dir().join("roots")) { return false }
+/// the page takes the file in as any outside change (`conflict::settle`). None: not one of those (the
+/// sync's own). An error: nothing was changed, and the record is there still.
+pub fn resolve_local(store: &SharedStore, record: &Path, keep: Keep) -> Option<anyhow::Result<conflict::Settled>> {
+    use fdl_core::remote::cloud::conflict::Pick;
+    if !record.starts_with(fdl_core::app_dirs::local_data_dir().join("roots")) { return None }
     // `<data>/roots/<key>/conflicts/<id>/<time>.json`
-    let Some(key) = record.ancestors().nth(3).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return false };
-    let Some(dir) = store.top_keys_dirs().into_iter().find(|(k, _)| *k == key).map(|(_, d)| d) else { return false };
-    let Ok(c) = std::fs::read(record).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<Conflict>(&b)?)) else { return false };
+    let key = record.ancestors().nth(3).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())?;
+    let dir = store.top_keys_dirs().into_iter().find(|(k, _)| *k == key).map(|(_, d)| d)?;
+    let c = serde_json::from_slice::<Conflict>(&std::fs::read(record).ok()?).ok()?;
     // the sync's and Feishu's own records may sit in the same data: those go to their runtime
-    if !c.outside { return false }
+    if !c.outside { return None }
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
-    // (a 本机文件's path is its own)
-    let own = Path::new(&c.path);
-    let (dir, name) = if own.is_absolute() { (own.parent().map(Path::to_path_buf).unwrap_or_default(), own.file_name().unwrap_or_default().to_string_lossy().into_owned()) } else { (dir, c.path.clone()) };
-    let settled = match fdl_core::vfs::read(fdl_core::library_paths::place(&dir, &name)) {
-        Ok(current) => Ok(conflict::apply(&current, &c, pick)),
-        // gone since: theirs comes back when asked for, whole
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((pick != Pick::Mine).then(|| c.theirs.clone())),
-        // there and not to be read for the moment (locked, not downloaded): nothing is written, the bar stays
-        Err(e) => Err(e.to_string()),
-    };
-    if let Err(e) = settled.and_then(|b| b.map_or(Ok(()), |b| fdl_core::library_files::write(&dir, &name, &b, false))) {
-        crate::logging::write(&format!("conflict: writing {}: {e}", c.path));
-        return true
-    }
-    let _ = conflict::resolve(record);
-    true
+    Some(conflict::settle(&dir, record, pick).map_err(|e| { crate::logging::write(&format!("conflict: writing {}: {e}", c.path)); anyhow::Error::from(e) }))
 }
 
 #[cfg(test)]
@@ -96,10 +82,12 @@ mod tests {
         // not text, not a file: read as an error
         fdl_core::vfs::rename(&file, d.join("aside")).unwrap();
         fdl_core::vfs::create_dir_all(&file).unwrap();
-        assert!(resolve_local(&store, &bars[0].record, Keep::Theirs) && file.is_dir() && bars[0].record.exists());
+        assert!(resolve_local(&store, &bars[0].record, Keep::Theirs).unwrap().is_err() && file.is_dir() && bars[0].record.exists());
         fdl_core::vfs::remove_dir_all(&file).unwrap();
         fdl_core::vfs::rename(d.join("aside"), &file).unwrap();
-        assert!(resolve_local(&store, &bars[0].record, Keep::Theirs) && !bars[0].record.exists());
+        let done = resolve_local(&store, &bars[0].record, Keep::Theirs).unwrap().unwrap();
+        assert!(!bars[0].record.exists() && done.written.as_deref() == Some(b"one, outside\n"));
+        assert_eq!(fdl_core::vfs::read_to_string(done.copy.unwrap()).unwrap(), "one, here\n");
         assert_eq!(fdl_core::vfs::read_to_string(&file).unwrap(), "one, outside\n");
         assert!(!d.join(".quiet").exists());
         let _ = fdl_core::vfs::remove_dir_all(fdl_core::library_paths::quiet_dir(&d));

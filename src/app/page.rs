@@ -130,12 +130,30 @@ impl Workspace {
                         if ws == cx.entity() { settle(self, cx) } else { ws.update(cx, settle) }
                     },
                 }
-                if let Some(c) = copy.filter(|c| c.exists()) { self.show_toast_kind(ToastKind::Info, &crate::localized_format!("之前的内容有一份副本在 {}", "A copy of the earlier text is kept at {}", c.display()), cx); }
+                if let Some(c) = copy.filter(|c| c.exists()) { self.show_copy(&c, cx); }
             }
             Err(e) => self.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx),
         }
         self.refresh_conflict_bars(id, cx);
     }
+
+    /// A recovery copy just made: where it is, and the way there.
+    pub(crate) fn show_copy(&mut self, copy: &std::path::Path, cx: &mut Context<Self>) {
+        let mut t = crate::design::Toast::new(ToastKind::Info, crate::localized_format!("之前的内容有一份副本在 {}", "A copy of the earlier text is kept at {}", copy.display()));
+        if crate::local_files::can_reveal() {
+            let copy = copy.to_path_buf();
+            t = t.action(crate::local_files::show_in_files(), move |_, cx| if crate::devtools::scripted() { eprintln!("devtools: reveal {}", copy.display()) } else { cx.reveal_path(&copy) });
+        }
+        self.show_toast_with(t, cx);
+    }
+
+    /// `show_copy` of the one a change to page `id`'s file just asked for (`Store::take_copy`), if any.
+    pub(crate) fn show_copy_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Ok(Some(c)) = self.store.with(Some(id), |s| Ok(s.take_copy(id))) { self.show_copy(&c, cx); }
+    }
+
+    /// A pick on a conflict that couldn't be written: the bar stays, and why.
+    fn not_settled(&mut self, e: &anyhow::Error, cx: &mut Context<Self>) { self.show_toast_with(crate::cloud::ui::not_settled(e), cx); }
 
     /// Page `id` as its file is now, `doc`, in every view of it: the windows' pages, or only the
     /// views inside other pages.
@@ -181,6 +199,7 @@ impl Workspace {
         let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", by) }
             else { crate::localized_format!("已合并{}的改动，有 {} 处两边都改了", "Merged the change from {}; {} places changed on both sides", by, m.conflicts) };
         self.show_toast_kind(ToastKind::Info, &t, cx);
+        self.show_copy_of(id, cx);
     }
 
     /// Every page showing `id` takes its bars afresh: this tab, the tabs and panes behind (a
@@ -204,15 +223,29 @@ impl Workspace {
         // a file held back: answered as it is, a save would only be refused again
         if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) && self.store.shrunk(&id).is_some_and(|h| h.copy == record) { return self.settle_shrunk(&id, &ed, keep == crate::cloud::Keep::Theirs, cx) }
         if !self.flush(cx) { self.confirm = Some(crate::app::Confirm::SaveFailed); cx.notify(); return }
-        if crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) {
-            // however little of the page the pick leaves, it was asked for
-            if let Some(id) = self.current.clone() { let _ = self.store.with(Some(&id), |s| { s.accept_file(&id); Ok(()) }); self.refresh_conflict_bars(&id, cx) }
+        if let Some(done) = crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) {
+            if let Some(id) = self.current.clone() { self.picked(&id, done, cx); self.refresh_conflict_bars(&id, cx) }
             cx.notify();
             return
         }
-        crate::cloud::Cloud::resolve(&record, keep, cx);
+        match crate::cloud::Cloud::resolve(&record, keep, cx) {
+            Ok(copy) => if let Some(c) = copy { self.show_copy(&c, cx) },
+            Err(e) => self.not_settled(&e, cx),
+        }
         self.conflicts_for = None;
         cx.notify();
+    }
+
+    /// What a pick on page `id`'s conflict did: however little of the page it leaves, it was asked for; what
+    /// it replaced is told of.
+    fn picked(&mut self, id: &str, done: anyhow::Result<fdl_core::remote::cloud::conflict::Settled>, cx: &mut Context<Self>) {
+        match done {
+            Ok(s) => {
+                if let Some(t) = s.written.and_then(|b| String::from_utf8(b).ok()) { let _ = self.store.with(Some(id), |s| { s.accept_text(id, &t); Ok(()) }); }
+                if let Some(c) = s.copy { self.show_copy(&c, cx) }
+            }
+            Err(e) => self.not_settled(&e, cx),
+        }
     }
 
     /// `resolve_conflict` from `ed`, a view of page `id` inside another page: what is typed there is written
@@ -220,8 +253,12 @@ impl Workspace {
     pub(crate) fn resolve_linked(&mut self, id: &str, ed: &Entity<Editor>, record: std::path::PathBuf, keep: crate::cloud::Keep, cx: &mut Context<Self>) {
         if self.store.shrunk(id).is_some_and(|h| h.copy == record) { return self.settle_shrunk(id, ed, keep == crate::cloud::Keep::Theirs, cx) }
         if crate::editor::linked::save(id, ed, cx).is_none() { return self.show_toast_kind(ToastKind::Error, crate::l10n::text("文档保存失败"), cx) }
-        if !crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) { crate::cloud::Cloud::resolve(&record, keep, cx); return }
-        let fresh = self.store.with(Some(id), |s| { s.accept_file(id); s.refresh_external(id) });
+        let Some(done) = crate::cloud::ui::conflicts::resolve_local(&self.store, &record, keep) else {
+            match crate::cloud::Cloud::resolve(&record, keep, cx) { Ok(copy) => if let Some(c) = copy { self.show_copy(&c, cx) }, Err(e) => self.not_settled(&e, cx) }
+            return
+        };
+        self.picked(id, done, cx);
+        let fresh = self.store.with(Some(id), |s| s.refresh_external(id));
         if let Ok(Some(doc)) = fresh { self.take_in(id, doc, cx) }
         self.refresh_conflict_bars(id, cx);
     }

@@ -173,9 +173,9 @@ pub fn act(act: Act, window: &mut Window, cx: &mut App) {
         }
         Act::OpenConflict(key, path) => ask_window(window, Ask::OpenConflict { key, path }, cx),
         Act::Settle(record, keep) => {
-            Cloud::resolve(&record, keep, cx);
+            let done = Cloud::resolve(&record, keep, cx);
             ask_window(window, Ask::Settled, cx);
-            toast(Toast::new(ToastTone::Success, tr("已处理", "Done")), window, cx);
+            toast(match &done { Ok(_) => Toast::new(ToastTone::Success, tr("已处理", "Done")), Err(e) => super::not_settled(e) }, window, cx);
         }
         Act::Fold(which) => Cloud::set_view(cx, |v| match which { page::Fold::Elsewhere => v.elsewhere = !v.elsewhere, page::Fold::Deleted => v.deleted = !v.deleted }),
         Act::Reveal(key, path) => {

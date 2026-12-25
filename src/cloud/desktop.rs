@@ -973,18 +973,18 @@ pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::
 /// The top-level folder a record file belongs to: `<data>/roots/<key>/conflicts/<id>/<time>.json`.
 fn record_key(record: &Path) -> Option<String> { record.parent()?.parent()?.parent()?.file_name()?.to_str().map(str::to_string) }
 
-pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
+pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
     let key = record_key(record).ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = top_path(&key, cx).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     // The windows' edits first: the pick applies to what is on disk.
     flush_windows(false, cx);
     // the file gone (deleted or moved away), Theirs and Both bring theirs back
-    conflict::settle(&root, record, pick)?;
+    let done = conflict::settle(&root, record, pick)?;
     recount(&key, cx);
     if let Some(rt) = the(cx) { rt.sync_now(Some(&key)) }
     changed(cx);
-    Ok(())
+    Ok(done.copy)
 }
 
 fn run_for(key: &str, cx: &mut App) -> anyhow::Result<(runtime::Ctx, String)> {

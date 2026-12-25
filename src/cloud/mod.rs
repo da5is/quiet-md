@@ -442,8 +442,10 @@ impl Cloud {
     /// A file's conflict records (by its path in top-level folder `key`), oldest first.
     pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { backend::conflicts(key, path) }
     /// The person picked on a conflict bar: the file gets the pick, the record goes, and the folder syncs.
-    pub fn resolve(record: &Path, keep: Keep, cx: &mut App) {
-        real!(cx, if let Err(e) = backend::resolve(record, keep, cx) { crate::logging::write(&format!("cloud: resolving a conflict: {e:#}")) });
+    /// The recovery copy of what the file held; an error: nothing was changed, and the record stays.
+    pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
+        real!(cx, return backend::resolve(record, keep, cx).inspect_err(|e| crate::logging::write(&format!("cloud: resolving a conflict: {e:#}"))));
+        Ok(None)
     }
 
     /// A file's versions in the cloud, newest first.
