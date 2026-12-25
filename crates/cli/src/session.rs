@@ -56,9 +56,6 @@ pub(crate) struct Open {
     pub(crate) disk: Vec<u8>,
     pub(crate) rev: String,
     pub(crate) dirty: bool,
-    /// Keep what the file holds now as a version before saving, however
-    /// recent the last one (a restore, which can then be undone in turn).
-    pub(crate) keep_version: bool,
 }
 
 pub(crate) enum Pending {
@@ -81,14 +78,12 @@ pub(crate) enum Pending {
     Import { top: String, path: PathBuf, folder: Option<String> },
     /// 导入最新的开始指南: this build's guides as a new folder at `top`'s top.
     ImportGuides { top: String, chinese: bool },
-    RestoreTable { id: String, version: String },
     /// 彻底删除 from the 回收站 of `top`.
     Purge { top: String, id: String, title: String },
     /// Settings › 文档库 of top-level folder `top`.
-    Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32>, pictures_beside: Option<bool> },
+    Settings { top: String, trash_days: Option<u64>, pictures_beside: Option<bool> },
     /// Settings › 编辑 (and the like): fields of the app's preferences.json, `quiet settings --set`.
     Prefs(Vec<(&'static str, Value)>),
-    Version { id: String, what: VersionOp },
     /// 清理未使用的资源 of `top`: these files out of its `.assets/`.
     CleanAssets { top: String, names: Vec<String> },
     /// What the index keeps of a document's look: 页宽, 阅读模式, 引用列表, 目录, 文档信息 row.
@@ -100,9 +95,6 @@ pub(crate) enum Pending {
     /// 存为模板: a copy of `id` in its top-level folder's templates folder.
     SaveTemplate { id: String },
 }
-
-/// What a `Pending::Version` does to a document's 版本历史.
-pub(crate) enum VersionOp { Save(Option<String>), Label(String, Option<String>), Delete(String), Copy(String, String) }
 
 pub(crate) fn date_ms(ms: u64) -> String { date(ms / 1000) }
 
@@ -436,10 +428,10 @@ impl Session {
         let store = self.lib(&top)?;
         let file = store.file_path(&id).ok_or_else(|| fail("not_found", spec.to_string()))?;
         let disk = std::fs::read(&file)?;
-        // As an editor would: the store then keeps the text a save replaces as a version.
+        // As an editor would: what a save merges with, and replaces.
         let doc = store.load_for_edit(&id, false).map_err(|e| fail("parse", format!("{path}: {e:#}")))?;
         let key = format!("d{}", self.docs.len() + 1);
-        self.docs.push(Open { key, top, id: Some(id), path, title, kind, orig: doc.clone(), doc, rev: rev_of(&disk), disk, dirty: false, keep_version: false });
+        self.docs.push(Open { key, top, id: Some(id), path, title, kind, orig: doc.clone(), doc, rev: rev_of(&disk), disk, dirty: false });
         Ok(self.docs.len() - 1)
     }
 
@@ -570,12 +562,9 @@ impl Session {
             "path" => self.disk_path(a),
             "table" => self.table(a),
             "check" => self.check(),
-            "history" => self.history(a),
-            "restore" => self.restore(a),
             "trash_list" => self.trash_list(),
             "trash_purge" => self.trash_purge(a),
             "settings" => self.settings(a),
-            "version_save" | "version_label" | "version_delete" | "version_copy" => self.version_op(op, a),
             "assets" => { let l = self.unused_assets()?; Ok(json!({ "unused": l.iter().map(|(k, n, size)| json!({ "path": self.full_path(k, &fdl_core::api::library::library_paths::asset_path(n)), "name": n, "size": size })).collect::<Vec<_>>() })) }
             "assets_clean" => self.assets_clean(a),
             "info" => self.doc_info(a),
@@ -613,6 +602,7 @@ impl Session {
             "board" => self.board(a),
             "board_add" => self.board_add(a),
             "board_remove" => self.board_remove(a),
+            _ if let Some(e) = crate::removed(op, None) => Err(e),
             _ => Err(fail("usage", format!("unknown operation {op:?}")).hint("`quiet help` lists the commands")),
         }
     }
@@ -1089,7 +1079,7 @@ impl Session {
             doc
         };
         let key = format!("d{}", self.docs.len() + 1);
-        self.docs.push(Open { key: key.clone(), top, id: None, path, title, kind, orig: Document::default(), doc, disk: vec![], rev: String::new(), dirty: true, keep_version: false });
+        self.docs.push(Open { key: key.clone(), top, id: None, path, title, kind, orig: Document::default(), doc, disk: vec![], rev: String::new(), dirty: true });
         self.pending.push(Pending::Create { key, folder, child_of: child_of.map(|(_, id)| id) });
         Ok(self.info(self.docs.len() - 1))
     }
@@ -1219,7 +1209,6 @@ impl Session {
             if !(self.docs[i].dirty && self.docs[i].id.is_some()) { continue; }
             let id = self.docs[i].id.clone().unwrap();
             let store = lib_in(&mut self.tops, &self.docs[i].top)?;
-            if self.docs[i].keep_version { let _ = store.save_version_now(&id); }
             // changed since it was read (the app saved meanwhile): the two are merged, neither written over
             store.save_editor(&id, &self.docs[i].doc).map_err(|e| crate::fail::Fail::at(e, &self.docs[i].path))?;
             let settled = store.settle_files(&id, &copied).map_err(|e| crate::fail::Fail::at(e, &self.docs[i].path))?;
@@ -1229,7 +1218,10 @@ impl Session {
             let d = &mut self.docs[i];
             let before = std::mem::replace(&mut d.rev, rev_of(&disk));
             (d.disk, d.dirty, d.orig) = (disk, false, d.doc.clone());
-            report.push(json!({ "path": d.path, "action": "saved", "rev_before": before, "rev": d.rev }));
+            let mut r = json!({ "path": d.path, "action": "saved", "rev_before": before, "rev": d.rev });
+            // The save took text out: where it was kept first.
+            if let Some(p) = store.take_copy(&id) { r["text_before"] = json!(p.display().to_string()); }
+            report.push(r);
         }
         report.extend(self.save_tables()?);
         for p in std::mem::take(&mut self.pending) {
@@ -1367,41 +1359,14 @@ impl Session {
                     crate::library::write_prefs(&set).map_err(|e| fail("io", format!("preferences: {e:#}")))?;
                     report.push(json!({ "path": "preferences", "action": "settings saved", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }));
                 }
-                Pending::Settings { top, trash_days, history_limit, pictures_beside } => {
+                Pending::Settings { top, trash_days, pictures_beside } => {
                     let store = self.lib(&top)?;
                     let mut st = store.settings();
                     if let Some(d) = trash_days { st.set_trash_days(d); }
-                    if let Some(n) = history_limit { st.set_history_limit(n); }
                     if let Some(b) = pictures_beside { st.set_assets_beside(b); }
                     store.save_settings(&st).map_err(crate::fail::Fail::from)?;
                     let pictures = if st.assets_beside() { "beside each document" } else { "in the folder's .assets" };
-                    report.push(json!({ "path": self.top_name(&top), "action": "settings saved", "changes": [format!("trash days {}, versions kept {}, pictures {pictures}", st.trash_days(), st.history_limit())] }));
-                }
-                Pending::Version { id, what } => {
-                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
-                    let store = self.lib_of(&id)?;
-                    let io = crate::fail::Fail::from;
-                    match what {
-                        VersionOp::Save(label) => {
-                            let made = store.save_version_now(&id).map_err(io)?;
-                            // The newest is the one just kept (or, nothing changed, the one that holds this text).
-                            if let Some(l) = &label && let Some(v) = store.versions(&id).first() { store.set_version_label(&id, &v.name, Some(l)).map_err(io)?; }
-                            let v = store.versions(&id).first().map(|v| v.name.clone());
-                            report.push(json!({ "path": path, "action": if made { "version saved" } else { "version unchanged" }, "to": v }));
-                        }
-                        VersionOp::Label(name, label) => { store.set_version_label(&id, &name, label.as_deref()).map_err(io)?; report.push(json!({ "path": path, "action": "version named", "to": format!("{name} “{}”", label.unwrap_or_default()) })); }
-                        VersionOp::Delete(name) => { store.delete_version(&id, &name).map_err(io)?; report.push(json!({ "path": path, "action": "version deleted", "to": name })); }
-                        VersionOp::Copy(name, title) => {
-                            // 另存副本: a 数据库's snapshot beside it; a document's at its top-level folder's top, as the app does.
-                            let made = if store.kind(&id) == DocKind::Table { store.copy_table_version(&id, &name, &title).map_err(io)? } else {
-                                let mut doc = store.version_document(&id, &name).map_err(io)?;
-                                doc.title = RichText::plain(&title);
-                                if store.is_markdown(&id) { store.create_markdown_in(&doc, "", None) } else { store.create_from_in(&doc, None) }.map_err(io)?
-                            };
-                            self.refresh();
-                            report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or(title), "action": "created from version", "source": format!("{path} {name}") }));
-                        }
-                    }
+                    report.push(json!({ "path": self.top_name(&top), "action": "settings saved", "changes": [format!("trash days {}, pictures {pictures}", st.trash_days())] }));
                 }
                 Pending::CleanAssets { top, names } => {
                     // Still unused now (as the app sweeps again before it moves anything).
@@ -1430,11 +1395,6 @@ impl Session {
                     self.lib_of(&id)?.convert(&id, markdown).map_err(|e| fail("io", format!("{from}: {e:#}")))?;
                     self.refresh();
                     report.push(json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": if markdown { "converted to Markdown" } else { "converted to a Quiet document" }, "from": from }));
-                }
-                Pending::RestoreTable { id, version } => {
-                    self.lib_of(&id)?.restore_version(&id, &version).map_err(crate::fail::Fail::from)?;
-                    let path = self.entry_by_id(&id).map(|e| e.meta.rel.clone()).unwrap_or_default();
-                    report.push(json!({ "path": path, "action": "restored version", "to": version }));
                 }
             }
         }
@@ -1470,16 +1430,9 @@ impl Session {
             Pending::SaveTemplate { id } => json!({ "path": rel(id), "action": "would save as template" }),
             Pending::Import { top, path, folder } => json!({ "path": path.display().to_string(), "action": "would import", "to": self.full_path(top, folder.as_deref().unwrap_or("")) }),
             Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::api::library::guides::folder_name(*chinese)), "action": "would import the guide" }),
-            Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),
             Pending::Purge { top, title, .. } => json!({ "path": self.full_path(top, title), "action": "would delete for good" }),
             Pending::Prefs(set) => json!({ "path": "preferences", "action": "would save settings", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }),
-            Pending::Settings { top, trash_days, history_limit, pictures_beside } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}")), pictures_beside.map(|b| format!("pictures {}", if b { "beside each document" } else { "in the folder's .assets" }))].into_iter().flatten().collect::<Vec<_>>()) }),
-            Pending::Version { id, what } => match what {
-                VersionOp::Save(l) => json!({ "path": rel(id), "action": "would save a version", "to": l }),
-                VersionOp::Label(n, l) => json!({ "path": rel(id), "action": "would name version", "to": format!("{n} “{}”", l.clone().unwrap_or_default()) }),
-                VersionOp::Delete(n) => json!({ "path": rel(id), "action": "would delete version", "to": n }),
-                VersionOp::Copy(n, t) => json!({ "path": t, "action": "would create from version", "source": format!("{} {n}", rel(id)) }),
-            },
+            Pending::Settings { top, trash_days, pictures_beside } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), pictures_beside.map(|b| format!("pictures {}", if b { "beside each document" } else { "in the folder's .assets" }))].into_iter().flatten().collect::<Vec<_>>()) }),
             Pending::Props { id, .. } => json!({ "path": rel(id), "action": "would save settings" }),
             Pending::Convert { id, markdown } => json!({ "path": rel(id), "action": if *markdown { "would convert to Markdown" } else { "would convert to a Quiet document" } }),
             Pending::CleanAssets { top, names } => json!({ "path": self.full_path(top, fdl_core::api::library::library_paths::ASSETS), "action": format!("would move {} unused file(s) out", names.len()), "changes": names }),

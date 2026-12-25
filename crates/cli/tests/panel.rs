@@ -26,8 +26,6 @@ impl App {
         let blocks = fdl_core::api::convert::paste::markdown_to_blocks("# Goals\nShip the panel.", fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain("Plan"), blocks, ..Default::default() }).unwrap();
         drop(store);
-        // This process's start of the folder's history goes on in the background: its files would be news to the panel.
-        fdl_core::api::sync::objects::settle(&lib);
         let web = lib.join("web-build");
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("quiet_md.js"), "export default 1").unwrap();

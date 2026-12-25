@@ -1,7 +1,6 @@
 //! `quiet sync` end to end against staging: two computers (each its own
 //! temporary folders, cloud home and test account session) sign in, upload,
-//! clone, edit both ways, look at a document's history, restore a version and
-//! export. Ignored by default; run with
+//! clone, edit both ways, export. Ignored by default; run with
 //!
 //! ```sh
 //! QUIET_CLOUD_API=https://staging.api.quiet.md \
@@ -79,19 +78,6 @@ fn two_computers_through_the_cli() {
     a.ok(&["sync", "now", "Notes"]);
     assert_eq!(read(&notes.join("周报.md")), "# 周报\n\nv2\n");
     assert_eq!(read(&notes.join("新.md")), "new\n");
-
-    // Two versions in the history (the index catches up just after a commit).
-    let mut versions = 0;
-    for _ in 0..20 {
-        versions = a.json(&["sync", "history", "Notes/周报.md"])["versions"].as_array().unwrap().len();
-        if versions >= 2 { break }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    assert!(versions >= 2, "history has {versions}");
-    a.ok(&["sync", "restore", "Notes/周报.md", "2"]);
-    assert_eq!(read(&notes.join("周报.md")), "# 周报\n\nv1\n");
-    b.ok(&["sync", "now"]);
-    assert_eq!(read(&b_notes.join("周报.md")), "# 周报\n\nv1\n");
 
     let export = a_root.join("export");
     a.ok(&["sync", "export", export.to_str().unwrap()]);

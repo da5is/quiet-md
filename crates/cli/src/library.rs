@@ -1,5 +1,4 @@
-//! Undoing and bringing in: a document's 版本历史 (every save keeps the
-//! text before it), the 回收站, and files from outside the library.
+//! The 回收站, settings, and files from outside the library.
 
 use std::path::{Path, PathBuf};
 
@@ -7,61 +6,12 @@ use fdl_core::api::library::store::Store;
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
-use crate::session::{Pending, Session, VersionOp, arg, date_ms, diff_lines, flag, need};
+use crate::session::{Pending, Session, arg, date_ms, flag, need};
 
 /// Bigger files are not documents (as the app's 导入).
 const IMPORT_LIMIT: u64 = 32 * 1024 * 1024;
 
 impl Session {
-    /// The version `spec` names among `id`'s: its file name, or `1` for the
-    /// newest, `2` the one before…
-    fn version(&mut self, id: &str, spec: &str) -> R<fdl_core::api::library::versions::Version> {
-        let list = self.lib_of(id)?.versions(id);
-        let s = spec.trim().trim_start_matches('@');
-        let hit = match s.parse::<usize>() {
-            Ok(n) if n >= 1 && n <= list.len() && s.len() < 6 => list.get(n - 1).cloned(),
-            _ => list.iter().find(|v| v.name == s || v.label.as_deref() == Some(s)).cloned(),
-        };
-        hit.ok_or_else(|| fail("not_found", format!("no version {spec:?} ({} kept)", list.len())).hint("`quiet history DOC` lists them; 1 is the newest"))
-    }
-
-    /// Versions of a document, newest first; with `version`, what changed from it to now.
-    pub(crate) fn history(&mut self, a: &Value) -> R<Value> {
-        let i = self.doc_arg(a)?;
-        let id = self.saved_id(i)?;
-        let path = self.docs[i].path.clone();
-        if let Some(spec) = arg(a, "version") {
-            let v = self.version(&id, spec)?;
-            let lines = self.lib_of(&id)?.version_diff(&id, &v.name, None).map_err(crate::fail::Fail::from)?;
-            return Ok(json!({ "path": path, "version": v.name, "time": date_ms(v.ms), "label": v.label, "diff": diff_lines(&lines) }));
-        }
-        // What the save after each version changed: from it to the next newer one (or now).
-        let store = self.lib_of(&id)?;
-        let all = store.versions(&id);
-        let list: Vec<Value> = all.iter().enumerate().map(|(n, v)| {
-            let newer = n.checked_sub(1).map(|k| all[k].name.as_str());
-            let lines = store.version_diff(&id, &v.name, newer).unwrap_or_default();
-            let (add, del) = lines.iter().fold((0, 0), |(a, d), l| match l.kind { fdl_core::api::doc::diff::Kind::Added => (a + 1, d), fdl_core::api::doc::diff::Kind::Removed => (a, d + 1), _ => (a, d) });
-            json!({ "n": n + 1, "version": v.name, "time": date_ms(v.ms), "size": v.size, "label": v.label, "then": format!("+{add} -{del}") })
-        }).collect();
-        Ok(json!({ "path": path, "versions": list }))
-    }
-
-    /// Put a document back as it was at a version; the text it has now is kept as a version first.
-    pub(crate) fn restore(&mut self, a: &Value) -> R<Value> {
-        let i = self.doc_arg(a)?;
-        let id = self.saved_id(i)?;
-        let v = self.version(&id, need(a, "version")?)?;
-        if self.docs[i].kind == "table" {
-            self.pending.push(Pending::RestoreTable { id, version: v.name.clone() });
-            return Ok(json!({ "path": self.docs[i].path, "restore": v.name, "time": date_ms(v.ms) }));
-        }
-        let doc = self.lib_of(&id)?.version_document(&id, &v.name).map_err(crate::fail::Fail::from)?;
-        let d = &mut self.docs[i];
-        if d.doc != doc { d.doc = doc; d.dirty = true; d.keep_version = true; }
-        Ok(json!({ "path": d.path, "restore": v.name, "time": date_ms(v.ms) }))
-    }
-
     /// Every top-level folder's 回收站 (each top-level folder keeps its own), as (top-level folder key, entry).
     fn all_trash(&mut self) -> Vec<(String, fdl_core::api::library::store::TrashEntry)> {
         self.tops.folders.iter_mut().filter_map(|r| Some((r.key.clone(), r.store.as_mut()?)))
@@ -107,23 +57,20 @@ impl Session {
     }
 
     /// Settings › 文档库, per top-level folder: 自动删除 days of the 回收站 (the app sets them on
-    /// every top-level folder at once), 版本历史's versions kept per document and 图片存放位置
+    /// every top-level folder at once), and 图片存放位置
     /// (`pictures`: beside, each document's own `<name>.assets/`, or top, the folder's `.assets/`). Read, or set at commit.
     pub(crate) fn settings(&mut self, a: &Value) -> R<Value> {
         let only = match arg(a, "folder") { Some(f) => match self.landing(Some(f))? { (k, None) => Some(k), _ => return Err(fail("usage", "settings belong to a top-level folder")).map_err(|f| f.hint("--in one of the folders `quiet ls` lists")) }, None => None };
         let days = a.get("trash_days").and_then(Value::as_u64);
-        let keep = a.get("history_limit").and_then(Value::as_u64);
         let beside = match arg(a, "pictures") { None => None, Some("beside") => Some(true), Some("top") => Some(false), Some(x) => return Err(fail("bad_args", format!("pictures {x:?}: beside or top"))) };
         if let Some(d) = days && !(1..=fdl_core::api::library::store::TRASH_DAYS).contains(&d) { return Err(fail("bad_args", format!("trash days: 1 to {}", fdl_core::api::library::store::TRASH_DAYS))); }
-        let (lo, hi) = (fdl_core::api::library::versions::clamp_limit(0), fdl_core::api::library::versions::clamp_limit(u32::MAX));
-        if let Some(n) = keep && !(lo as u64..=hi as u64).contains(&n) { return Err(fail("bad_args", format!("history limit: {lo} to {hi} versions"))); }
         let keys: Vec<String> = self.tops.folders.iter().filter(|r| r.store.is_some() && only.as_ref().is_none_or(|k| *k == r.key)).map(|r| r.key.clone()).collect();
         let mut list = vec![];
         for k in &keys {
             let st = self.lib(k)?.settings();
             let pictures = if self.lib(k)?.assets_beside() { "beside" } else { "top" };
-            list.push(json!({ "folder": self.top_name(k), "key": k, "trash_days": st.trash_days(), "history_limit": st.history_limit(), "pictures": pictures }));
-            if days.is_some() || keep.is_some() || beside.is_some() { self.pending.push(Pending::Settings { top: k.clone(), trash_days: days, history_limit: keep.map(|n| n as u32), pictures_beside: beside }); }
+            list.push(json!({ "folder": self.top_name(k), "key": k, "trash_days": st.trash_days(), "pictures": pictures }));
+            if days.is_some() || beside.is_some() { self.pending.push(Pending::Settings { top: k.clone(), trash_days: days, pictures_beside: beside }); }
         }
         let prefs = read_prefs();
         let quick = prefs.get("quick_note_folder").and_then(Value::as_str).filter(|k| !k.is_empty());
@@ -148,35 +95,6 @@ impl Session {
         let (editing, privacy) = (shown(EDITING), shown(PRIVACY));
         if !set.is_empty() { self.pending.push(Pending::Prefs(set)); }
         Ok(json!({ "folders": list, "quick_note_folder": quick, "editing": editing, "privacy": privacy }))
-    }
-
-    /// 版本历史's buttons: 保存当前版本 (`label`: named), 重命名版本, 删除版本, 另存副本.
-    pub(crate) fn version_op(&mut self, op: &str, a: &Value) -> R<Value> {
-        let i = self.doc_arg(a)?;
-        let id = self.saved_id(i)?;
-        let (path, title) = (self.docs[i].path.clone(), self.docs[i].title.clone());
-        if op == "version_save" {
-            if self.docs[i].dirty { return Err(fail("bad_args", "save the edits of this run first: a version keeps the file as it is on disk")); }
-            self.pending.push(Pending::Version { id, what: VersionOp::Save(arg(a, "label").map(str::to_string)) });
-            return Ok(json!({ "path": path, "save_version": true }));
-        }
-        let names: Vec<String> = match a.get("versions") { Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).map(str::to_string).collect(), _ => vec![need(a, "version")?.to_string()] };
-        let mut found = vec![];
-        for n in &names { found.push(self.version(&id, n)?); }
-        let v = &found[0];
-        let what = match op {
-            "version_label" => VersionOp::Label(v.name.clone(), arg(a, "label").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)),
-            "version_copy" => {
-                // As the app names it: the title, then the version's name or time.
-                let tag = v.label.clone().unwrap_or_else(|| date_ms(v.ms).rsplit(' ').next().unwrap_or_default().to_string());
-                VersionOp::Copy(v.name.clone(), arg(a, "title").map(str::to_string).unwrap_or_else(|| format!("{title}（{tag}）")))
-            }
-            _ => { for v in &found[1..] { self.pending.push(Pending::Version { id: id.clone(), what: VersionOp::Delete(v.name.clone()) }); } VersionOp::Delete(v.name.clone()) }
-        };
-        let mut out = json!({ "path": path, "version": v.name, "time": date_ms(v.ms) });
-        match &what { VersionOp::Label(_, l) => out["label"] = json!(l), VersionOp::Copy(_, t) => out["copy"] = json!(t), VersionOp::Delete(_) => out["delete"] = json!(found.iter().map(|v| v.name.clone()).collect::<Vec<_>>()), VersionOp::Save(_) => {} }
-        self.pending.push(Pending::Version { id, what });
-        Ok(out)
     }
 
     /// 清理未使用的资源 (Settings › 文档库): pictures and files no document uses, moved out of

@@ -1,7 +1,6 @@
-//! A folder's history as Git (docs/design/history-and-sync.md §6):
-//! `quiet export --git DEST [--in FOLDER]`. A synced folder exports the cloud's
-//! history (the whole of it the service keeps); local history for folders that
-//! don't sync comes with §5. Run again on the same DEST, it appends what is new.
+//! A synced folder's changes as Git (docs/design/history-and-sync.md §6):
+//! `quiet export --git DEST [--in FOLDER]` and `quiet sync mirror`, from the commits the
+//! cloud keeps. Run again on the same DEST, it appends what is new.
 
 use std::path::{Path, PathBuf};
 
@@ -38,10 +37,10 @@ fn own_repo(login: &str, repo: &str) -> R<(String, String)> {
 
 fn bad_repo(full: &str) -> crate::fail::Fail { fail("bad_args", format!("not a repository: {full:?}")).hint("--repo OWNER/NAME, or a bare NAME under your own account") }
 
-/// A folder's history ("cloud"): the cloud's, for now the only one (a local one for unsynced folders comes with history-and-sync.md §5).
+/// A folder's commits: the cloud's ("cloud").
 fn source_for(home: &Home, key: &str, path: &Path) -> R<(&'static str, Box<dyn Source>)> {
     let Some(l) = home.load().folders.into_iter().find(|l| l.key == key) else {
-        return Err(fail("no_history", format!("{} keeps no history yet: it doesn't sync", name_of(path))).hint("`quiet sync on FOLDER` syncs it; its history starts then"))
+        return Err(fail("not_synced", format!("{} doesn't sync: there are no commits to export", name_of(path))).hint("`quiet sync on FOLDER` syncs it; they start then"))
     };
     let r = run(home)?;
     Ok(("cloud", Box::new(CloudHistory::new(&r, api(home), &l.library, Some(l.path.clone())).map_err(|e| fail("locked", e.to_string()))?)))
@@ -201,222 +200,6 @@ pub fn export_git(a: &Args, out: &mut String) -> R<()> {
         for k in v["kept"].as_array().into_iter().flatten() { *out += &format!("  kept as you changed it: {}\n", k.as_str().unwrap_or("")); }
     }
     for f in &failed { *out += &format!("{}\tnot exported: {}\n", f["folder"].as_str().unwrap_or(""), f["error"].as_str().unwrap_or("")); }
-    Ok(())
-}
-
-// ------------------------------------------------------------ log, show, diff, blame, revert, restore --at
-// docs/design/history-and-sync.md §4: the work is fdl_core::api::sync::history_ops's (the 版本历史 drawer's too); here
-// the arguments, the printing and the sync after a change. A synced folder's cloud history for now.
-
-use fdl_core::api::sync::file_diff::{FileDiff, Status};
-use fdl_core::api::sync::git_export::Commit;
-use fdl_core::api::sync::history_ops::{self as ops, Hist, Problem, Undo, under};
-use fdl_core::api::sync::cloud::local::Link;
-
-/// history_ops' error as the CLI says it: its code and hint, else an I/O failure.
-fn said(e: anyhow::Error) -> crate::fail::Fail {
-    match e.downcast_ref::<Problem>() {
-        Some(p) => { let f = fail(p.code, p.message.clone()); match &p.hint { Some(h) => f.hint(h.clone()), None => f } }
-        None => io(e),
-    }
-}
-
-/// A synced folder and a path in it ("" for all of it): `FOLDER[/path]`, a path on disk, or
-/// `--in FOLDER` (the only synced folder without either).
-fn locate(home: &Home, spec: Option<&str>, only: Option<&str>) -> R<(Link, String)> {
-    let links = home.load().folders;
-    if links.is_empty() { return Err(fail("not_synced", "no folder syncs: history comes from the cloud's").hint("`quiet sync on FOLDER`")) }
-    let named = |n: &str| links.iter().find(|l| name_of(&l.path).eq_ignore_ascii_case(n.trim_end_matches(['/', '\\'])) || l.key == n).cloned();
-    let Some(spec) = spec else {
-        if let Some(o) = only { return named(o).map(|l| (l, String::new())).ok_or_else(|| fail("not_found", format!("{o:?} doesn't sync")).hint("`quiet sync status` lists the synced folders")) }
-        if links.len() == 1 { return Ok((links[0].clone(), String::new())) }
-        return Err(fail("usage", "say which folder: --in FOLDER, or a path in it").hint("`quiet sync status` lists the synced folders"))
-    };
-    if let Ok(abs) = std::path::absolute(spec) && abs.exists() {
-        let abs = abs.canonicalize().unwrap_or(abs);
-        for l in &links {
-            let root = l.path.canonicalize().unwrap_or(l.path.clone());
-            if let Ok(r) = abs.strip_prefix(&root) { return Ok((l.clone(), r.to_string_lossy().replace('\\', "/"))) }
-        }
-    }
-    let (f, rest) = spec.split_once('/').unwrap_or((spec, ""));
-    let l = named(f).or_else(|| only.and_then(named)).ok_or_else(|| fail("not_found", format!("{spec:?} isn't in a synced folder")).hint("write it as FOLDER/path, or give its path on disk"))?;
-    let rest = if named(f).is_some() { rest.to_string() } else { spec.to_string() };
-    let rest = ops::with_ext(&l.path, rest.trim_end_matches('/'));
-    Ok((l, rest))
-}
-
-/// Quiet's own files (`.quiet/`: who pinned what, when a page was made) are left out unless --all.
-fn keeper<'a>(a: &'a Args, rel: &'a str) -> impl Fn(&str) -> bool + 'a { move |p: &str| under(p, rel) && (a.has("all") || !p.starts_with(".quiet/")) }
-
-fn when(s: &str) -> R<u64> { ops::when(s).ok_or_else(|| fail("bad_args", format!("not a time: {s:?}")).hint("2h, 3d, yesterday, 15:00 or 2026-12-08 15:00")) }
-
-fn open(home: &Home, link: &Link) -> R<Hist> {
-    let r = run(home)?;
-    let src = CloudHistory::new(&r, api(home), &link.library, Some(link.path.clone())).map_err(|e| fail("locked", e.to_string()))?;
-    Hist::open(Box::new(src), link.path.clone()).map_err(|e| match e.downcast_ref::<Problem>() {
-        Some(p) if p.code == "no_history" => fail("no_history", format!("{} has no history in the cloud yet", name_of(&link.path))),
-        _ => said(e),
-    })
-}
-
-fn find(h: &Hist, r: &str) -> R<usize> {
-    h.find(r).map_err(|e| match e.downcast_ref::<Problem>() {
-        Some(p) if p.message == "the history starts later" => fail("not_found", format!("the history starts later ({})", crate::sync::fmt_time(h.commits[0].time_ms))),
-        _ => said(e),
-    })
-}
-
-fn commit_json(c: &Commit, files: &[String]) -> Value {
-    let by: Vec<Value> = fdl_core::api::library::writers::parse(&c.message).into_iter().map(|(who, batch, paths)| json!({ "who": who, "batch": batch, "paths": paths })).collect();
-    json!({ "commit": c.id, "time": c.time_ms, "device": c.device_name, "by": by, "message": ops::first_line(&c.message), "files": files })
-}
-
-/// `quiet log [PATH] [--in FOLDER] [--by WHO] [--since TIME] [--limit N]`.
-pub fn log(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, &link)?;
-    let limit = a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(20usize);
-    let since = a.get("since").map(when).transpose()?;
-    let by = a.get("by").map(str::to_lowercase);
-    let list = h.log(&keeper(a, &rel), limit, since, by.as_deref(), rel.is_empty()).map_err(said)?;
-    if a.has("json") { *out += &format!("{}\n", json!(list.iter().map(|(i, f)| commit_json(&h.commits[*i], f)).collect::<Vec<_>>())); return Ok(()) }
-    if list.is_empty() { *out += "no changes\n"; }
-    for (i, files) in &list {
-        let c = &h.commits[*i];
-        *out += &format!("{}  {}  {}  {}\n", &c.id[..12], crate::sync::fmt_time(c.time_ms), ops::who(c), ops::first_line(&c.message));
-        for f in files.iter().take(8) { *out += &format!("    {f}\n"); }
-        if files.len() > 8 { *out += &format!("    … {} more\n", files.len() - 8); }
-    }
-    Ok(())
-}
-
-fn cut(s: &str) -> String { let s = s.replace('\n', " "); if s.chars().count() > 160 { format!("{}…", s.chars().take(160).collect::<String>()) } else { s } }
-
-fn diff_text(d: &FileDiff) -> String {
-    let mut s = format!("{} {}\n", match d.status { Status::Added => "+", Status::Removed => "-", Status::Changed => "~" }, d.path);
-    for b in &d.blocks {
-        s += &match b {
-            fdl_core::api::doc::changes::Hunk::Added { text, .. } => format!("    + {}\n", cut(text)),
-            fdl_core::api::doc::changes::Hunk::Removed { text, .. } => format!("    - {}\n", cut(text)),
-            fdl_core::api::doc::changes::Hunk::Changed { before, after, .. } => format!("    ~ {}\n      → {}\n", cut(before), cut(after)),
-        };
-    }
-    for l in d.lines.iter().take(200) { s += &format!("    {}\n", cut(l)); }
-    if let Some((x, y)) = d.sizes { s += &format!("    {x} → {y} bytes\n"); }
-    s
-}
-
-/// `quiet show CHANGE [PATH] [--in FOLDER]`: what one change did, block by block.
-pub fn show(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let which = a.pos.first().ok_or_else(|| fail("usage", "quiet show CHANGE [PATH]").hint("CHANGE: an id from `quiet log`, @0 for the last"))?;
-    let (link, rel) = locate(&home, a.pos.get(1).map(String::as_str), a.get("in"))?;
-    let h = open(&home, &link)?;
-    let i = find(&h, which)?;
-    let c = &h.commits[i];
-    let (files, diffs) = h.show(i, &keeper(a, &rel)).map_err(said)?;
-    if a.has("json") { let mut v = commit_json(c, &files); v["diff"] = json!(diffs); *out += &format!("{v}\n"); return Ok(()) }
-    *out += &format!("{}  {}  {}\n{}\n\n", c.id, crate::sync::fmt_time(c.time_ms), ops::who(c), ops::first_line(&c.message));
-    for d in &diffs { *out += &diff_text(d); }
-    Ok(())
-}
-
-/// `quiet diff [PATH] [FROM [TO]]`: from a change or time (the last change without it) to another, or to the files as they are now.
-pub fn diff(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, &link)?;
-    let from = match a.pos.get(1) { Some(r) => find(&h, r)?, None => h.commits.len() - 1 };
-    let to = a.pos.get(2).map(|r| find(&h, r)).transpose()?;
-    let diffs = h.diff(from, to, &keeper(a, &rel)).map_err(said)?;
-    if a.has("json") { *out += &format!("{}\n", json!({ "from": h.commits[from].id, "to": to.map(|t| h.commits[t].id.clone()), "diff": diffs })); return Ok(()) }
-    if diffs.is_empty() { *out += "no differences\n"; }
-    for d in &diffs { *out += &diff_text(d); }
-    Ok(())
-}
-
-/// Puts `writes` in the folder and syncs it, so the change goes up named after who made it.
-fn write_and_sync(home: &Home, link: &Link, writes: &[(String, Option<Vec<u8>>)]) -> R<()> {
-    if writes.is_empty() { return Ok(()) }
-    ops::write(&link.path, writes).map_err(said)?;
-    let r = run(home)?;
-    let mut t = String::new();
-    crate::sync::sync_one(&r, link, &mut t)?;
-    Ok(())
-}
-
-/// `quiet restore PATH --at TIME [--exact] [--dry-run]`: a file or folder as it was then, files
-/// removed since included; files made since stay unless --exact. The restoring goes up as a new change.
-pub fn restore_at(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let at = a.get("at").unwrap_or_default();
-    let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, &link)?;
-    let i = find(&h, at)?;
-    let c = &h.commits[i];
-    let keep = keeper(a, &rel);
-    let r = h.restore(i, &keep, a.has("exact")).map_err(said)?;
-    if r.empty && !rel.is_empty() { return Err(fail("not_found", format!("{rel} wasn't there at {}", crate::sync::fmt_time(c.time_ms))).hint("`quiet log PATH` shows when it was")) }
-    let dry = a.has("dry-run");
-    if !dry { write_and_sync(&home, &link, &r.writes)?; }
-    if a.has("json") { *out += &format!("{}\n", json!({ "commit": c.id, "time": c.time_ms, "restored": r.back, "removed": r.gone, "dry_run": dry })); return Ok(()) }
-    if r.back.is_empty() && r.gone.is_empty() { *out += &format!("already as it was at {}\n", crate::sync::fmt_time(c.time_ms)); return Ok(()) }
-    let verb = if dry { "would put back" } else { "put back" };
-    for p in &r.back { *out += &format!("{verb}\t{p}\n"); }
-    for p in &r.gone { *out += &format!("{}\t{p}\n", if dry { "would remove" } else { "removed" }); }
-    if !dry { *out += &format!("as it was at {} ({}); the change went up as a new version\n", crate::sync::fmt_time(c.time_ms), &c.id[..12]); }
-    Ok(())
-}
-
-/// `quiet blame DOC [--limit N]`: who last changed each block, from which device, when.
-pub fn blame(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    if rel.is_empty() || link.path.join(&rel).is_dir() { return Err(fail("usage", "quiet blame DOC: a page, not a folder")) }
-    let h = open(&home, &link)?;
-    let (rows, labels) = h.blame(&rel, a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(60usize)).map_err(|e| match e.downcast_ref::<Problem>() {
-        Some(p) if p.code == "no_history" => fail("no_history", format!("{rel} has no versions in the cloud yet")),
-        _ => said(e),
-    })?;
-    let label = |v: usize| { let (c, t, w) = &labels[v]; json!({ "commit": c, "time": t, "who": if c.is_none() { "not synced yet" } else { w.as_str() } }) };
-    if a.has("json") {
-        *out += &format!("{}\n", json!({ "path": rel, "blocks": rows.iter().map(|(t, v)| json!({ "text": t, "change": label(*v) })).collect::<Vec<_>>() }));
-        return Ok(())
-    }
-    for (t, v) in &rows {
-        let l = label(*v);
-        let id = l["commit"].as_str().map_or("············".to_string(), |c| c[..12].to_string());
-        *out += &format!("{id}  {}  {:<20} │ {}\n", crate::sync::fmt_time(l["time"].as_u64().unwrap_or(0)), l["who"].as_str().unwrap_or(""), cut(t));
-    }
-    Ok(())
-}
-
-/// `quiet revert CHANGE [PATH] [--take PATH]… [--dry-run]` or `quiet revert --batch ID`: undo a change, or every
-/// change an agent's round (its `Quiet-By:` batch) made, as a new change. A file changed since is merged
-/// block by block (a page); where that can't be done it is listed and left, unless --take names it.
-pub fn revert(a: &Args, out: &mut String) -> R<()> {
-    let home = Home::new();
-    let batch = a.get("batch");
-    let spec = if batch.is_some() { a.pos.first() } else { a.pos.get(1) };
-    let (link, rel) = locate(&home, spec.map(String::as_str), a.get("in"))?;
-    let h = open(&home, &link)?;
-    let undo = match batch {
-        Some(b) => Undo::Batch(b.to_string()),
-        None => Undo::Change(find(&h, a.pos.first().ok_or_else(|| fail("usage", "quiet revert CHANGE [PATH] | quiet revert --batch ID").hint("CHANGE: an id from `quiet log`, @0 for the last"))?)?),
-    };
-    let take: Vec<&String> = a.all("take").iter().collect();
-    let r = h.revert(&undo, &keeper(a, &rel), &|p| take.iter().any(|t| p == t.as_str() || under(p, t))).map_err(said)?;
-    let dry = a.has("dry-run");
-    if !dry { write_and_sync(&home, &link, &r.writes)?; }
-    let range = if r.first == r.last { h.commits[r.last].id[..12].to_string() } else { format!("{}..{}", &h.commits[r.first].id[..12], &h.commits[r.last].id[..12]) };
-    if a.has("json") { *out += &format!("{}\n", json!({ "reverted": range, "put_back": r.put, "changed_since": r.left, "dry_run": dry })); return Ok(()) }
-    if r.put.is_empty() && r.left.is_empty() { *out += &format!("nothing to undo: {range} is undone already\n"); return Ok(()) }
-    for p in &r.put { *out += &format!("{}\t{p}\n", if dry { "would undo" } else { "undid" }); }
-    for p in &r.left { *out += &format!("changed since, left as it is\t{p}\n"); }
-    if !r.left.is_empty() { *out += "hint: --take PATH undoes one anyway (the later changes to it are lost; they stay in the history)\n"; }
-    if !dry && !r.put.is_empty() { *out += &format!("undid {range}; the undoing went up as a new change\n"); }
     Ok(())
 }
 

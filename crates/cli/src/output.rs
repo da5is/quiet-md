@@ -143,15 +143,6 @@ pub fn text(op: &str, v: &Value) -> String {
                 o += &format!("{:<22} {:<10} {},{} {}×{} {what}{ends}\n", s(e, "id"), s(e, "type"), s(e, "x"), s(e, "y"), s(e, "w"), s(e, "h"));
             }
         }
-        "history" if v.get("diff").is_some() => {
-            o += &format!("{}: from version {} ({}) to now\n", s(v, "path"), s(v, "version"), s(v, "time"));
-            for l in list(v, "diff") { o += &format!("  {}\n", l.as_str().unwrap_or("")); }
-        }
-        "history" => {
-            let vs: Vec<&Value> = list(v, "versions").collect();
-            o += &format!("{}: {} versions, newest first. Each is the text before a save; \"then\" is what that save changed (lines added/removed).\n", s(v, "path"), vs.len());
-            for x in vs { o += &format!("{:>3}  {}  then {:<10} {:<28} {}{}\n", s(x, "n"), s(x, "time"), s(x, "then"), s(x, "version"), size(x["size"].as_u64().unwrap_or(0)), x.get("label").and_then(Value::as_str).map(|l| format!("  “{l}”")).unwrap_or_default()); }
-        }
         "trash_list" => {
             let items: Vec<&Value> = list(v, "items").collect();
             o += &format!("{} in the trash (kept {} days)\n", items.len(), s(v, "days"));
@@ -165,7 +156,7 @@ pub fn text(op: &str, v: &Value) -> String {
         "path" => o += &format!("{}\n", s(v, if s(v, "print") == "relative" { "relative" } else { "file" })),
         "trash_purge" => for t in list(v, "purge") { o += &format!("deleting for good: {}/{}  ({})\n", s(t, "folder"), s(t, "title"), s(t, "id")); },
         "settings" => {
-            for f in list(v, "folders") { o += &format!("{}  trash kept {} days, {} versions kept per document, pictures {}\n", s(f, "folder"), s(f, "trash_days"), s(f, "history_limit"), if s(f, "pictures") == "top" { "in its .assets" } else { "beside each document" }); }
+            for f in list(v, "folders") { o += &format!("{}  trash kept {} days, pictures {}\n", s(f, "folder"), s(f, "trash_days"), if s(f, "pictures") == "top" { "in its .assets" } else { "beside each document" }); }
             if v["quick_note_folder"].is_string() { o += &format!("quick notes go to {}\n", s(v, "quick_note_folder")); }
             for part in ["editing", "privacy"] {
                 let Some(e) = v[part].as_object() else { continue };
@@ -203,10 +194,10 @@ pub fn text(op: &str, v: &Value) -> String {
             if v["assets"].is_string() { o += &format!("pictures and files in {}\n", s(v, "assets")); }
             if v["missing"].as_u64().unwrap_or(0) > 0 { o += &format!("{} picture(s) or file(s) could not be copied\n", s(v, "missing")); }
         }
-        "version_save" | "version_label" | "version_delete" | "version_copy" | "convert" => {}
+        "convert" => {}
         "info" => {
             o += &format!("{}  [{}]  in {}\n", s(v, "path"), s(v, "kind"), s(v, "folder"));
-            if v.get("words").is_some() { o += &format!("{} words, {} characters, {} bytes, {} versions kept, rev {}\n", s(v, "words"), s(v, "chars"), s(v, "size"), s(v, "versions"), s(v, "rev")); }
+            if v.get("words").is_some() { o += &format!("{} words, {} characters, {} bytes, rev {}\n", s(v, "words"), s(v, "chars"), s(v, "size"), s(v, "rev")); }
             if v.get("documents").is_some() { o += &format!("{} documents, {} folders inside\n", s(v, "documents"), s(v, "folders")); }
             o += &format!("created {}, modified {}{}{}\n", s(v, "created"), s(v, "modified"), if v["pinned"] == true { ", pinned" } else { "" }, if v["locked"] == true { ", locked" } else { "" });
             if v["disk"].is_string() { o += &format!("on disk: {}\n", s(v, "disk")); }
@@ -235,7 +226,7 @@ pub fn text(op: &str, v: &Value) -> String {
         "table_delete" => o += &format!("deleted {} row(s){}\n", s(v, "deleted"), if list(v, "rows").count() > 0 { format!(": {}", list(v, "rows").filter_map(Value::as_str).collect::<Vec<_>>().join(", ")) } else { String::new() }),
         "board_add" => o += &format!("added {}\n", refs(&v["added"])),
         "board_remove" => o += &format!("removed {} element(s)\n", s(v, "removed")),
-        "create" | "mkdir" | "rename" | "mv" | "trash" | "restore" | "untrash" | "import" | "pin" | "unpin" | "lock" | "unlock" | "duplicate" | "guide_import" => {}
+        "create" | "mkdir" | "rename" | "mv" | "trash" | "untrash" | "import" | "pin" | "unpin" | "lock" | "unlock" | "duplicate" | "guide_import" => {}
         _ => o += &format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()),
     }
     o
@@ -268,6 +259,7 @@ pub fn report(r: &Value, dry: bool) -> String {
         let rev = match (c.get("rev_before"), c.get("rev")) { (Some(a), Some(b)) => format!("  rev {} → {}", a.as_str().unwrap_or(""), b.as_str().unwrap_or("")), (None, Some(b)) => format!("  rev {}", b.as_str().unwrap_or("")), _ => String::new() };
         let extra = c.get("from").map(|f| format!("  (was {})", f.as_str().unwrap_or(""))).or_else(|| c.get("source").map(|f| format!("  (from {})", f.as_str().unwrap_or("")))).or_else(|| c.get("to").map(|t| format!(" → {}", t.as_str().unwrap_or("")))).unwrap_or_default();
         o += &format!("{} {}{extra}{rev}\n", s(c, "action"), s(c, "path"));
+        if c["text_before"].is_string() { o += &format!("    the text before is kept at {}\n", s(c, "text_before")); }
         for l in list(c, "diff").chain(list(c, "changes")) { o += &format!("    {}\n", l.as_str().unwrap_or("")); }
     }
     if dry { o += if r.as_array().is_some_and(|l| !l.is_empty()) { "(dry run: nothing written)\n" } else { "(dry run: nothing would change)\n" }; }

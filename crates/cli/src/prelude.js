@@ -73,12 +73,6 @@ class Doc {
   board(o = {}) { return this._call("board", { at: __anchor(o.at), full: o.full }); }
   addToBoard(elements, o = {}) { return this._call("board_add", { elements, at: __anchor(o.at), replace: o.replace }).added; }
   removeFromBoard(ids, o = {}) { return this._call("board_remove", { ids: [].concat(ids), at: __anchor(o.at) }).removed; }
-  history(version) { return this._call("history", { version: version == null ? undefined : String(version) }); }
-  restore(version) { this._call("restore", { version: String(version) }); }
-  saveVersion(label) { this._call("version_save", { label }); }
-  labelVersion(version, label) { this._call("version_label", { version: String(version), label }); }
-  deleteVersions(versions) { this._call("version_delete", { versions: [].concat(versions).map(String) }); }
-  copyVersion(version, title) { this._call("version_copy", { version: String(version), title }); }
   info() { return this._call("info"); }
   props(p = {}) { return this._call("props", { icon: p.icon, cover: p.cover, cover_x: p.coverX, cover_y: p.coverY, width: p.width, reading: p.reading, refs: p.refs, outline: p.outline, info_row: Array.isArray(p.infoRow) ? p.infoRow.join(",") : p.infoRow }); }
   convert(to, o = {}) { return this._call("convert", { to, force: o.force }); }
@@ -121,7 +115,7 @@ globalThis.lib = {
   info(path) { return __call("info", { doc: path }); },
   // every page's open (or o.status: solved, all) comments in a folder, the library's without one
   comments(folder, o = {}) { if (typeof folder === "object" && folder) { o = folder; folder = o.folder; } return __call("comments", { folder, status: o.status }).documents; },
-  settings(s = {}) { return __call("settings", { folder: s.folder ?? s.in, trash_days: s.trashDays, history_limit: s.historyLimit, pictures: s.pictures }); },
+  settings(s = {}) { return __call("settings", { folder: s.folder ?? s.in, trash_days: s.trashDays, pictures: s.pictures }); },
   unusedAssets() { return __call("assets").unused; },
   call: __call,
 };

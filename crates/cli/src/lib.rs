@@ -11,8 +11,8 @@ mod comments;
 mod entries;
 mod fail;
 mod feishu;
+mod git;
 mod help;
-mod history;
 mod js;
 mod library;
 mod mcp;
@@ -51,7 +51,7 @@ pub struct Args {
     read: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -159,9 +159,9 @@ fn cells(a: &Args) -> R<Option<Value>> {
     Ok(Some(Value::Object(o)))
 }
 
-const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "lock", "unlock", "duplicate", "template_new", "template_save", "restore", "untrash", "import", "table_add", "table_update", "table_delete",
+const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "lock", "unlock", "duplicate", "template_new", "template_save", "untrash", "import", "table_add", "table_update", "table_delete",
     "table_field_add", "table_field_change", "table_field_delete", "table_view_add", "table_view_set", "table_view_rename", "table_view_delete", "table_new", "table_rename", "table_remove", "table_import", "board_add", "board_remove", "guide_import",
-    "trash_purge", "settings", "props", "convert", "replace_text", "tidy_spacing", "table_duplicate", "table_move", "table_field_duplicate", "board_act", "board_set", "version_save", "version_label", "version_delete", "version_copy", "assets_clean",
+    "trash_purge", "settings", "props", "convert", "replace_text", "tidy_spacing", "table_duplicate", "table_move", "table_field_duplicate", "board_act", "board_set", "assets_clean",
     "comment_add", "comment_reply", "comment_edit", "comment_react", "comment_solve", "comment_reopen", "comment_delete"];
 
 /// `--where` (repeatable), `--any`, `--view`: which rows of a 数据表.
@@ -317,21 +317,6 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("links", _) => { with_doc(&mut v, false)?; "links" }
         ("path", _) => { v["doc"] = json!(a.nth(0, "a document or folder")?); if a.has("relative") { v["relative"] = json!(true); } "path" }
         ("check", _) => "check",
-        // `history save|label|delete|copy DOC …`: 版本历史's buttons (the word first, as `table add`).
-        ("history", _) if a.pos.len() >= 2 && matches!(a.pos[0].as_str(), "save" | "label" | "name" | "delete" | "rm" | "copy") => {
-            let what = a.pos[0].clone();
-            let mut v = json!({ "doc": a.pos[1], "split": true });
-            put(&mut v, "rev", a.get("expect-rev"));
-            let op = match what.as_str() {
-                "save" => { put(&mut v, "label", a.get("label")); "version_save" }
-                "label" | "name" => { v["version"] = json!(a.nth(2, "a version (from `quiet history DOC`)")?); put(&mut v, "label", a.pos.get(3).cloned().or(a.get("label").map(str::to_string))); "version_label" }
-                "delete" | "rm" => { if a.pos.len() < 3 { return Err(fail("usage", "quiet history delete DOC VERSION…")); } v["versions"] = json!(a.pos[2..]); "version_delete" }
-                _ => { v["version"] = json!(a.nth(2, "a version (from `quiet history DOC`)")?); put(&mut v, "title", a.pos.get(3).cloned()); "version_copy" }
-            };
-            return Ok((vec![(op.to_string(), v)], true));
-        }
-        ("history", _) => { with_doc(&mut v, false)?; put(&mut v, "version", a.pos.get(1).cloned()); "history" }
-        ("restore", _) => { with_doc(&mut v, false)?; v["version"] = json!(a.nth(1, "a version (from `quiet history DOC`)")?); "restore" }
         ("trash", _) => match a.pos.first().map(String::as_str) {
             None | Some("ls" | "list") => "trash_list",
             // 彻底删除 / 清空回收站: for good, so --force.
@@ -347,7 +332,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         },
         ("settings", _) => {
             put(&mut v, "folder", a.get("in"));
-            put(&mut v, "trash_days", num("trash-days")); put(&mut v, "history_limit", num("history-limit"));
+            put(&mut v, "trash_days", num("trash-days"));
             put(&mut v, "pictures", a.get("pictures"));
             if !a.all("set").is_empty() { v["set"] = json!(a.all("set")); }
             "settings"
@@ -590,6 +575,18 @@ pub fn execute(raw: Vec<String>, input: Input, out: &mut String) -> R<()> {
     r
 }
 
+/// The commands and operations that went with version history, said to be gone rather than unknown.
+const REMOVED: [&str; 11] = ["history", "restore", "log", "show", "diff", "blame", "revert", "version_save", "version_label", "version_delete", "version_copy"];
+pub(crate) fn removed(cmd: &str, sub: Option<&str>) -> Option<fail::Fail> {
+    let name = match (cmd, sub) {
+        ("sync", Some(s @ ("history" | "restore"))) => format!("sync {s}"),
+        ("help", Some(s)) if REMOVED.contains(&s) => s.to_string(),
+        (c, _) if REMOVED.contains(&c) => c.to_string(),
+        _ => return None,
+    };
+    Some(fail("removed", format!("{name:?} was removed: Quiet no longer keeps earlier versions of a document")).hint("`quiet untrash NAME` brings a deleted one back; a save that takes text out says where it kept the text before"))
+}
+
 fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     if a.pos.is_empty() {
         *out += &if a.has("version") { format!("quiet {}\n", env!("CARGO_PKG_VERSION")) } else { format!("{}\n", help::HELP) };
@@ -599,6 +596,7 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     if cmd != "set" && (a.has("seq-auto") || a.has("no-seq-auto") || a.get("seq-auto").is_some() || a.get("no-seq-auto").is_some()) {
         return Err(fail("usage", "--seq-auto / --no-seq-auto apply to `quiet set` only").hint("quiet set DOC#REF --seq-auto turns a heading's numbering on"));
     }
+    if let Some(e) = removed(&cmd, a.pos.first().map(String::as_str)) { return Err(e) }
     match cmd.as_str() {
         "help" => { *out += &help::of(a.pos.first().map(String::as_str))?; return Ok(()); }
         // `guide import`: a write like the others, below.
@@ -619,16 +617,8 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
         "sync" => return sync::sync(a, out),
         // Feishu sync: the account, and folders whose libraries it opens itself.
         "feishu" | "lark" => return feishu::feishu(a, out),
-        // A folder's history as a Git repository: the cloud's or the local one, no library to open.
-        "export" if a.get("git").is_some() => return history::export_git(a, out),
-        // A synced folder's cloud history, by block (docs/design/history-and-sync.md §4).
-        "log" => return history::log(a, out),
-        "show" => return history::show(a, out),
-        "diff" => return history::diff(a, out),
-        "blame" => return history::blame(a, out),
-        "revert" => return history::revert(a, out),
-        "restore" if a.get("at").is_some() => return history::restore_at(a, out),
-        // Feishu sync: the account, and folders whose libraries it opens itself.
+        // A synced folder's changes as a Git repository: no library to open.
+        "export" if a.get("git").is_some() => return git::export_git(a, out),
         _ => {}
     }
     let json_out = a.has("json");

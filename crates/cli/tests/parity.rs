@@ -212,7 +212,7 @@ fn top_level_folders_rename_and_order() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("\"exists\""), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// 彻底删除 and 清空回收站 need --force; 自动删除 days and versions kept are settings.
+/// 彻底删除 and 清空回收站 need --force; 自动删除 days are a setting.
 #[test]
 fn trash_for_good_and_settings() {
     let lib = library(&[("A", "a"), ("B", "b"), ("C", "c")]);
@@ -225,31 +225,11 @@ fn trash_for_good_and_settings() {
     assert_eq!(json(&lib, &["trash"])["items"].as_array().unwrap().len(), 2);
     ok(&lib, &["trash", "empty", "--force"]);
     assert_eq!(json(&lib, &["trash"])["items"].as_array().unwrap().len(), 0);
-    ok(&lib, &["settings", "--trash-days", "7", "--history-limit", "5"]);
+    ok(&lib, &["settings", "--trash-days", "7"]);
     let s = json(&lib, &["settings"]);
-    assert_eq!((s["folders"][0]["trash_days"].as_u64(), s["folders"][0]["history_limit"].as_u64()), (Some(7), Some(5)));
+    assert_eq!(s["folders"][0]["trash_days"].as_u64(), Some(7));
     assert_eq!(json(&lib, &["trash"])["days"], 7);
     assert_eq!(fails(&lib, &["settings", "--trash-days", "90"]).0, "bad_args");
-    let _ = std::fs::remove_dir_all(&lib);
-}
-
-/// 版本历史's buttons: 保存当前版本 (named), 重命名, 删除, 另存副本.
-#[test]
-fn versions_are_saved_named_deleted_and_copied() {
-    let lib = library(&[("Plan", "one")]);
-    ok(&lib, &["insert", "Plan", "--md", "two"]);
-    ok(&lib, &["history", "save", "Plan", "--label", "milestone"]);
-    let h = json(&lib, &["history", "Plan"]);
-    assert_eq!(h["versions"][0]["label"], "milestone", "{h}");
-    let n = h["versions"].as_array().unwrap().len();
-    ok(&lib, &["history", "label", "Plan", "milestone", "first cut"]);
-    assert_eq!(json(&lib, &["history", "Plan"])["versions"][0]["label"], "first cut");
-    let out = ok(&lib, &["history", "copy", "Plan", "first cut"]);
-    assert!(out.contains("created from version") && out.contains("Plan（first cut）"), "{out}");
-    assert!(ok(&lib, &["read", "Plan（first cut）"]).contains("two"));
-    ok(&lib, &["history", "delete", "Plan", "1"]);
-    assert_eq!(json(&lib, &["history", "Plan"])["versions"].as_array().unwrap().len(), n - 1);
-    assert_eq!(fails(&lib, &["history", "delete", "Plan", "99"]), ("not_found".to_string(), 3));
     let _ = std::fs::remove_dir_all(&lib);
 }
 

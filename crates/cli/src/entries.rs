@@ -230,7 +230,6 @@ impl Session {
         v["chars"] = json!(chars);
         v["size"] = json!(store.size_of(&it.id, &doc));
         v["disk"] = json!(store.file_path(&it.id).map(|p| p.display().to_string()));
-        v["versions"] = json!(store.versions(&it.id).len());
         v["rev"] = json!(rev);
         Ok(v)
     }
@@ -326,7 +325,7 @@ impl Session {
         let lost: Vec<fdl_core::api::convert::markdown::Loss> = if markdown { fdl_core::api::convert::markdown::losses(&self.docs[i].doc) } else { vec![] };
         let names: Vec<String> = lost.iter().map(|l| snake(&format!("{l:?}"))).collect();
         if !names.is_empty() && !flag_of(a, "force") && !flag_of(a, "dry_run") {
-            return Err(fail("confirm", format!("{} would lose: {}", it.path, names.join(", "))).hint("add --force to convert anyway (its text before is kept as a version)"));
+            return Err(fail("confirm", format!("{} would lose: {}", it.path, names.join(", "))).hint("add --force to convert anyway (the file as it was goes to the trash)"));
         }
         self.pending.push(Pending::Convert { id: it.id.clone(), markdown });
         Ok(json!({ "path": it.path, "to": if markdown { "md" } else { "doc" }, "loses": names }))

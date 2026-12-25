@@ -321,18 +321,27 @@ fn boards_take_element_skeletons() {
     assert!(std::fs::read_to_string(lib.join("Flow.excalidraw")).unwrap().contains("\"type\": \"excalidraw\""));
 }
 
+/// Earlier versions are no longer kept: their commands say so, whatever they are given, and no save writes any.
+/// A save that takes text out says where that is.
 #[test]
-fn history_undoes_a_save() {
+fn version_history_is_gone_and_says_so() {
     let lib = library(&[("Plan", PLAN)]);
-    ok(&lib, &["set", "Plan#2", "--text", "Ship it all"]);
-    let h = json(&lib, &["history", "Plan"]);
-    assert!(!h["versions"].as_array().unwrap().is_empty());
-    assert!(ok(&lib, &["history", "Plan", "1"]).contains("+ Ship it all"));
-    ok(&lib, &["restore", "Plan", "1"]);
-    assert!(ok(&lib, &["read", "Plan"]).contains("Ship the CLI."));
-    // The restore kept what it replaced: it can be undone too.
-    ok(&lib, &["restore", "Plan", "1"]);
-    assert!(ok(&lib, &["read", "Plan"]).contains("Ship it all"));
+    for c in [&["history", "Plan"][..], &["history", "save", "Plan"], &["restore", "Plan", "1"], &["restore", "Plan", "--at", "2h"], &["log"], &["log", "--help"], &["show", "@0"], &["diff"], &["blame", "Plan"], &["revert", "@0"],
+        &["sync", "history", "Plan"], &["sync", "restore", "Plan", "2"], &["help", "history"], &["call", "history", "{\"doc\":\"Plan\"}"], &["call", "version_save", "{\"doc\":\"Plan\"}"]] {
+        let o = quiet(&lib, c);
+        let e = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.code() == Some(1) && e.contains("error[removed]") && e.contains("hint:"), "{c:?}: {e}");
+    }
+    let help = ok(&lib, &["help"]);
+    assert!(!help.to_lowercase().contains("history") && !help.contains("版本历史"), "{help}");
+    let out = ok(&lib, &["set", "Plan#2", "--text", "Ship it all"]);
+    let at = out.lines().find_map(|l| l.trim().strip_prefix("the text before is kept at ")).unwrap_or_else(|| panic!("{out}"));
+    assert!(std::fs::read_to_string(at).unwrap().contains("Ship the CLI."));
+    ok(&lib, &["set", "Plan#2", "--text", "Ship it all, now"]);
+    ok(&lib, &["rename", "Plan", "Goals"]);
+    ok(&lib, &["rm", "Goals"]);
+    ok(&lib, &["untrash", "Goals"]);
+    for d in ["history", "history-trash", "objects"] { assert!(!lib.join(".quiet").join(d).exists(), "{d}"); }
 }
 
 #[test]
@@ -383,7 +392,7 @@ fn path_prints_the_file_and_takes_it_back() {
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "lock", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "lock", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -447,14 +456,6 @@ fn sections_can_be_extended_and_read_without_their_heading() {
     assert!(!body.contains("## Tasks") && body.contains("- [ ] review"), "{body}");
     let out = ok(&lib, &["run", "-e", "return lib.doc('Plan').markdown('Goals', { section: true, heading: false })"]);
     assert!(out.starts_with("Ship the CLI."), "{out}");
-}
-
-#[test]
-fn history_says_what_each_save_changed() {
-    let lib = library(&[("Plan", PLAN)]);
-    ok(&lib, &["set", "Plan#2", "--text", "Ship it all"]);
-    let v = json(&lib, &["history", "Plan"]);
-    assert_eq!(v["versions"][0]["then"], "+1 -1", "{v}");
 }
 
 #[test]
@@ -791,8 +792,6 @@ fn new_documents_land_in_one_folder() {
 #[test]
 fn a_missing_folder_is_listed_and_the_rest_work() {
     let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
-    // Its history starts in the background (`Store::open_at` in `two_folders`): still going, it would put the folder back.
-    fdl_core::api::sync::objects::settle(&work);
     std::fs::remove_dir_all(&work).unwrap();
     let list_json = folders_json(&file, &["ls"]);
     let list = list_json.as_array().unwrap();

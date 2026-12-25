@@ -6,7 +6,6 @@
 use std::path::Path;
 
 use fdl_core::api::sync::remote::Error;
-use fdl_core::api::sync::object_model::FileVersion;
 use fdl_core::api::sync::cloud::api::Library;
 use fdl_core::api::sync::cloud::deploy::{self, Options, Step, Storage};
 use fdl_core::api::util::app_url::Connection;
@@ -522,11 +521,11 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 states.insert(k, json!(st));
             }
             let keys: Vec<String> = states.keys().cloned().collect();
-            if !json_out { crate::history::mirror_after_sync(&home, &keys, &mut text); }
+            if !json_out { crate::git::mirror_after_sync(&home, &keys, &mut text); }
             *out += &if json_out { format!("{}\n", Value::Object(states)) } else { text };
             Ok(())
         }
-        "mirror" => crate::history::mirror(&home, a, out),
+        "mirror" => crate::git::mirror(&home, a, out),
         "enter-code" => enter_code(&home, a, out),
         "list-remote" | "ls" => {
             run(&home)?;
@@ -607,35 +606,6 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             if !json_out { for c in &copies { *out += &format!("what it replaced is kept at {}\n", c.display()); } }
             Ok(())
         }
-        "history" => {
-            let run = run(&home)?;
-            let (link, rel) = doc(&home, arg(1, "a document")?)?;
-            let vs = api(&home).history(&link.library, &rel).map_err(|e| noting(&home, e))?;
-            let _ = run;
-            if json_out { *out += &format!("{}\n", json!({ "path": rel, "versions": vs })); return Ok(()) }
-            if vs.is_empty() { *out += "no versions in the cloud yet\n"; }
-            for (i, v) in vs.iter().enumerate() {
-                *out += &format!("{}\t{}\t{}\t{}\t{}\n", i + 1, &v.commit[..12], fmt_time(v.time), v.device_name, v.sha.as_ref().map_or("removed".to_string(), |_| size_b(v.size)));
-            }
-            Ok(())
-        }
-        "restore" => {
-            let run = run(&home)?;
-            let (link, rel) = doc(&home, arg(1, "a document")?)?;
-            let which = arg(2, "a version (from `quiet sync history DOC`)")?;
-            let vs = api(&home).history(&link.library, &rel).map_err(|e| noting(&home, e))?;
-            let v: &FileVersion = match which.parse::<usize>() {
-                Ok(n) if n >= 1 && n <= vs.len() && which.len() < 6 => &vs[n - 1],
-                _ => vs.iter().find(|v| v.commit.starts_with(which)).ok_or_else(|| fail("not_found", format!("no version {which:?} of {rel}")).hint("`quiet sync history DOC` lists them"))?,
-            };
-            if v.sha.is_none() { return Err(fail("bad_args", "that version is the file's removal").hint("pick an earlier one")) }
-            let bytes = local::version(&run, &link.library, &v.commit, &rel).map_err(|e| noting(&home, e))?;
-            fdl_core::api::sync::engine::Folder::write(&fdl_core::api::sync::engine::Dir(link.path.clone()), &rel, &bytes).map_err(err)?;
-            let mut text = String::new();
-            sync_one(&run, &link, &mut text)?;
-            *out += &if json_out { format!("{}\n", json!({ "path": rel, "restored": v.commit })) } else { format!("{rel} is back as it was {} (from {}); the change went up as a new version\n", fmt_time(v.time), v.device_name) };
-            Ok(())
-        }
         "export" => {
             let run = run(&home)?;
             let dest = std::path::absolute(arg(1, "where to put it")?).map_err(|e| fail("bad_args", e.to_string()))?;
@@ -684,7 +654,7 @@ fn space(home: &Home, a: &Args, json_out: bool, out: &mut String) -> R<()> {
             if json_out { *out += &format!("{}\n", json!(sp)); return Ok(()) }
             let u = sp.usage;
             let used = u.current + u.history;
-            *out += &format!("{} of {} used ({} files, {} version history), {} left\n", size_b(used), size_b(u.quota), size_b(u.current), size_b(u.history), size_b(u.quota.saturating_sub(used)));
+            *out += &format!("{} of {} used ({} files, {} older versions), {} left\n", size_b(used), size_b(u.quota), size_b(u.current), size_b(u.history), size_b(u.quota.saturating_sub(used)));
             if u.quota > 0 && used >= u.quota { *out += "the cloud space is full: new edits stay on this computer until some is freed\n" }
             else if u.quota > 0 && used * 5 >= u.quota * 4 { *out += "the cloud space is nearly full\n" }
             for l in &sp.libraries {
@@ -693,7 +663,7 @@ fn space(home: &Home, a: &Args, json_out: bool, out: &mut String) -> R<()> {
                 for (what, x) in [("documents", t.documents), ("pictures", t.pictures), ("attachments", t.files), ("tables", t.tables), ("trash", t.trash), ("index and settings", t.internal)] {
                     if x.files > 0 { *out += &format!("    {what}\t{} in {}\n", size_b(x.bytes), x.files) }
                 }
-                *out += &format!("  version history\t{}\n", size_b(l.history.bytes));
+                *out += &format!("  older versions\t{}\n", size_b(l.history.bytes));
                 if l.history_deleted.bytes > 0 { *out += &format!("    of deleted files\t{} (`quiet sync space clear {} --deleted`)\n", size_b(l.history_deleted.bytes), l.name) }
                 let ag = l.history_age;
                 for (d, b) in [(7, ag.d7), (30, ag.d30), (90, ag.d90)] { if b > 0 { *out += &format!("    older than {d} days\tabout {} (`--older-than {d}d`)\n", size_b(b)) } }
@@ -707,14 +677,14 @@ fn space(home: &Home, a: &Args, json_out: bool, out: &mut String) -> R<()> {
             let l = find(arg(2, "a library (`quiet sync space`)")?, false)?;
             let mut what = api::ClearHistory { paths: a.all("path").to_vec(), deleted: a.has("deleted"), internal: a.has("internal"), ..Default::default() };
             if let Some(o) = a.get("older-than") {
-                if !what.all() { return Err(fail("usage", "--older-than goes alone").hint("clear files' history in a second call")) }
+                if !what.all() { return Err(fail("usage", "--older-than goes alone").hint("clear files' older versions in a second call")) }
                 what.before = Some(fdl_core::api::sync::cloud::now().saturating_sub(age(o)?));
             }
             let before = sp.libraries.iter().find(|x| x.id == l.id).map_or(0, |x| x.history.bytes);
             let after = ap.clear(&l.id, &what).map_err(|e| noting(home, e))?;
             let now = after.libraries.iter().find(|x| x.id == l.id).map_or(0, |x| x.history.bytes);
             *out += &if json_out { format!("{}\n", json!({ "library": l.id, "cleared": what, "history_before": before, "history_after": now })) }
-                else { format!("cleared; {}'s version history is {} now (was {}); the space comes back within a few minutes\n", l.name, size_b(now), size_b(before)) };
+                else { format!("cleared; {}'s older versions take {} now (were {}); the space comes back within a few minutes\n", l.name, size_b(now), size_b(before)) };
             Ok(())
         }
         Some("remove") => {

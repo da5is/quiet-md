@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::time::now;
 use crate::app_dirs::{library_key, local_base};
-#[cfg(any(test, not(target_family = "wasm")))]
+#[cfg(test)]
 use crate::app_dirs::local_data_dir;
 use crate::device::{Device, device};
 use crate::disk::{Flush, hold_dataless, in_cloud, not_written, placeholder_only, reread, unhold, write_atomic, write_atomic_with, write_cache};
