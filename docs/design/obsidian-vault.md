@@ -1,0 +1,301 @@
+# Obsidian vault mode: routed sections, topic pages, in-place backlinks
+
+Status: proposal. Nothing here is implemented. The findings come from reading the code at `a57143ce`; no build or test was run (the machine had no Rust toolchain). Each finding marked **test first** starts as a failing test.
+
+All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
+
+## 1. Goal
+
+Open an existing Obsidian vault in place and work the way its owner does: dated notes whose linked headings send each section to a topic, and empty topic files that show those sections. Aggregation is computed. It is never written into a note.
+
+**Out of scope:** version history, which this fork removes (section 3.1), and all theme work: Border, Style Settings, card layouts, folder colours. Quiet keeps its current look.
+
+## 2. How the editor works today
+
+| Part | Where | What it does |
+|---|---|---|
+| File model | `store.rs`, `shown.rs`, `doc_kind.rs` (core) | A top-level folder is a `Store`. Notes are real files, titled by file name. Metadata, version history and trash go in `<folder>/.quiet/` |
+| Parser | `paste.rs` `markdown_to_blocks_with_lines`, `markdown.rs` `parse_file` | Text to a block tree, plus the source lines of each **top-level** block. Fenced code is a block, so `#` inside it is never a heading. `[[x]]` becomes a link mark `quiet-wiki:x` |
+| Writer | `markdown.rs` `write_file_with`, `preserve` | Untouched blocks keep their exact source lines; only edited blocks are written again. `compat_obsidian.rs` tests this byte for byte |
+| Link resolution | `markdown.rs:1370` `resolve_wiki`, `:1462` `link_files` | Looks up by file name across the vault, shortest path first. A click on an ambiguous name already asks (`Confirm::ChooseLink`) |
+| Link index | `model.rs` `Document::doc_links`, cached in `Store::parsed` | One entry per (target, block). **`@` mentions only** |
+| Backlinks | `app.rs:2368` `sync_links`, `editor/links.rs:418` `refs_list` | A list of linking lines at the end of the page. A click opens the source; no editing there |
+| Editing another page in place | `editor/linked.rs`, `editor/embed.rs` | A whole second `Editor` on the same live document, mirrored to every window showing it |
+| Save | `app.rs:1940` `schedule_save`, `store/save_job.rs`, `store.rs:3771` `save_editor_since` | 500 ms after an edit: read the file again, three-way merge if it changed, write a temporary file, rename it over the original, keep the old text as a version |
+| Outside changes | `disk_watch.rs`, `disk_poll.rs` | The Windows folder watcher says when to look again |
+
+Most of the hard parts exist: in-place saves that keep untouched lines, merging with outside changes, link rewriting on rename, and shared live documents. Missing are the routing index, a view of one section, and vault settings.
+
+## 3. Findings to fix before a real vault is opened
+
+| # | Finding | Effect on the vault | Fix |
+|---|---|---|---|
+| F1 | `Document::doc_links` (`model.rs:1325`) skips every block without an inline object, so `[[links]]` are not in the backlink index | Every topic page would look empty | The new index, section 4 |
+| F2 | Opening a folder creates `.quiet/` in it: metadata, trash and version history. Its `.gitignore` does not stop OneDrive | Quiet's files, including copies of notes, are synced | Remove history (3.1); keep metadata and trash in local app data in vault mode (D1) |
+| F3 | `linked.rs:68` saves through `save_editor`, which counts as non-interactive. On a conflict with another program, `store.rs:3810` clears the conflict regions | An in-place edit that conflicts with Obsidian or OneDrive wins silently; the other text is only in history, and with history gone it would be lost. **Test first** | Save through `save_editor_since`, always write a conflict record, and show the conflict bar |
+| F4 | `vfs.rs:201` `is_dataless` is always false on Windows | Listing the vault reads, and so downloads, every online-only OneDrive file | Check `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`; index such files after they are downloaded |
+| F5 | `scan_names` looks in hidden folders when the visible ones have no match, and `INTERNAL_FOLDERS` (`markdown.rs:1453`) lacks `.github` | An unresolved `[[SKILL]]` could open a file in `.github`. **Test first** | Exclude `.github` in both passes |
+| F6 | `editor/file.rs:1000` `import_files` returns at once in a Markdown page | Dropping a docx, xlsx or pptx does nothing | Attachment import, section 6.3 |
+| F7 | New pictures go beside their page by default (`doc_assets.rs` `assets_dir_for`); the vault's folder is used only for files staged in `.assets/` | Pasted images land in `<note>.assets/`, not `attachments/`. **Test first** | Vault mode always uses `attachmentFolderPath` |
+| F8 | A click on an unresolved `[[link]]` shows an error (`local_files.rs`) | No new topic is made | Create it in the configured folder, section 6.2 |
+| F9 | `save_editor_since` reads the file again, but another program can still write between that read and the rename | A small window for a lost update | Compare the file once more just before the swap; if it changed, merge again. On Windows, swap with `ReplaceFileW` and a backup name, then compare the backup with what was expected: a late write is caught and becomes a conflict record. The backup is deleted after the check. Its name ends in `.tmp`, which OneDrive is documented not to sync (check on Windows) |
+| F10 | `Store::refresh_external` refuses an emptied file for every kind but Markdown, and takes in a cut-short one. Its comment names version history as the protection | A `.md` caught half-synced replaces what the editor shows, and the next save keeps it that way. With history gone nothing brings the text back. **Test first** | The shrink guard below |
+| F11 | `Store::write_doc` turns any read error into "no file" (`read_to_string(…).ok()`), and `front_matter_of` turns one into empty text | When a save has no loaded text to compare with, a locked or unavailable file could be written whole, losing its original spelling or front matter. **Test first** | Only "not found" counts as absent; any other error stops the write |
+
+**Shrink guard (F10).** An outside change that empties a note, or removes more than 75% of a note of 20 blocks or more, is not taken in at once. The editor keeps its text and looks again shortly. If the file stays that way, a bar offers "Use the file" or "Keep mine", and the previous text goes to a recovery copy first. The same check runs before a merge. The thresholds are outl's; they are a starting point.
+
+`docs/compat/obsidian.md` lists the smaller syntax gaps: block ids do not scroll, and `%%comments%%` and `==highlight==` show as plain text.
+
+### 3.1 Removing version history
+
+**Goes:** the history drawer and in-page preview, the folder history page, its menu items, shortcuts and settings, the `quiet` history commands, and every write of a snapshot or history object. The drawer and settings code is deleted, along with its strings and tests.
+
+**Stays:** the object store in core (`objects.rs`, `object_model.rs`, `history_ops.rs`), because cloud sync is built on it and upstream changes it often. It is never turned on for a folder's own history. An existing `.quiet/history/` or `.quiet/objects/` is not deleted without asking.
+
+**Also stays, as it is not version history:** undo in the editor, undo of file operations (rename, move, delete), the trash, and conflict records.
+
+History was the safety net in a few places. Each needs a replacement in the same change:
+
+| Relied on history for | Replacement |
+|---|---|
+| The other side of a conflict (F3) | A conflict record in local app data (`conflict_record.rs`, already separate from history), kept until it is settled |
+| A write landing during a save (F9) | The `ReplaceFileW` backup check |
+| A note emptied or cut short by a sync (F10) | The shrink guard and a recovery copy |
+| Edits given up with "reload from disk" (`keep_unsaved`) | A recovery copy in local app data, in the existing `recovery/` folder |
+| Taking back a lint or a link rewrite | Diff first, then one undo step. After the app closes, only OneDrive's own version history can bring the old text back |
+
+## 4. Routing index
+
+### 4.1 Rules
+
+1. A **scope** starts at a top-level heading and ends at the next top-level heading of the same or a higher level, or at the end of the file. A deeper heading does not end it. Headings inside quotes, callouts and code do not count.
+2. Every link in a heading routes that heading's whole scope to its own target. `## [[A]] - [[B]]` gives two independent routes with no parent or child.
+3. A linked H1 follows the same rule. It therefore covers the whole page unless a second H1 ends it.
+4. A link in a list item's own text routes the item and its nested children.
+5. Any other link is a **mention**, including links in body text, table cells and front matter. Mentions are listed separately and never bring in a section.
+6. `![[file]]` is an embed and does not route. Links inside code, `%% comments %%` and HTML comments are ignored.
+7. The target is what comes before `#` and `|`. The alias is display only. `#Heading` and `#^id` are kept so a click can scroll there.
+8. Within one source, a scope already inside another scope routed to the same target is dropped, so nothing shows twice. Mentions inside it are dropped too.
+9. A page's links to itself are ignored.
+
+### 4.2 Data
+
+```rust
+// crates/core/src/sections.rs: formats layer, a pure function of the parsed page
+pub enum Role { Heading { level: u8 }, Item, Mention, Embed }
+pub struct Route { pub target: String, pub anchor: String, pub alias: Option<String>, pub role: Role, pub scope: ScopeKey }
+/// Finds a scope again after the file changed: heading or item text, which one of that text, and the headings above it.
+pub struct ScopeKey { pub text: String, pub nth: u32, pub crumbs: Vec<String>, pub hash: u64 }
+pub fn routes(doc: &Document) -> Vec<Route>;
+pub fn scope_blocks(doc: &Document, key: &ScopeKey) -> Option<Range<usize>>;
+
+// crates/core/src/link_index.rs: library layer
+pub enum Resolved { One(String), Ambiguous(Vec<String>), Missing }
+pub struct LinkIndex { /* name -> files, source -> routes, target -> (source, scope) */ }
+```
+
+- `routes` works on the parsed block tree, so the index and the editor always agree on what a heading is.
+- `Store::parsed` keeps each page's routes with its existing time and size stamp. `PARSED_CACHE` goes from 14 to 15. Only changed files are read again.
+- Resolution is a separate step, because adding or renaming a file can change what an unchanged link means.
+- **An ambiguous link is not routed by a guess.** It appears under each candidate, marked ambiguous, until one is chosen. The choice is kept in app data. Writing the longer path into the note is a separate, previewed edit.
+- The vault is the nearest folder with `.obsidian/`. `.obsidian/`, `.github/` and `.trash/` are never indexed, searched or resolved into.
+- A OneDrive conflict copy (`Note-COMPUTER.md` beside `Note.md`) is flagged and left out of topic pages, so its sections do not appear twice. It stays in the file list.
+
+## 5. Topic pages and in-place editing
+
+### 5.1 The pane
+
+It replaces the linking-lines list in `Item::Below`, for vault pages only.
+
+- One card per (source, scope), newest first or by strength. The date comes from the daily-note path pattern, never from the file's modified time.
+- Groups by source or by co-mentioned topic (at most 8), nested lists folded past 6 children, reference counts, and a 12-month window with "Show older". Cards from one source stay together in document order.
+- **Breadcrumbs** show the headings above a card, drawn as text rather than Markdown source. A click opens the source at that place. Neighbouring cards with the same trail show it once.
+- **Filters** by page, date note or words, each either "only" or "not". One function answers both, so a card is always on exactly one side. The header says "12 of 312". The filter is remembered per topic in app data, never in the note.
+- The pane folds, and its header keeps the count, so folding never hides that something is there.
+- Mentions sit in a second, collapsed group.
+- An empty topic file stays empty. The pane is not part of its document and cannot be saved into it.
+- Cards are drawn read-only and only when near the viewport. An editor is made when one is clicked. A card uses the page's own renderer, never a second one, so code, tables and embeds look as they do in the source.
+- The list is asked for again after a save, not on each key. An index built while a file changed is thrown away, not shown.
+
+Relevance ranking needs a definition: Roam Backlinks' own formula has not been read. Until it is, "strength" means headings, then list items, then mentions; then the number of shared topics; then date.
+
+### 5.2 Editing the source, never a copy
+
+A clicked card opens `linked::open(source)` with a new `Editor::scope: Option<ScopeKey>`. The editor holds the **whole** source document and shows only the scope's rows. Saving therefore goes through the normal page save: outside changes are merged, and lines outside the scope keep their bytes.
+
+What the scope must guarantee:
+
+- The caret, Select All, find, drag and block selection stay inside it. Backspace at its start and Delete at its end do not join a neighbour.
+- The heading that sets the scope is shown but locked. Changing its links or level changes routing, so that is done in the source page.
+- Typing a heading that would end the scope splits it. The card keeps showing the new part until it loses focus, then follows the rules.
+- After an outside change the scope is found again by `ScopeKey`. If it is missing or no longer unique, the card turns read-only and offers to open the source. It never guesses.
+- Two cards from one source, and a tab showing it, share one live document through `linked::mirror`.
+- Undo applies to the source document.
+- **A refused edit keeps its text.** If the source moved, was deleted or cannot be written, nothing is put elsewhere and the card stays open with what was typed, ready to copy.
+- A change with no visible result in the card says where it went.
+
+## 6. Other behaviour
+
+### 6.1 Vault settings (read-only)
+
+A `VaultProfile` reads `.obsidian/app.json` and `daily-notes.json` and never writes there. A missing setting uses Obsidian's default, and overrides are kept in Quiet's own settings. With no `.obsidian/`, or with every adapter off, editing works as it does today.
+
+| Obsidian setting | Quiet today | Work |
+|---|---|---|
+| Open today's note, `YYYY-MM/YYYY-MM-DD` | Reopens the last tabs (`app.rs` `open_start`) | Section 6.2 |
+| New notes in `topics/` | Error on unresolved links | Section 6.2 |
+| Attachments folder, shortest links | Partly (`markdown::Attach`) | F7 |
+| Always update links on rename | Done, `[[…]]` and `![[…]]` | Fixture tests; undo exists |
+| No delete prompt | Done for a single note; it can be undone | None |
+| Inline title hidden | Setting exists | Turn it on in vault mode |
+| Show docx, xlsx, pptx | Not listed; html is | List them; they open in their own app |
+| Search, tags, file list | Done | Apply the exclusions |
+| Outgoing links | Quiet mentions only | Read them from the index |
+| Graph, command palette | None | New, phase 6 |
+| Properties, slash commands, outline and other plugins that are off | On or available | Hidden in vault mode |
+
+### 6.2 Daily note and new topics
+
+- On launch, open today's note if it exists. Otherwise show a **draft** headed `# YYYY-MM-DD` and create the file on the first edit. Starting the app then never writes to the vault, and cannot race with a note still arriving from OneDrive (decision D3).
+- The file is made with create-new. If it has appeared meanwhile, it is opened and the draft text merged in.
+- The date rolls over at local midnight for new launches and the Today command. An open note never changes under the caret.
+- A click on an unresolved link makes a zero-byte `topics/<name>.md`. Links are never created in bulk.
+
+**Day stream.** Older daily notes continue below today's in one scroll, so yesterday can be read while writing today:
+
+- One day is editable at a time, and its name is always on screen. Scrolling never changes which day that is; a click or a key does.
+- The other days are read-only previews, loaded as they come near. Loading one writes nothing, and days without a file are skipped, never created.
+- Undo and saving stay per day. A setting turns the stream off.
+
+### 6.3 Attachments
+
+- On paste or drop, name the file by `{srcParent}/{noteName}-{srcName}` and put it in `attachments/`. In a daily note that gives `2026-01-05-Plan.docx`.
+- A taken name gets a number. An existing file is never overwritten.
+- The link is `![[name.ext]]`, or includes the path when the name is not unique across both attachment folders.
+- `pages/attachments/` is read, never written to or tidied.
+
+### 6.4 Lint
+
+Two of the configured rules contradict the vault's own guardrails:
+
+- `file-name-heading` would add an H1 to every empty topic file.
+- `header-increment` changes heading levels, which changes what a section contains.
+
+Proposed (decision D2):
+
+- Lint runs on an explicit save (Ctrl+S), not on the 500 ms autosave, which would move text under the caret.
+- It changes only blocks edited in this session. Linting a whole page is a separate command with a diff.
+- `file-name-heading` applies only to a new note that has content, never to an empty file.
+- `header-increment` reports and offers a previewed fix. It never applies itself.
+- The other enabled rules apply as configured. None may touch front matter, code, comments, URLs' text, block ids, task marks or indentation.
+- A lint is one undo step. A result whose routes differ from before is rejected.
+
+### 6.5 Vault check
+
+`quiet vault check` reads the vault and reports; it has no repair mode. It lists OneDrive conflict copies, ambiguous names, unresolved links, unreadable or online-only files, and notes Quiet would not write back byte for byte. A test asserts that it changes no byte. It exits with an error code when it finds a problem, so it can run before and after each step in 8.3.
+
+### 6.6 Unlinked mentions
+
+A collapsed list on a topic page shows where its name appears without a link. Linking one is a single, previewed edit in the source. There is no "link all", since links are not to be backfilled.
+
+## 7. Phases
+
+Each phase is its own change and can be used without the later ones.
+
+| Phase | Contents | Done when |
+|---|---|---|
+| 0. Safety | Remove history with its replacements (3.1), `VaultProfile`, F2 to F5, F9 to F11, fixtures | Opening, browsing and closing the fixture vault changes no byte and adds no file; no code path writes history; every conflict test keeps both texts |
+| 1. Index | `sections.rs`, `link_index.rs`, `quiet routes <page>` and `quiet vault check` (read-only) | All routing fixtures pass; the output matches Obsidian on a copy of the vault |
+| 2. Topic pages | Pane, dates, filters, grouping, ambiguous links | Empty topics show every section once and stay zero bytes |
+| 3. In-place editing | `Editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
+| 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
+| 5. Lint | Rules, diff, route check | Linting twice equals linting once; routes never change |
+| 6. The rest | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
+
+Layering: the index goes in core and reaches the CLI through `api`. The pane and scope belong to the editor view. Launch and creation belong to the shell. New modules are added to `LAYERS` in `tools/dsm/dsm.py`.
+
+## 8. Tests
+
+### 8.1 Fixture vault
+
+`crates/core/tests/fixtures/vault-routing/`, copied to a temporary folder for each test, with `QUIET_MD_HOME` set.
+
+| File | Covers |
+|---|---|
+| `dailynotes/2026-01/2026-01-05.md` | Linked H2s; `## [[Alpha]] - [[Beta Plan]]`; an H3 inside an H2; embeds in lists and alone |
+| `dailynotes/2026-01/2026-01-06.md` | `#` in ``` and `~~~` fences; list-item links with nested children; body mentions; CRLF; no final newline |
+| `dailynotes/2026-01/2026-01-07.md` | The same topic in an H2, its H3 and a list item (shown once); two headings with the same text |
+| `pages/Reference.md` | `# [[Alpha]] - Reference title`, with a title unlike the file name |
+| `pages/Two titles.md` | A second H1 ends the first |
+| `pages/Syntax.md` | Alias, `#Heading`, `#^block-id`, front matter, `%%` comments, tasks, tables |
+| `topics/Alpha.md`, `Beta Plan.md`, `Gamma, Delta, and More.md` | Zero-byte topics; commas in a name |
+| `topics/Same.md`, `pages/Same.md` | An ambiguous name |
+| `attachments/2026-01-05-Plan.docx`, `pages/attachments/Pasted image 20260105080000.png` | Both attachment folders |
+| `attachments/twin.png`, `pages/attachments/twin.png` | An ambiguous attachment |
+| `dailynotes/2026-01/2026-01-05-LAPTOP.md` | A OneDrive conflict copy |
+| `.obsidian/*.json`, `.github/skills/SKILL.md` | Settings are read; both folders are excluded |
+
+### 8.2 Tests
+
+| Area | Tests |
+|---|---|
+| Routing | A table of source, target, role and exact lines, one row per rule in 4.1; the order of links in a heading makes no difference |
+| Index | An incremental update equals a full rebuild after random edits, renames and deletions |
+| Vault untouched | A hash of every file and the file list, before and after open, browse, search and close |
+| Scoped edits | Fuzz: random edits in a scope, then bytes outside it are equal. Add the scope to `step` in `fuzz_tests.rs` |
+| Concurrent edits | The file is changed before the save, during the merge, and just before the rename; the same block and another block; the source is deleted or renamed. No text is lost: each version is in the file, a conflict record or a recovery copy |
+| Broken reads | A note emptied, cut to half, locked, or not downloaded, while open, while edited and while closed: never saved over, and the text can be recovered. An ordinary section deletion does not set off the guard |
+| History removed | After edits, saves, conflicts, renames and deletions, no `history/` or `objects/` folder exists; cloud sync's own tests still pass; the guides no longer mention it |
+| Rename | Links in headings, aliases, anchors and embeds follow; undo restores every byte |
+| Daily note | Present, missing, appearing during a draft, midnight, month change; scrolling the stream changes no file and never moves the editable day |
+| Attachments | Name clash, characters Windows does not allow, two files at once, docx and image |
+| Lint | Idempotent; empty topics stay empty; routes equal before and after; untouched blocks byte-equal |
+| Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
+| Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |
+| Interface | `tools/harness` scripts for the pane, a card edit and the ambiguity prompt, light and dark |
+
+Run `scripts/check.sh --dev` while working and `scripts/check.sh` before a push. CI builds Windows only, so OneDrive attributes and watcher behaviour need the full CI job as well as a check by hand.
+
+### 8.3 Reaching the real vault
+
+Each step needs the owner's approval, and the next one waits for it.
+
+1. A **copy** outside OneDrive, read-only: `quiet vault check`, then `quiet routes` against Obsidian's backlinks for every topic.
+2. The same copy, with editing, checked by a file-by-file diff.
+3. The real vault, opened with saving turned off.
+4. The real vault, with editing, after a full backup. With no version history this backup is required, not optional.
+
+## 9. Decisions
+
+D1 to D4 are the plan's defaults. The owner has not confirmed them yet.
+
+- **D1.** Keep Quiet's metadata and trash in local app data instead of `.quiet/` in the vault. The cost: that data does not follow the vault to another computer.
+- **D2.** Lint as in 6.4: edited blocks only, on Ctrl+S, with the two contradicting rules limited.
+- **D3.** Create the daily note on the first edit, not on launch. Obsidian creates it at once.
+- **D4.** In `pages/`, the renamer template gives `<page name>-<file>`, while the attachments convention is `YYYY-MM-DD-<name>`. The plan follows the template, as Obsidian does today.
+
+## 10. What comes from outl
+
+[outl](https://github.com/outlmd/outl) (MIT, read at `f753327`) is a local-first outliner in Rust with daily notes and editable backlinks. Its documents were read; nothing was run or copied. Code taken later needs its copyright notice in THIRD_PARTY.md. Its GUI is Tauri, not GPUI, so mainly the designs carry over.
+
+| Taken | Where here | From outl |
+|---|---|---|
+| Shrink guard for half-synced files | F10 | `crates/outl-md/src/matching/guard.rs` |
+| Only "not found" means empty when a file will be written back | F11 | `crates/outl-md/src/atomic.rs` |
+| Refuse instead of guessing a new place, and keep the typed text | 5.2 | `docs/client-backlinks.md` |
+| One renderer, breadcrumbs that open the source, folding with a count | 5.1 | `docs/client-backlinks.md` |
+| "Only" and "not" filters with one test | 5.1 | `docs/client-backlinks.md` |
+| Day stream | 6.2 | RFC 0362 |
+| Read-only check of the whole folder | 6.5 | `docs/doctor.md` |
+| Unlinked mentions, linked one at a time | 6.6 | `docs/client-backlinks.md` |
+
+One rule of thumb is taken as well: when fixing "the file is ahead of the editor", also state what then happens when the editor is ahead of the file. outl lost 1,426 lines of real notes to a fix that covered one direction only.
+
+| Not taken | Why |
+|---|---|
+| CRDT, operation log, peer-to-peer sync, sidecar files | They make a log the truth beside the notes. Here the `.md` files are the only truth, and Obsidian and OneDrive write them too |
+| The outline format | It is written as bullets, and a bare heading line is outside its dialect. This vault is built on headings |
+| `key::` properties, `#tag` as a page link, nested names from `/`, lower-case slugs | They change what Obsidian reads, or which topic a link means |
+| Query blocks and task words (`TODO`) | They put syntax in notes that Obsidian shows as code or plain text |
+| Page history, themes | Out of scope |
+| Plugins, mobile clients | Not asked for |
