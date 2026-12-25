@@ -215,125 +215,79 @@ fn both_changing_much_offline_leaves_a_record_not_a_copy() {
     assert!(recs.len() == 1 && recs[0].1.reverse, "{recs:?}");
 }
 
-/// The file's versions in the folder's history, as text.
-fn history(root: &Path, path: &str) -> Vec<String> {
-    let d = crate::device::device();
-    let o = crate::objects::Objects::at(root, &root.join(crate::library_paths::INTERNAL), &d.id, &d.label());
-    o.versions_of(path).into_iter().filter_map(|v| o.blob(v.sha.as_deref()?, Some(path))).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+/// The recovery copies a sync made of folder `k`'s files.
+fn copies(pc: &Pc) -> Vec<String> {
+    let mut out: Vec<_> = vfs::read_dir(pc.home.data.join("recovery").join("k").join("copies")).into_iter().flatten().flatten().map(|e| vfs::read_to_string(e.path()).unwrap()).collect();
+    out.sort();
+    out
 }
 
-/// Both changed the same paragraph while online (B's edit a minute old): no one is asked, the later
-/// write's paragraph is everywhere, and the one it replaced is in the history to take back. A small
-/// clash made offline goes the same way.
+/// What another device takes out of a page, or removes, goes here too, with no conflict to ask about: what
+/// was here is in a recovery copy. Added to or moved to the 回收站 nothing is lost, and there is none.
 #[test]
-fn a_clash_made_online_goes_to_the_later_write() {
+fn what_another_device_takes_out_is_in_a_copy() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
-    a.write("周报.xml", &xml(&["one", "two"]));
+    let full = xml(&["one", "two", "three"]);
+    for p in ["taken.xml", "merged.xml", "removed.xml", "trashed.xml", "added.xml"] { a.write(p, &full); }
     let lib = a.on(None).library;
     a.sync().unwrap();
     b.on(Some(&lib));
     b.sync().unwrap();
-    crate::objects::enable(&b.root, Some(crate::objects::Setup { limit: 50, pages: Default::default() }));
-    // B wrote first, A's push came later: A's.
-    b.write("周报.xml", &xml(&["one", "two (PC)"]));
-    b.age("周报.xml", 60);
-    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
+    a.write("added.xml", &xml(&["one", "two", "three", "four"]));
+    let d = Dir(a.root.to_path_buf());
+    d.remove("trashed.xml").unwrap();
+    a.write(".quiet/trash/x.xml", &full);
     a.sync().unwrap();
-    let (_, out) = b.sync().unwrap();
-    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
-    assert!(b.files()["周报.xml"].contains("two (Mac)") && !b.files()["周报.xml"].contains("two (PC)"));
-    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (PC)")), "B's own paragraph is a version");
+    b.sync().unwrap();
+    assert!(b.files()["added.xml"].contains("four") && !b.files().contains_key("trashed.xml") && copies(&b).is_empty(), "{:?}", copies(&b));
+    for (p, mine) in [("taken.xml", None), ("merged.xml", Some(xml(&["one", "two", "three, here"])))] {
+        a.write(p, &xml(&["one", "three"]));
+        if let Some(m) = &mine { b.write(p, m); }
+        a.sync().unwrap();
+        let (_, out) = b.sync().unwrap();
+        assert!(out.conflicts.is_empty() && !b.files()[p].contains("two"), "{p}: {out:?}");
+        assert!(copies(&b).contains(mine.as_ref().unwrap_or(&full)), "{p}: {:?}", copies(&b));
+        a.sync().unwrap();
+    }
+    a.write("removed.xml", &xml(&["only here"]));
     a.sync().unwrap();
-    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
-    // B writes after A's push, on the version before it: B's, and A isn't told it lost.
-    a.write("周报.xml", &xml(&["one", "two (Mac 2)"]));
+    b.sync().unwrap();
+    d.remove("removed.xml").unwrap();
     a.sync().unwrap();
-    b.write("周报.xml", &xml(&["one", "two (PC 2)"]));
-    let (_, out) = b.sync().unwrap();
-    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
-    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (Mac 2)")), "A's paragraph that lost is a version here");
-    a.sync().unwrap();
-    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
-    assert!(a.files()["周报.xml"].contains("two (PC 2)"));
-    // Offline ten minutes, one paragraph each: still the later write's.
-    a.write("周报.xml", &xml(&["one", "two (Mac 3)"]));
-    b.write("周报.xml", &xml(&["one", "two (PC 3)"]));
-    b.age("周报.xml", 600);
-    a.sync().unwrap();
-    let (_, out) = b.sync().unwrap();
-    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
-    assert!(b.files()["周报.xml"].contains("two (Mac 3)"));
+    b.sync().unwrap();
+    assert!(!b.files().contains_key("removed.xml") && copies(&b).contains(&xml(&["only here"])), "{:?}", copies(&b));
+    assert!(copies(&a).is_empty(), "its own doing");
 }
 
-/// SY-006 (12-17): without a history here (本机版本历史 off, a folder no app has open, the web), a clash
-/// can't go to the later write: the paragraph that lost would be gone. A record, B's edit kept.
+/// Both changed the same paragraph, online or not, a small clash or a big one, on two computers or in two apps
+/// on one (the CLI beside the app): never the later write's alone. This side's stays in the file, and the
+/// other is a record, the person's to settle.
 #[test]
-fn a_clash_with_no_history_here_is_a_record() {
-    let cloud = Arc::new(FakeCloud::new());
-    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
-    a.write("周报.xml", &xml(&["one", "two"]));
-    let lib = a.on(None).library;
-    a.sync().unwrap();
-    b.on(Some(&lib));
-    b.sync().unwrap();
-    assert!(!crate::objects::recording(&b.root));
-    b.write("周报.xml", &xml(&["one", "two (PC, offline)"]));
-    b.age("周报.xml", 60);
-    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
-    a.sync().unwrap();
-    let (_, out) = b.sync().unwrap();
-    assert_eq!(out.conflicts.len(), 1, "{out:?}");
-    assert_eq!(b.home.conflicts("k"), 1);
-    assert!(b.files()["周报.xml"].contains("two (PC, offline)"));
-}
-
-/// Two apps on one computer (the CLI and the app, a preview beside the installed one) with no
-/// 版本历史 here: the version that loses can't go to the history, so it isn't let go — a record,
-/// as between two computers (SY-006's corner, 12-17).
-#[test]
-fn two_apps_on_one_computer_with_no_history_keep_a_record() {
-    let cloud = Arc::new(FakeCloud::new());
-    let (a, b) = (Pc::with_id(&cloud, "sida-m5-pro", "app"), Pc::with_id(&cloud, "sida-m5-pro", "cli"));
-    a.write("周报.xml", &xml(&["one", "two"]));
-    let lib = a.on(None).library;
-    a.sync().unwrap();
-    b.on(Some(&lib));
-    b.sync().unwrap();
-    assert!(!crate::objects::recording(&b.root));
-    b.write("周报.xml", &xml(&["one", "two (cli)"]));
-    b.age("周报.xml", 60);
-    a.write("周报.xml", &xml(&["one", "two (app)"]));
-    a.sync().unwrap();
-    let (_, out) = b.sync().unwrap();
-    let f = b.files()["周报.xml"].clone();
-    let rec: Vec<String> = crate::remote::cloud::conflict::all(&b.home.data, "k").into_iter().map(|(_, c)| String::from_utf8_lossy(&c.theirs).into_owned()).collect();
-    // Neither paragraph is gone from this computer: one in the file, the other in a record.
-    assert!(f.contains("two (cli)") && rec.iter().any(|t| t.contains("two (app)")) || f.contains("two (app)") && rec.iter().any(|t| t.contains("two (cli)")), "{out:?}\n{f}\n{rec:?}");
-}
-
-/// Two apps on one computer (the installed one and a preview: the same name, ids of their own) are
-/// one person's edits one after the other: never a record, even apart for long and changing much.
-#[test]
-fn two_apps_on_one_computer_never_ask() {
-    let cloud = Arc::new(FakeCloud::new());
-    let (a, b) = (Pc::with_id(&cloud, "sida-m5-pro", "app"), Pc::with_id(&cloud, "sida-m5-pro", "preview"));
-    a.write("周报.xml", &xml(&["one", "two", "three", "four"]));
-    let lib = a.on(None).library;
-    a.sync().unwrap();
-    b.on(Some(&lib));
-    b.sync().unwrap();
-    // As in the app, which keeps 版本历史 (without it a clash is a record: a_clash_with_no_history_here_is_a_record).
-    crate::objects::enable(&b.root, Some(crate::objects::Setup { limit: 50, pages: Default::default() }));
-    b.write("周报.xml", &xml(&["one", "two (b)", "three (b)", "four (b)"]));
-    b.age("周报.xml", 600);
-    a.write("周报.xml", &xml(&["one", "two (a)", "three (a)", "four (a)"]));
-    a.sync().unwrap();
-    let (_, out) = b.sync().unwrap();
-    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
-    assert!(b.files()["周报.xml"].contains("two (a)"));
-    a.sync().unwrap();
-    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
+fn a_clash_is_always_a_record() {
+    for (age, two_computers) in [(0, true), (60, true), (600, true), (60, false)] {
+        let cloud = Arc::new(FakeCloud::new());
+        let (a, b) = if two_computers { (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC")) } else { (Pc::with_id(&cloud, "sida-m5-pro", "app"), Pc::with_id(&cloud, "sida-m5-pro", "cli")) };
+        a.write("周报.xml", &xml(&["one", "two"]));
+        let lib = a.on(None).library;
+        a.sync().unwrap();
+        b.on(Some(&lib));
+        b.sync().unwrap();
+        b.write("周报.xml", &xml(&["one", "two (b)"]));
+        b.age("周报.xml", age);
+        a.write("周报.xml", &xml(&["one", "two (a)"]));
+        a.sync().unwrap();
+        let (_, out) = b.sync().unwrap();
+        assert_eq!((out.conflicts.len(), b.home.conflicts("k")), (1, 1), "{age} {two_computers}: {out:?}");
+        assert!(b.files()["周报.xml"].contains("two (b)"));
+        let rec = conflict::all(&b.home.data, "k").remove(0).1;
+        assert!(rec.unkept && String::from_utf8(rec.theirs).unwrap().contains("two (a)"));
+        // A takes B's: its own paragraph is in a copy, whatever the record there says of it.
+        a.sync().unwrap();
+        assert_eq!(a.files(), b.files());
+        assert!(copies(&a).contains(&xml(&["one", "two (a)"])) || a.home.conflicts("k") == 1, "{:?}", copies(&a));
+        for pc in [&a, &b] { for d in ["history", "objects"] { assert!(!pc.root.join(".quiet").join(d).exists(), "{d}"); } }
+    }
 }
 
 #[test]

@@ -1416,10 +1416,8 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
         let (id, name): &(String, String) = theirs_device.get_or_init(|| f.commit.and_then(|c| remote.author(c).ok())
             .unwrap_or_else(|| (String::new(), api.log(&link.library, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default())));
         if *id == run.device.id { return Ok(()) }
-        // Not to the later write because the version that lost couldn't go to 版本历史 here (engine: SY-006):
-        // kept even against another app on this computer.
-        let unkept = !f.reverse && !crate::objects::recording(&link.path);
-        conflict::save(&run.home.data, &link.key, &conflict::Conflict { reverse: f.reverse, theirs_device_id: id.clone(), unkept, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, name, now()) }).map(|_| ())
+        // (`unkept`: the side that lost is nowhere else here, whichever computer it is from)
+        conflict::save(&run.home.data, &link.key, &conflict::Conflict { reverse: f.reverse, theirs_device_id: id.clone(), unkept: !f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, name, now()) }).map(|_| ())
     };
     let copy = |p: &str| format!("{p}.conflict");
     let message = |paths: &[String]| engine::titles(paths).join("、");
@@ -1431,11 +1429,14 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
         let part = if s.bytes.1 == 0 { these } else { (these as u128 * s.bytes.0.min(s.bytes.1) as u128 / s.bytes.1 as u128) as u64 };
         progress(Phase::FirstUpload, (files + s.files.0).min(all_files), all_files, Some(((bytes + part).min(all_bytes), all_bytes)));
     };
-    // Who made the head: when, and whether on this computer (another app here: a preview, the CLI).
-    let other = |c: Option<&str>| c.and_then(|c| remote.commit_obj(c).ok()).map(|c| engine::Other { time: c.time, same_machine: c.device == run.device.id || conflict::same_computer(&c.device_name, &run.device.name, cfg!(target_family = "wasm")) });
+    // A page's text the round takes away without a conflict: a recovery copy, as the library's own reads of
+    // the file keep (`Store::keep_replaced_text`). The browser has nowhere to look for one.
+    #[cfg(not(target_family = "wasm"))]
+    let keep = |p: &str, text: &[u8]| crate::recovery::keep_once(&crate::recovery::copies_in(&run.home.data, &link.key), p.rsplit('/').next().unwrap_or(p), text).map(|_| ()).map_err(|e| Error::Local(format!("{p}: {e}")));
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
-    o.other = Some(&other);
+    #[cfg(not(target_family = "wasm"))]
+    { o.keep_copy = Some(&keep); }
     // 合并 two folders: a file each had apart, differently, both kept — this device's beside the cloud's, by its name.
     let kept = |p: &str| {
         let who = if run.device.name.trim().is_empty() { "this device".to_string() } else { run.device.name.trim().replace(['/', '\\', ':'], " ") };

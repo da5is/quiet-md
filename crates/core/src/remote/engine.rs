@@ -239,10 +239,6 @@ pub struct State {
     /// counts as pushed, so this device's own version never comes back to it as another's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sending: Vec<Sending>,
-    /// Since when rounds have failed for want of a network (ms; 0 while they go through): what was
-    /// changed here meanwhile was changed offline ([`OFFLINE_MS`]).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub offline_since: u64,
     /// Files the remote has that couldn't be taken (path → why): left out of `files`, so the next
     /// round doesn't take their absence for a removal here; tried again now and then ([`Missing::due`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -253,7 +249,6 @@ pub struct State {
     pub strikes: BTreeMap<String, u32>,
 }
 
-fn is_zero(n: &u64) -> bool { *n == 0 }
 
 /// Rounds in a row stopped at the same file before it is left out and the rest go on.
 pub const STRIKES: u32 = 2;
@@ -458,59 +453,30 @@ pub struct Options<'a> {
     /// This device's id: its own metadata (`.quiet/meta/<id>/`), which no other device writes,
     /// always goes up as it is here, never as a conflict with itself.
     pub own: Option<&'a str>,
-    /// Set (cloud sync, cloud-sync.md §6.5.1): who made the remote's head (by its commit), and a clash
-    /// made online, or by two apps on one computer, goes to the later write with no one asked — the
-    /// other version kept in the folder's history ([`crate::objects`]). Only one made apart, offline,
-    /// both sides changing much ([`OFFLINE_MS`], [`MANY_BLOCKS`]), is recorded for the person.
-    pub other: Option<&'a dyn Fn(Option<&str>) -> Option<Other>>,
+    /// Set (cloud sync): keeps a copy of a page's text here that the round is about to take away (its path, the
+    /// text): the other device removed the page or some of its text ([`keep_text`]). An error: nothing goes over it.
+    pub keep_copy: Option<&'a dyn Fn(&str, &[u8]) -> Result<()>>,
     /// Set: on the first sync of a folder put together with a library ([`First::Merge`]), a file both had apart (no
-    /// common version), differently, isn't merged or settled by the later write: the library's stays where it is and
+    /// common version), differently, isn't merged: the library's stays where it is and
     /// this one goes beside it, under the name this gives (`周报 (Windows).md`), so the two are there to compare.
     pub both_kept: Option<&'a dyn Fn(&str) -> String>,
 }
 
-/// The remote head's maker, for [`Options::other`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Other {
-    /// When it was made (ms since 1970).
-    pub time: u64,
-    /// By another app on this computer (the same device name: a preview beside the installed app, the CLI).
-    pub same_machine: bool,
-}
-
-/// Changes waiting here this long (rounds failing for want of a network, or the oldest file changed
-/// here since the last sync) were made offline: a clash with them may be the person's to settle.
-pub const OFFLINE_MS: u64 = 5 * 60_000;
-/// …when each side changed at least this many of the document's blocks; fewer go to the later write.
-pub const MANY_BLOCKS: usize = 3;
-
-/// Which side a clash went to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side { Ours, Theirs }
-
-/// A clash's settling (`Options::other`): the later write's, or None, the person's (made apart,
-/// offline, each side changing much).
-fn later(other: Option<Other>, ours_ms: u64, offline: bool, many: impl FnOnce() -> bool) -> Option<Side> {
-    let other = other.unwrap_or_default();
-    if !other.same_machine && offline && many() { return None }
-    Some(if ours_ms >= other.time { Side::Ours } else { Side::Theirs })
-}
-
-/// Whether both sides changed many blocks of a document since the base (anything else: yes).
-fn both_many(path: &str, base: Option<&[u8]>, ours: &[u8], theirs: &[u8]) -> bool {
-    let kind = Kind::of_name(path);
-    let parse = |b: &[u8]| crate::merge_file::parse_doc(b, kind);
-    match (base.and_then(parse), parse(ours), parse(theirs)) {
-        (Some(b), Some(o), Some(t)) => crate::merge::changed(&b, &o) >= MANY_BLOCKS && crate::merge::changed(&b, &t) >= MANY_BLOCKS,
-        _ => true,
-    }
+/// `here`, the page `path`'s text on disk, about to go for `now` (None: removed): kept first when any of it is
+/// lost with it, or when it was never synced (`unsynced`: saved a moment ago, after this round read the folder).
+fn keep_text(o: &Options, path: &str, here: &[u8], now: Option<&[u8]>, unsynced: bool) -> Result<()> {
+    let Some(keep) = o.keep_copy.filter(|_| o.merger.mergeable(path) && !path.starts_with(".quiet/")) else { return Ok(()) };
+    if here.is_empty() || now == Some(here) { return Ok(()) }
+    let text = |b| std::str::from_utf8(b).unwrap_or("");
+    if unsynced || now.is_none_or(|now| crate::store::loses(text(here), text(now), Kind::of_name(path) == Kind::Markdown)) { keep(path, here)? }
+    Ok(())
 }
 
 impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, other: None, both_kept: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, keep_copy: None, both_kept: None }
     }
 }
 
@@ -554,14 +520,8 @@ fn sync_inner(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Opti
     for _ in 0..=o.retries {
         match round(folder, remote, dir, &mut state, o, &mut out) {
             Err(Error::Rejected) => continue,
-            Err(Error::Offline(m)) => {
-                // Offline from the first round that failed for it (`State::offline_since`).
-                if let Ok(mut s) = State::load(dir) && s.offline_since == 0 { s.offline_since = crate::time::now_ms(); let _ = s.save(dir); }
-                return Err(Error::Offline(m))
-            }
             r => {
                 r?;
-                if state.offline_since != 0 { state.offline_since = 0; state.save(dir)?; }
                 for list in [&mut out.uploaded, &mut out.downloaded, &mut out.merged] { list.sort(); list.dedup() }
                 return Ok(out);
             }
@@ -581,8 +541,7 @@ enum Act { Take(Option<Sha>), Push, Merge(Sha) }
 
 fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut State, o: &Options, out: &mut Outcome) -> Result<()> {
     let started = crate::time::now_ms();
-    let mut times = HashMap::new();
-    let mut ours = scan_timed(folder, state, &mut times)?;
+    let mut ours = scan(folder, state)?;
     // A batch a power cut may have left unsettled: as if not here yet, so it comes again.
     for p in &state.writing { ours.remove(p); }
     let head = remote.head(&state.branch)?;
@@ -672,7 +631,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.missing.retain(|p, m| remote_files.get(p) == Some(&m.sha) && !ours.contains_key(p));
     state.strikes.retain(|p, _| remote_files.contains_key(p));
     for (p, m) in &state.missing { if !m.due(now) { theirs.remove(p); } }
-    let mut remote_moves = settle_spelling(folder, state, &mut base, &mut ours, &mut theirs, &mut times, out);
+    let mut remote_moves = settle_spelling(folder, state, &mut base, &mut ours, &mut theirs, out);
     remote_moves.extend(follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?);
 
     let first = state.commit.is_none();
@@ -706,11 +665,6 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // Empty folders' marks after everything: a removal tidying away the folder it left empty
     // doesn't take one that is to stay.
     acts.sort_by_key(|(p, _)| take_order(p));
-    // Changes made here offline (`OFFLINE_MS`): rounds failing for want of a network since long
-    // enough, or the oldest file changed here since the last sync waiting that long.
-    let waited = |since: u64| since != 0 && started.saturating_sub(since) >= OFFLINE_MS;
-    let offline = waited(state.offline_since) || ours.iter().filter(|(p, s)| base.get(*p) != Some(*s)).filter_map(|(p, _)| times.get(p)).min().is_some_and(|&t| waited(t));
-    let maker = std::cell::OnceCell::new();
 
     // A first download takes small files in batches, each written as soon as its batch is
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone
@@ -798,8 +752,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                     }
                     let batched = known.contains_key(&sha) && state.writing.contains(&p);
                     let bytes = fetch(&sha, &mut known)?;
-                    // What it replaces here is a version of the folder's history first (one saved here a moment ago, not yet a commit).
-                    if let Some(root) = folder.root() && o.merger.mergeable(&p) && crate::objects::recording(root) && let Ok(here) = folder.read(&p) && here != bytes { crate::objects::before_sync(root, &p, &here) }
+                    if o.keep_copy.is_some() && o.merger.mergeable(&p) && let Ok(here) = folder.read(&p) { keep_text(o, &p, &here, Some(&bytes), base.get(&p) != Some(&blob_sha(&here)))? }
                     if batched { folder.write_batched(&p, &bytes)?; keep_base_batched(dir, o, &p, &sha, &bytes) } else { folder.write(&p, &bytes)?; keep_base(dir, o, &p, &sha, &bytes) }
                     // Our change, overwritten by another device that kept its own in a conflict: say so.
                     if let (Some(record), Some((before, pushed))) = (o.record_conflict, state.mine.remove(&p))
@@ -833,7 +786,11 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 state.strikes.remove(&p);
                 state.missing.insert(p, Missing { sha, why, tries, at: crate::time::now_ms() });
             }
-            Act::Take(None) => { folder.remove(&p)?; out.downloaded.push(p) }
+            // (moved, to the 回收站 or elsewhere: its text comes along)
+            Act::Take(None) => {
+                if o.keep_copy.is_some() && o.merger.mergeable(&p) && let Ok(here) = folder.read(&p) && let sha = blob_sha(&here) && !theirs.values().any(|t| *t == sha) { keep_text(o, &p, &here, None, false)? }
+                folder.remove(&p)?; out.downloaded.push(p)
+            }
             Act::Push => { let bytes = if ours.contains_key(&p) { Some(folder.read(&p)?) } else { None }; push.insert(p, bytes); }
             Act::Merge(sha) => {
                 let mine = folder.read(&p)?;
@@ -859,31 +816,13 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 let b = match base.get(&p) { Some(s) if o.merger.mergeable(&p) => Some(base_blob(dir, remote, s)?), _ => None };
                 match o.merger.merge(&p, b.as_deref(), &mine, &other) {
                     Merged::Clean(m) => {
-                        if m != mine { folder.write(&p, &m)? }
+                        if m != mine { keep_text(o, &p, &mine, Some(&m), false)?; folder.write(&p, &m)? }
                         if m != other { push.insert(p.clone(), Some(m)); }
                         out.merged.push(p);
                     }
-                    // Only where the side that loses is kept (this folder's 版本历史 records): without it (the
-                    // web, 本机版本历史 off, a folder no app has open) an edit made offline would be gone for
-                    // good, so the clash is the person's to settle (SY-006, 12-17).
-                    Merged::Conflict { merged: m, theirs: t, regions, places } if let Some(f) = o.other
-                        && folder.root().is_some_and(|r| crate::objects::recording(r) && crate::objects::recorded(&p))
-                        && let Some(side) = later(*maker.get_or_init(|| f(head.as_deref())), times.get(&p).copied().unwrap_or(started), offline, || both_many(&p, b.as_deref(), &mine, &other)) => {
-                        let _ = (regions, places);
-                        // The later write's where both changed the same blocks; the other kept in the history.
-                        let m = match side {
-                            Side::Ours => { if let Some(root) = folder.root() { crate::objects::lost_to_sync(root, &p, &t, &mine) } m }
-                            Side::Theirs => {
-                                if let Some(root) = folder.root() { crate::objects::before_sync(root, &p, &mine) }
-                                match o.merger.merge(&p, b.as_deref(), &other, &mine) { Merged::Clean(x) => x, Merged::Conflict { merged, .. } => merged }
-                            }
-                        };
-                        if m != mine { folder.write(&p, &m)? }
-                        if m != other { push.insert(p.clone(), Some(m)); }
-                        out.merged.push(p);
-                    }
+                    // The person's to settle, never the later write's: nothing else here would have the side that lost.
                     Merged::Conflict { merged: m, theirs: t, regions, places } => {
-                        if m != mine { folder.write(&p, &m)? }
+                        if m != mine { keep_text(o, &p, &mine, Some(&m), false)?; folder.write(&p, &m)? }
                         // A record (cloud), or a copy next to the file (GitHub).
                         let copy = match o.record_conflict {
                             Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false, commit: head.as_deref() })?; kept.push(p.clone()); String::new() }
@@ -1020,7 +959,7 @@ fn leave_out(state: &mut State, p: String, sha: Sha) {
 /// - spelled anew there (the base hasn't that spelling): the same here, folders too, whatever is in them;
 /// - spelled anew here, or a folder that can't be respelled (the remote has files under both spellings, or the disk
 ///   refuses): the remote's file moves to the spelling here. Those moves are returned, from → to.
-fn settle_spelling(folder: &dyn Folder, state: &mut State, base: &mut BTreeMap<String, Sha>, ours: &mut BTreeMap<String, Sha>, theirs: &mut BTreeMap<String, Sha>, times: &mut HashMap<String, u64>, out: &mut Outcome) -> Vec<(String, String)> {
+fn settle_spelling(folder: &dyn Folder, state: &mut State, base: &mut BTreeMap<String, Sha>, ours: &mut BTreeMap<String, Sha>, theirs: &mut BTreeMap<String, Sha>, out: &mut Outcome) -> Vec<(String, String)> {
     let odd: Vec<String> = theirs.keys().filter(|p| !ours.contains_key(*p)).cloned().collect();
     let mut remote = vec![];
     if odd.is_empty() || ours.is_empty() { return remote }
@@ -1041,7 +980,6 @@ fn settle_spelling(folder: &dyn Folder, state: &mut State, base: &mut BTreeMap<S
                 let new = |p: &str| if p == from { Some(to.clone()) } else { p.strip_prefix(&inside).map(|r| format!("{to}/{r}")) };
                 for (p, n) in ours.keys().filter_map(|p| Some((p.clone(), new(p)?))).collect::<Vec<_>>() {
                     if let Some(sha) = ours.remove(&p) { ours.insert(n.clone(), sha); }
-                    if let Some(at) = times.remove(&p) { times.insert(n.clone(), at); }
                     if let Some(m) = state.mine.remove(&p) { state.mine.insert(n.clone(), m); }
                     here.insert(folded(&n), n.clone());
                     out.downloaded.extend([p, n]);
@@ -1152,10 +1090,7 @@ fn follow_moves(folder: &dyn Folder, base: &mut BTreeMap<String, Sha>, ours: &mu
 }
 
 /// The folder's synced files by id, reading only those whose size or time changed.
-fn scan(folder: &dyn Folder, state: &mut State) -> Result<BTreeMap<String, Sha>> { scan_timed(folder, state, &mut HashMap::new()) }
-
-/// [`scan`], with each file's time (ms since 1970) where known.
-fn scan_timed(folder: &dyn Folder, state: &mut State, times: &mut HashMap<String, u64>) -> Result<BTreeMap<String, Sha>> {
+fn scan(folder: &dyn Folder, state: &mut State) -> Result<BTreeMap<String, Sha>> {
     let files = folder.list()?;
     let present: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     // A conflict copy the person removed is dealt with.
@@ -1180,7 +1115,6 @@ fn scan_timed(folder: &dyn Folder, state: &mut State, times: &mut HashMap<String
         if f.modified != 0 && now.saturating_sub(f.modified) > 2_000_000_000 {
             seen.insert(f.path.clone(), Seen { size: f.size, modified: f.modified, sha: sha.clone() });
         }
-        if f.modified != 0 { times.insert(f.path.clone(), (f.modified / 1_000_000) as u64); }
         out.insert(f.path, sha);
     }
     state.seen = seen;

@@ -16,6 +16,10 @@ pub(crate) fn dir(root: &Path, key: &str) -> PathBuf { crate::app_dirs::kept_abo
 /// Where its copies are.
 pub fn copies(root: &Path, key: &str) -> PathBuf { dir(root, key).join("copies") }
 
+/// [`copies`] of folder `key` in the app's data `data`, for cloud sync, which knows it by that.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn copies_in(data: &Path, key: &str) -> PathBuf { data.join("recovery").join(key).join("copies") }
+
 /// The end of `name`, with its extension: one as long as a disk takes has no room for the time before it.
 fn ending(name: &str) -> &str {
     let mut cut = name.len().saturating_sub(150);
