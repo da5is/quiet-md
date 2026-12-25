@@ -407,7 +407,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 
 - **找得到、处理得了**（2026-12-09，用户：「这种情况怎么解决冲突呢？」）：设置 › 同步 文件夹行的「有冲突 · N 处改动待确认」可以点（⋯ 里第一项「查看冲突」也是），只有一篇时直接打开它并滚到提示条（`Editor::reveal_first_cloud_bar`），多篇时进「待确认的改动」页：按文件夹列出每条记录（文档名、所在子文件夹、哪台设备改的、什么时候、几处），「打开」是首选，旁边是提示条的三个选择（反向的是「知道了 / 恢复我的 / 都保留」），不打开也能处理（`conflict::settle`）。侧栏里有记录的文档行尾有一个 warning 色的点（和同步状态同一个 token），悬停写「有改动待确认」。
 - **记录对不上文件时**：列表用 `conflict::pending` 读，文件不在原路径时，文件夹里恰好有一个同名文件就跟过去（Quiet 之外移动的；Quiet 里改名本来就走 `conflict::rename`），记录改写到新路径；找不到就标 `gone`，只给「用 <设备> 的恢复」（把对方的整份写回原路径）和「不用了」（删记录）。`settle` 对 gone 的记录：Theirs / Both 写回对方的版本，Mine 只删记录，不会点了没反应或报错。
-- **CLI**：`quiet sync conflicts [FOLDER] [--json]` 列出，`quiet sync resolve DOC --keep mine|theirs|both` 处理一篇的全部记录，和应用读写同一份记录。网页和手机用同一套设置页和 `settle`。
+- **CLI**：`quiet sync conflicts [FOLDER] [--json]` 列出，`quiet sync resolve DOC --keep mine|theirs|both` 处理一篇的全部记录，和应用读写同一份记录。被替换的内容先存一份恢复副本；写入时文件又变了就什么都不写，记录保留。网页和手机用同一套设置页和 `settle`。
 
 ### 6.5.1 什么时候才算冲突：其余一律后写覆盖（2026-12-10，0.2.6）
 

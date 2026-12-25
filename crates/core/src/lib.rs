@@ -50,6 +50,7 @@ pub mod markdown;
 pub mod merge;
 pub mod merge_file;
 pub mod conflict_record;
+pub mod recovery;
 pub mod library_files;
 pub mod links;
 #[cfg(not(target_family = "wasm"))]

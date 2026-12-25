@@ -440,3 +440,32 @@ fn a_new_vault_at_a_renamed_ones_path_is_its_own() {
     }
     for d in [first, second] { let _ = crate::vfs::remove_dir_all(d); }
 }
+
+/// A pick on a conflict replaces the file: what it held is in a copy, and a write landing meanwhile stops it.
+#[test]
+fn a_pick_on_a_conflict_keeps_what_it_replaces() {
+    use crate::remote::cloud::conflict::{self, Pick};
+    let whole = |s: &Store| guard::keep_conflict_at(s.key(), "Note.md", b"mine\n", b"theirs\n", &[], "x").unwrap();
+    let (v, s, _, _) = open_note("pick", "mine, and more since\n");
+    let r = whole(&s);
+    crate::disk::BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(|p: &Path| std::fs::write(p, "written meanwhile\n").unwrap())));
+    let stopped = conflict::settle(&v.0, &r, Pick::Theirs).is_err();
+    crate::disk::BEFORE_CHECK.with(|h| h.borrow_mut().take());
+    assert!(stopped && v.read("Note.md") == "written meanwhile\n" && r.fs_exists(), "written over, or the record gone");
+    v.write("Note.md", "mine, and more since\n");
+    let had = copies(&s).len();
+    conflict::settle(&v.0, &r, Pick::Theirs).unwrap();
+    assert!(v.read("Note.md") == "theirs\n" && !r.fs_exists() && copies(&s).contains(&"mine, and more since\n".to_string()) && copies(&s).len() <= had + 1);
+    // theirs let go: it was nowhere else either
+    let r = whole(&s);
+    v.write("Note.md", "mine\n");
+    conflict::settle(&v.0, &r, Pick::Mine).unwrap();
+    assert!(v.read("Note.md") == "mine\n" && copies(&s).contains(&"theirs\n".to_string()));
+    // written at the very moment: a record of its own
+    let r = whole(&s);
+    crate::disk::BEFORE_SWAP.with(|h| *h.borrow_mut() = Some(Box::new(|p: &Path| std::fs::write(p, "at the last moment\n").unwrap())));
+    conflict::settle(&v.0, &r, Pick::Theirs).unwrap();
+    crate::disk::BEFORE_SWAP.with(|h| h.borrow_mut().take());
+    assert_eq!((v.read("Note.md").as_str(), recorded(&s)), ("theirs\n", vec!["at the last moment\n".to_string()]));
+    assert_eq!(v.all(), ["Note.md"]);
+}

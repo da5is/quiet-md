@@ -23,7 +23,7 @@ pub mod cloud {
         }
         pub mod recovery { pub use crate::remote::cloud::e2ee::recovery::RecoveryKey; }
     }
-    pub mod conflict { pub use crate::remote::cloud::conflict::{Conflict, Pick, count, from_found, load, pending, save, settle}; }
+    pub mod conflict { pub use crate::remote::cloud::conflict::{Conflict, Pick, count, from_found, load, pending, save, settle, Settled}; }
     #[cfg(not(target_family = "wasm"))]
     pub mod deploy { pub use crate::remote::cloud::deploy::{API, Options, Step, Storage, deploy, recover, token_page, upgrade, worker_name}; }
     #[cfg(not(target_family = "wasm"))]
@@ -69,4 +69,4 @@ pub fn conflicts(key: &str, root: &Path) -> Vec<Pending> { conflict::pending(&cr
 pub fn conflicts_of(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&crate::app_dirs::local_data_dir(), key, path) }
 
 /// A pick on record `record` of the folder at `root` (mine, theirs, both): applied to the file, the record gone.
-pub fn settle(root: &Path, record: &Path, pick: Pick) -> crate::remote::Result<()> { conflict::settle(root, record, pick) }
+pub fn settle(root: &Path, record: &Path, pick: Pick) -> crate::remote::Result<conflict::Settled> { conflict::settle(root, record, pick) }

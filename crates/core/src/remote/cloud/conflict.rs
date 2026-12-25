@@ -128,21 +128,58 @@ pub fn pending(app_data: &Path, root_key: &str, root: &Path) -> Vec<Pending> {
     }).collect()
 }
 
-/// A pick made away from the page (the list's buttons, `quiet sync resolve`): applied to the file
-/// in `root`, then the record goes. With the file gone, Theirs and Both bring their version back
-/// and Mine lets the record go.
-pub fn settle(root: &Path, record: &Path, pick: Pick) -> Result<()> {
-    use crate::remote::engine::{Dir, Folder};
-    let bytes = crate::vfs::read(record).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
-    let c: Conflict = serde_json::from_slice(&bytes).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
-    let folder = Dir(root.to_path_buf());
-    if !folder.exists(&c.path) {
-        if pick != Pick::Mine { folder.write(&c.path, &c.theirs)? }
-    } else {
-        let current = folder.read(&c.path)?;
-        if let Some(b) = apply(&current, &c, pick) { folder.write(&c.path, &b)? }
+/// What a pick did ([`settle`]).
+#[derive(Debug, Default)]
+pub struct Settled {
+    /// What the file holds now, when the pick changed it.
+    pub written: Option<Vec<u8>>,
+    /// The recovery copy of what it held before.
+    pub copy: Option<PathBuf>,
+}
+
+/// A pick on `record` (a page's bar, the list's buttons, `quiet sync resolve`): applied to the file
+/// in the top-level folder at `root`, then the record goes. With the file gone, Theirs and Both bring their
+/// version back and Mine lets the record go. What the pick takes away, the file's text or the
+/// record's, is a recovery copy first (`crate::recovery`). An error (the file changed as it was
+/// written, it can't be read, no copy could be made) changes nothing, and the record stays.
+pub fn settle(root: &Path, record: &Path, pick: Pick) -> Result<Settled> {
+    use crate::vfs::PathExt as _;
+    let at = |e: &dyn std::fmt::Display| Error::Local(format!("{}: {e}", record.display()));
+    let bytes = crate::vfs::read(record).map_err(|e| at(&e))?;
+    let c: Conflict = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+    // `<data>/roots/<key>/conflicts/<path id>/<time>.json`
+    let (Some(key), Some(data)) = (record.ancestors().nth(3).and_then(|p| p.file_name()).and_then(|k| k.to_str()), record.ancestors().nth(5)) else { return Err(at(&"not a conflict record")) };
+    // (a 本机文件's path is its own)
+    let own = Path::new(&c.path);
+    let (dir, name) = if own.fs_is_absolute() { (own.parent().map(Path::to_path_buf).unwrap_or_default(), own.file_name().unwrap_or_default().to_string_lossy().into_owned()) } else { (root.to_path_buf(), c.path.clone()) };
+    let file = crate::library_paths::place(&dir, &name);
+    if crate::disk::placeholder_only(&file) { return Err(Error::Local(crate::disk::not_written(&file).to_string())) }
+    let current = match crate::vfs::read(&file) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // there and not to be read for the moment (locked, not downloaded): nothing is written
+        Err(e) => return Err(Error::Local(format!("{}: {e}", file.display()))),
+    };
+    let new = match &current { Some(b) => apply(b, &c, pick), None => (pick != Pick::Mine).then(|| c.theirs.clone()) }.filter(|n| current.as_ref() != Some(n));
+    let keep = |b: &[u8]| crate::recovery::keep_once(&crate::recovery::copies(root, key), name.rsplit('/').next().unwrap_or(&name), b).map(|(p, _)| p).map_err(|e| Error::Local(e.to_string()));
+    let mut done = Settled::default();
+    match (&new, &current) {
+        (Some(_), Some(had)) => done.copy = Some(keep(had)?),
+        // the record is all that has theirs, and goes
+        (None, had) if had.as_ref() != Some(&c.theirs) => { keep(&c.theirs)?; }
+        _ => {}
     }
-    resolve(record)
+    if let Some(new) = new {
+        let swapped = crate::library_files::write_over(&dir, &name, &new, current.as_deref()).map_err(|e| Error::Local(e.to_string()))?;
+        // written by another program at the very moment: a record of its own
+        if let Some(late) = swapped.late.as_deref().filter(|l| *l != new.as_slice()) {
+            save(data, key, &Conflict { outside: true, ..from_found(&c.path, &new, late, &[], "另一个程序", crate::time::now_ms()) })?;
+        }
+        swapped.forget();
+        done.written = Some(new);
+    }
+    resolve(record)?;
+    Ok(done)
 }
 
 /// Writes a record; returns its file.

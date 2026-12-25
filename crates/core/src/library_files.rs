@@ -181,6 +181,13 @@ pub fn write(root: &Path, path: &str, bytes: &[u8], batched: bool) -> Result<(),
     if batched { crate::disk::write_atomic_with(&p, bytes, false, crate::disk::Flush::Ordered) } else { crate::disk::write_atomic(&p, bytes) }.map_err(|e| local(&p, e))
 }
 
+/// `bytes` over the file at `path`, read as `was` (None: there was none), never over anything else: an error
+/// (`disk::Changed`), nothing written. What it replaced unseen is in what comes back (`disk::write_over`).
+pub(crate) fn write_over(root: &Path, path: &str, bytes: &[u8], was: Option<&[u8]>) -> anyhow::Result<crate::disk::Swapped> {
+    let p = landing(root, path).map_err(anyhow::Error::msg)?;
+    crate::disk::write_over(&p, bytes, was, true, crate::disk::Flush::Full)
+}
+
 /// The file or folder `from` spelled `to`, on a disk that takes both for one name. Refused where they are two
 /// (a folder listing both), or when the disk keeps the old spelling.
 pub fn respell(root: &Path, from: &str, to: &str) -> Result<(), String> {

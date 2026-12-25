@@ -600,9 +600,11 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             };
             let records: Vec<_> = conflict::pending(&home.data, &link.key, &link.path).into_iter().filter(|p| p.path == rel).collect();
             if records.is_empty() { return Err(fail("not_found", format!("{rel} has nothing to review")).hint("`quiet sync conflicts` lists what has")) }
-            for p in &records { conflict::settle(&link.path, &p.record, pick).map_err(err)? }
-            *out += &if json_out { format!("{}\n", json!({ "folder": name_of(&link.path), "path": rel, "settled": records.len() })) }
+            let mut copies = vec![];
+            for p in &records { copies.extend(conflict::settle(&link.path, &p.record, pick).map_err(err)?.copy); }
+            *out += &if json_out { format!("{}\n", json!({ "folder": name_of(&link.path), "path": rel, "settled": records.len(), "copies": copies })) }
                 else { format!("{}/{rel}: kept {}{}\n", name_of(&link.path), match pick { Pick::Mine => "this device's", Pick::Theirs => "theirs", Pick::Both => "both" }, if records.len() > 1 { format!(" ({} records)", records.len()) } else { String::new() }) };
+            if !json_out { for c in &copies { *out += &format!("what it replaced is kept at {}\n", c.display()); } }
             Ok(())
         }
         "history" => {
