@@ -36,6 +36,8 @@ Quiet.md/
 
 A document's right-click menu converts it between the two formats (`Store::convert`). The new file takes the old one's name, with a numbered suffix if that name is taken, and keeps the document's ID, so its place, settings and history stay with it. The old body is saved as a version and the old file goes to the trash as a separate page. Mentions, links and `[[…]]` naming the old file follow it to the new one, as for a rename. A folder's own document (`Plan/Plan.xml`) stays DocxXML; its child pages can each be converted on their own. Before converting to Markdown, the app lists what the file can't keep (`markdown::losses`, checked against what the writer and reader actually do). Going the other way, the front matter goes over as the page's `<properties>`.
 
+**In an Obsidian vault** (a library that is, or is inside, a folder holding `.obsidian/`) nothing of this is in the folder. What is said below of `.quiet/` is in this computer's data instead, `quiet-md/vaults/<id>/` (`library_paths::quiet_dir`, which every path to it comes from), with the pictures waiting in `.assets/`: opening, browsing and closing a vault writes nothing in it. So a vault's pins, order, trash and comments stay on this computer. Its `vault.json` says which vault it is (its path, and the folder's number on the disk), and it is found again after a rename. A `.quiet/` a vault already has (from an earlier version) is copied there on the first opening, but for its history, and left untouched; Quiet does not read it again. Pages still find pictures in the vault's own `.assets/`. The web keeps everything in the library.
+
 The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`, and a page's own folder of pictures (any folder named `<name>.assets`, below). Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
 
 ### What a folder shows
@@ -52,7 +54,7 @@ One list for the whole app, in `crates/core/src/shown.rs`; a folder added from a
 - **Emptied in Quiet** (`kept`): a folder that a move (in the sidebar or a folder page, one at a time or many, into another top-level folder too) or a deletion made in Quiet leaves with nothing in it keeps showing, as the Finder shows it; deleting it is the user's call. `Store::keep_emptied` writes `kept: true` on it, from the one place each of those goes through (`relocate`, `trash_many`, `move_across`), so it shows on the next `list`, after reopening and on other devices. Undoing the move puts things back in it; `kept` stays, which shows nothing different while it holds something. A folder left holding only files that are not listed, outside the app, is not written down and stays hidden.
 - **Entries written before** (by an older build) that these rules now hide stay in `meta/` as they were and in memory, only not listed: nothing is read again for them, and a file that shows again (its project file gone, the `.gitignore` line removed) comes back with its id and settings.
 
-Nothing that is not shown gets an entry, so adding a code checkout writes a few hundred entries, not one per folder of `node_modules`. `.quiet/` itself is still made when a folder is added.
+Nothing that is not shown gets an entry, so adding a code checkout writes a few hundred entries, not one per folder of `node_modules`. `.quiet/` itself is still made when a folder is added (not in an Obsidian vault).
 
 ### Child pages: a folder's own document
 
@@ -318,6 +320,15 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
 
 - A block with nested children inside a table cell loses trailing spaces or tabs in its text on read. Older versions wrote indentation inside cells, so the reader discards whitespace before nested blocks. The fuzzer applies the same normalization (`trim_before_nested`) in `round_trip`.
 - If a block that cannot nest (e.g. code, divider or image) has children in memory, the writer drops them. The editor enforces the [structural invariants](ARCHITECTURE.md) that prevent this.
+
+## Conflict records and recovery copies
+
+Both are in this computer's data (`quiet-md/`), never in the library, and kept whether or not it keeps a version history.
+
+- **`roots/<folder key>/conflicts/<path id>/<time>.json`** (`conflict_record`): the other side of a save that met a change made outside to the same blocks, or, where a program wrote at the very moment of the save, the whole of what it wrote (no `regions`). Written before the file is; it goes when its bar is answered. `path` is the page's in the library, or a file's own when it was opened on its own.
+- **`recovery/<folder key>/copies/<time>-<file name>`** (`store/guard.rs`): what a page held before a file emptied or cut down outside took its place, or what such a file held when the page was kept; edits given up with 重新载入; in a vault, also a page not saved on quitting. Removed after 90 days. `recovery/<folder key>/*.xml` are pages not saved on quitting, made into new pages on the next opening (moved to `copies/` in a vault).
+- **`last-seen/<folder key>/<document id>`**: the text of a page as it was last read into an editor or saved here, up to 4 MB, for the 2,000 pages seen last. A page whose file has lost most of that when it is opened next is shown as it was, and asked about.
+- **`<file>.<uuid>.tmp`** beside a page: a save on its way, or on Windows the file it replaced, compared and removed at once. One left behind by a crash holds what the page was.
 
 ## Version history
 

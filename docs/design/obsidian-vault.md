@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: proposal. Nothing here is implemented. The findings come from reading the code at `a57143ce`; no build or test was run (the machine had no Rust toolchain). Each finding marked **test first** starts as a failing test.
+Status: the first half of phase 0 is built: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how). Removing version history, the rest of phase 0, is next. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -63,6 +63,18 @@ History was the safety net in a few places. Each needs a replacement in the same
 | A note emptied or cut short by a sync (F10) | The shrink guard and a recovery copy |
 | Edits given up with "reload from disk" (`keep_unsaved`) | A recovery copy in local app data, in the existing `recovery/` folder |
 | Taking back a lint or a link rewrite | Diff first, then one undo step. After the app closes, only OneDrive's own version history can bring the old text back |
+
+### 3.2 What phase 0 built so far
+
+- **Quiet's own files (F2, D1).** `library_paths::quiet_dir` is the one place that says where they are: `<library>/.quiet/`, or for a library in a vault `<app data>/quiet-md/vaults/<id>/`, the pictures waiting in `.assets/` with them. `place`, `source_in` and `name_in` take a path as a page writes it there and back. The folder is found again when the vault is renamed, by Quiet or by hand (`vault.json`: its path, and which folder on the disk). A `.quiet/` the vault already has is copied once, on the first opening, without its history, and never read, changed or removed afterwards. What a folder is gets decided when it is opened, so one that becomes a vault while it is open changes over the next time. A page goes to the trash and back between two disks (`store/across.rs`, `move_entry`): copied, put in place whole, then removed.
+- **Conflicts (F3).** Every save that meets a change to the same blocks writes a conflict record, whoever changed the file and whoever saves; before, a change by a program Quiet does not know was dropped when the save did not say it was a window's. The record is written before the file is: no record, no write. A page edited inside another one shows the bars and settles them there.
+- **Online-only files (F4).** `vfs::is_dataless` reads the attributes from the folder's listing, not from the file.
+- **A write during a save (F9).** `disk::write_over` replaces a file only when it still is what was read; the save is merged again otherwise. On Windows the replaced file is kept by `ReplaceFileW` and compared; if it differs it becomes a conflict record of the whole file, and only then does the backup go. Elsewhere the moment between the last look and the rename is left. Link rewrites and property edits go the same way.
+- **The shrink guard (F10).** `store/guard.rs`. A file held back is looked at for 3 seconds before the bar comes up. The app also keeps what it last saw of each page (one copy a page, up to 4 MB, 2,000 pages), so a page cut down while it was closed opens as it was, with the bar. The command line does not hold back what it reads, only what it would merge.
+- **Unreadable is not absent (F11).** `disk::text_if_there`, for a page's save, its front matter, its comments, the metadata files, and the library's marker (an unreadable one was taken for a new library's).
+- **Recovery copies** are in `<app data>/quiet-md/recovery/<folder key>/copies/`, named by time and note, and go after 90 days. A page that could not be saved on quitting is left there too for a vault, and said once: elsewhere it comes back as a new page, which in a vault would be a file nobody made.
+
+Corrections to the findings: F5's second pass was the only one that went into `.github/` (the first skips every hidden folder), and `.trash/` was excluded already. In F3 the loss was not limited to `linked.rs`: any `save_editor` without a time did it.
 
 ## 4. Routing index
 
@@ -233,7 +245,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | `attachments/2026-01-05-Plan.docx`, `pages/attachments/Pasted image 20260105080000.png` | Both attachment folders |
 | `attachments/twin.png`, `pages/attachments/twin.png` | An ambiguous attachment |
 | `dailynotes/2026-01/2026-01-05-LAPTOP.md` | A OneDrive conflict copy |
-| `.obsidian/*.json`, `.github/skills/SKILL.md` | Settings are read; both folders are excluded |
+| `.obsidian/*.json`, `.github/skills/SKILL.md`, `.trash/Discarded.md` | Settings are read; the folders are excluded |
 
 ### 8.2 Tests
 
@@ -267,7 +279,7 @@ Each step needs the owner's approval, and the next one waits for it.
 
 ## 9. Decisions
 
-D1 to D4 are the plan's defaults. The owner has not confirmed them yet.
+The owner has accepted D1 to D4 as written.
 
 - **D1.** Keep Quiet's metadata and trash in local app data instead of `.quiet/` in the vault. The cost: that data does not follow the vault to another computer.
 - **D2.** Lint as in 6.4: edited blocks only, on Ctrl+S, with the two contradicting rules limited.
