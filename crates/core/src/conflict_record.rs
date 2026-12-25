@@ -168,6 +168,12 @@ pub fn save(app_data: &Path, root_key: &str, c: &Conflict) -> Result<PathBuf, St
     Ok(p)
 }
 
+/// Every record of a top-level folder, as it is on disk.
+pub(crate) fn read_all(app_data: &Path, root_key: &str) -> Vec<(PathBuf, Conflict)> {
+    let files = |d: PathBuf| crate::vfs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
+    files(dir(app_data, root_key)).flat_map(files).filter_map(|p| { let c = serde_json::from_slice(&crate::vfs::read(&p).ok()?).ok()?; Some((p, c)) }).collect()
+}
+
 mod b64 {
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};

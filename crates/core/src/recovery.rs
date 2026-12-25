@@ -1,6 +1,7 @@
 //! Recovery copies (docs/design/obsidian-vault.md, 3.1): a text about to be replaced, or given up, that
 //! nothing else would have, as a file of its own in this computer's data: never in the library, and whether
 //! or not it keeps a history. `<app data>/quiet-md/recovery/<folder key>/copies/<milliseconds>-<file name>`.
+//! Also what a save that never finished left beside a file ([`leftover`]).
 
 use crate::vfs::PathExt as _;
 use anyhow::Result;
@@ -40,4 +41,12 @@ pub(crate) fn keep_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(PathBuf
     same.sort();
     if let Some((_, p)) = same.into_iter().rev().find(|(_, p)| crate::vfs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64) && crate::vfs::read(p).is_ok_and(|b| b == bytes)) { return Ok((p, false)) }
     Ok((keep(dir, name, bytes)?, true))
+}
+
+/// The file `name` was written for, when it is one a write of Quiet's left beside it (`disk::write_over`,
+/// `write_atomic`): `<file name>.<uuid>.tmp`, the uuid just as it writes one. None for any other name.
+pub(crate) fn leftover(name: &str) -> Option<&str> {
+    let (of, id) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let ours = uuid::Uuid::try_parse(id).is_ok_and(|u| u.get_version_num() == 4 && u.hyphenated().to_string() == id);
+    (ours && !of.is_empty()).then_some(of)
 }

@@ -408,6 +408,8 @@ pub struct Store {
     shrunk_ok: std::cell::RefCell<HashMap<String, u64>>,
     /// The recovery copy last made of a page whose file lost some of its text (`take_copy`).
     aside: std::cell::RefCell<HashMap<String, PathBuf>>,
+    /// The first `list` has seen to what unfinished saves left (`take_leftovers`).
+    swept: std::cell::Cell<bool>,
     /// Opened by a tool beside the app (`open_for_tools`).
     tools: bool,
     /// `Local::marked` as last read or written here (`None`: not read yet).
@@ -1674,7 +1676,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -3088,6 +3090,7 @@ impl Store {
             done.push((from, dest));
         }
         self.move_own_dirs(&own, &folders);
+        self.records_follow(&self.key, &moved);
         for (k, rel) in &new_rel { if let Some(m) = self.index.get_mut(k) { m.rel = rel.clone(); } }
         // Files of kinds this build does not know went with their folders.
         self.foreign = std::mem::take(&mut self.foreign).into_iter()
@@ -3193,6 +3196,8 @@ impl Store {
             let new = old.with_file_name(format!("{name}.{ext}"));
             if new == old || new.fs_try_exists()? { return Ok(()); }
             crate::vfs::rename(&old, &new)?;
+            let moved = [(old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned())];
+            self.records_follow(&self.key, &guard::after_moves(&moved));
             self.index.get_mut(id).unwrap().path = Some(new.to_string_lossy().into_owned());
             return Ok(());
         }
@@ -3281,6 +3286,8 @@ impl Store {
             Some(((*by_rel.get(a.as_str())?).clone(), b))
         }).filter(|(id, _)| self.kept(id)).collect();
         if found.is_empty() { return Ok(false) }
+        let went: Vec<(String, String)> = found.iter().filter_map(|(id, b)| Some((self.index.get(id)?.rel.clone(), b.clone()))).collect();
+        self.records_follow(&self.key, &guard::after_moves(&went));
         for (id, b) in &found { if let Some(m) = self.index.get_mut(id) { m.rel = b.clone(); } }
         derive_tree(&mut self.index);
         self.parsed.clear();
@@ -3357,6 +3364,7 @@ impl Store {
         // be dropped and listed again under the id its new path gives. Walked again under the
         // lock, the disk and the index agree.
         if self.paths_stamp() != paths { found = self.walk(); }
+        if !self.tools && _lock.is_some() && !self.swept.replace(true) { self.take_leftovers(&found.leftovers); }
         let mut disk = self.to_disk();
         let mut keys: HashSet<String> = found.dirs.iter().map(|d| format!("{d}/")).collect();
         keys.extend(found.docs.iter().cloned());
@@ -3406,6 +3414,7 @@ impl Store {
                 }
             }
         }
+        if !renamed.is_empty() { self.records_follow(&self.key, &guard::after_moves(&renamed)); }
         for (old, new) in &renamed { if let Some(a) = disk.remove(old) { disk.insert(new.clone(), a); } }
         let mut left_out = HashSet::new();
         let mut gone = vec![];
@@ -3551,6 +3560,7 @@ impl Store {
             _ => spare.push(c),
         } }
         self.checked.extend(from.checked.drain());
+        self.swept.set(self.swept.get() | from.swept.get());
         self.inodes.extend(std::mem::take(&mut from.inodes));
         from.inodes_due.set(false);
         self.inodes_due.set(true);
@@ -9424,7 +9434,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

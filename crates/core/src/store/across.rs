@@ -352,6 +352,7 @@ impl Store {
         let gone: HashMap<String, Meta> = ids.iter().filter_map(|k| Some((k.clone(), self.index.remove(k)?))).collect();
         self.foreign.retain(|k, _| m.folder.is_none() || !k.starts_with(&prefix));
         self.keep_emptied(m.parent.clone());
+        self.records_follow(&to.key, &moved);
         for k in &ids { self.parsed.remove(k); self.loaded.borrow_mut().remove(k); }
         if !same_disk {
             // The originals out of every listing first (one rename), then removed.

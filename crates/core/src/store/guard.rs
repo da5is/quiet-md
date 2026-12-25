@@ -114,6 +114,24 @@ impl Store {
     /// Where this library's recovery copies are.
     pub fn copies_folder(&self) -> PathBuf { self.copies_dir() }
 
+    /// What a save that never finished left beside a note (`recovery::leftover`: the text it replaced, not
+    /// compared yet; or the one it was writing), each path in the library: a recovery copy, unless the
+    /// note holds the same, and then gone. Under the write lock: no save here is on its way.
+    pub(super) fn take_leftovers(&mut self, found: &[String]) {
+        for rel in found {
+            let (p, Some(of)) = (self.abs(rel), crate::recovery::leftover(base_name(rel))) else { continue };
+            if crate::vfs::is_dataless(&p) { continue }
+            let Ok(had) = crate::vfs::read(&p) else { continue };
+            if !had.is_empty() && !crate::vfs::read(p.with_file_name(of)).is_ok_and(|now| now == had) {
+                match crate::recovery::keep_once(&self.copies_dir(), of, &had) {
+                    Ok((copy, _)) => self.warnings.push(format!("上次保存时留下的内容，副本在 {}", copy.display())),
+                    Err(_) => continue,
+                }
+            }
+            let _ = crate::vfs::remove_file(&p);
+        }
+    }
+
     /// Recovery copies older than `COPY_DAYS` gone, and what was seen of the pages longest not seen.
     pub(super) fn prune_copies(&self) {
         let list = |dir: PathBuf| -> Vec<(u64, PathBuf)> { crate::vfs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs(), e.path()))).collect() };
@@ -291,6 +309,30 @@ impl Store {
         self.wrote(id, text);
         Ok(())
     }
+
+    /// What is recorded of conflicts on files that moved follows them (`moved`: a path of this library to where it
+    /// is now, in the library whose key is `key`), so a page's bars go with it. One whose page took the other
+    /// format can't be put to it: its text is a recovery copy instead.
+    pub(super) fn records_follow(&self, key: &str, moved: &dyn Fn(&str) -> Option<String>) {
+        let data = local_data_dir();
+        // (all read before any is written: two pages may have changed places)
+        let found: Vec<_> = crate::conflict_record::read_all(&data, &self.key).into_iter().filter_map(|(f, c)| { let to = moved(&c.path)?; (to != c.path).then_some((f, c, to)) }).collect();
+        for (file, mut c, to) in found {
+            use crate::merge_file::Kind;
+            let done = if Kind::of_name(&c.path) != Kind::of_name(&to) { crate::recovery::keep_once(&self.copies_dir(), base_name(&c.path), &c.theirs).is_ok() }
+                else { c.path = to; crate::conflict_record::save(&data, key, &c).is_ok() };
+            if done { let _ = crate::vfs::remove_file(&file); if let Some(d) = file.parent() { let _ = crate::vfs::remove_dir(d); } }
+        }
+    }
+}
+
+/// Where a path of the library is after `moves` (from, to: a page's or a folder's, and what is in it).
+pub(super) fn after_moves(moves: &[(String, String)]) -> impl Fn(&str) -> Option<String> + '_ {
+    move |p| moves.iter().find_map(|(a, b)| {
+        let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+        if p == a { return Some(b.to_string()) }
+        p.strip_prefix(a)?.strip_prefix('/').map(|rest| format!("{b}/{rest}"))
+    })
 }
 
 /// Beside what was last seen of a page: that is as this library wrote it.

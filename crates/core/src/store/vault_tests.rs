@@ -605,6 +605,67 @@ fn a_pick_on_a_conflict_keeps_what_it_replaces() {
     assert_eq!(v.all(), ["Note.md"]);
 }
 
+/// Conflict records follow their page: renamed, moved with its folder, renamed outside Quiet.
+#[test]
+fn a_conflicts_record_follows_its_page() {
+    use crate::remote::cloud::conflict;
+    let v = Vault::new("record-follows");
+    v.write("notes/A.md", "a\n");
+    v.write("notes/B.md", "b\n");
+    let mut s = v.open();
+    for n in ["A", "B"] { guard::keep_conflict_at(s.key(), &format!("notes/{n}.md"), b"", n.as_bytes(), &[], "x").unwrap(); }
+    let of = |s: &Store, rel: &str| conflict::load(&local_data_dir(), s.key(), rel).into_iter().map(|(_, c)| String::from_utf8(c.theirs).unwrap()).collect::<Vec<_>>();
+    let a = id_of(&mut s, "notes/A.md");
+    s.follow_name(&a, "Renamed").unwrap();
+    assert_eq!((v.read("notes/Renamed.md").as_str(), of(&s, "notes/Renamed.md")), ("a\n", vec!["A".to_string()]));
+    let f = id_of(&mut s, "notes");
+    s.rename(&f, "folder").unwrap();
+    assert_eq!((of(&s, "folder/Renamed.md"), of(&s, "folder/B.md")), (vec!["A".to_string()], vec!["B".to_string()]));
+    s.update_meta(&a, |m| m.pinned = true).unwrap();
+    s.list();
+    crate::vfs::rename(v.0.join("folder/Renamed.md"), v.0.join("By hand.md")).unwrap();
+    assert!(s.list().iter().any(|e| e.id == a && e.meta.rel == "By hand.md"));
+    assert_eq!(of(&s, "By hand.md"), ["A"]);
+    // a page that takes the other format can't take the record's text: that is in a copy
+    let b = id_of(&mut s, "folder/B.md");
+    s.convert(&b, false).unwrap();
+    assert!(of(&s, "folder/B.xml").is_empty() && of(&s, "folder/B.md").is_empty() && copies(&s) == ["B"]);
+    // a file of its own, outside the vault
+    let alone = crate::vfs::TestDir::new("fdl-vault-record-alone");
+    crate::vfs::write(alone.join("Own.md"), "own\n").unwrap();
+    let own = s.open_local(&alone.join("Own.md")).unwrap();
+    let at = s.local_path(&own).unwrap();
+    guard::keep_conflict_at(s.key(), &at.to_string_lossy(), b"", b"O", &[], "x").unwrap();
+    s.follow_name(&own, "Renamed").unwrap();
+    assert_eq!(of(&s, &at.with_file_name("Renamed.md").to_string_lossy()), ["O"]);
+    let _ = crate::vfs::remove_dir_all(crate::conflict_record::dir(&local_data_dir(), s.key()));
+}
+
+/// What a save left beside a note (the text it replaced, not compared yet when the app died) is in a copy once
+/// the vault is opened. No other program's `.tmp` is touched.
+#[test]
+fn a_backup_a_save_left_is_a_copy_on_the_next_opening() {
+    let v = Vault::new("leftover");
+    let (a, b, c) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    v.write("notes/Note.md", "as it is\n");
+    let ours = [format!("notes/Note.md.{a}.tmp"), format!("notes/Note.md.{b}.tmp")];
+    v.write(&ours[0], "replaced unseen\n");
+    v.write(&ours[1], "as it is\n");
+    let others = [format!("notes/Gone.md.{c}.tmp"), "notes/Note.md.tmp".into(), "notes/Note.md.1234.tmp".into(), format!("notes/Note.md.{}.tmp", c.simple()), format!("notes/Note.md.{}.tmp", c.to_string().to_uppercase()), format!("notes/{c}.tmp"), format!("notes/Note.md.{c}.tmp.bak"), format!("notes/x.docx.{c}.tmp")];
+    v.write("notes/x.docx", "docx");
+    for o in &others { v.write(o, "theirs"); }
+    // a tool leaves them to the app
+    let mut t = Store::open_for_tools(v.0.to_path_buf()).unwrap();
+    t.list();
+    assert!(v.0.join(&ours[0]).fs_exists());
+    drop(t);
+    let s = v.open();
+    assert_eq!(copies(&s), ["replaced unseen\n"]);
+    for o in &ours { assert!(!v.0.join(o).fs_exists(), "{o}"); }
+    for o in &others { assert_eq!(v.read(o), "theirs", "{o}"); }
+    assert!(s.warnings.len() == 1 && s.warnings[0].starts_with("上次保存时留下的内容，副本在 "), "{:?}", s.warnings);
+}
+
 /// 「保留我的」 on a page a picture was pasted into: the picture is in the vault, not only its link.
 #[test]
 fn keeping_mine_brings_the_pictures_along() {
