@@ -191,7 +191,7 @@ impl SaveJob {
                 Err(e) if e.is::<Changed>() => return Outcome::Again,
                 Err(e) => return Outcome::Failed(e),
             }
-            if let Some(p) = &self.seen { guard::note_seen(p, &xml); }
+            if let Some(p) = &self.seen { guard::note_seen(p, &xml, true); }
             // As `write_doc_against`: best-effort, never failing the save.
             if let Some(k) = &self.history {
                 let ours = k.ours;
@@ -296,7 +296,7 @@ impl Store {
         self.parsed.remove(id);
         self.note_file(id);
         self.reads_as_gone(id);
-        self.loaded.borrow_mut().insert(id.to_string(), xml);
+        self.set_loaded(id, xml);
         self.written.borrow_mut().insert(id.to_string(), true);
         Ok(Some((m, due)))
     }

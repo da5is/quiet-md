@@ -16,6 +16,7 @@ impl Store {
         carry(&mut self.parsed, old, new);
         carry(&mut self.checked, old, new);
         if let Some(s) = self.inodes.remove(old) { self.inodes.insert(new.to_string(), s); self.inodes_due.set(true); }
+        self.carry_seen(old, new);
         crate::versions::rename(&self.history_base(), old, new);
     }
 }

@@ -406,6 +406,8 @@ pub struct Store {
     /// texts (`text_hash`) the person said are right all the same.
     shrunk: std::cell::RefCell<HashMap<String, guard::HeldBack>>,
     shrunk_ok: std::cell::RefCell<HashMap<String, u64>>,
+    /// The recovery copy last made of a page whose file lost some of its text (`take_copy`).
+    aside: std::cell::RefCell<HashMap<String, PathBuf>>,
     /// Opened by a tool beside the app (`open_for_tools`).
     tools: bool,
     /// `Local::marked` as last read or written here (`None`: not read yet).
@@ -1025,7 +1027,7 @@ fn listed(key: &str) -> bool {
 fn unlisted_part(p: &str) -> bool { p.is_empty() || p.starts_with('.') || (cfg!(windows) && p.contains(['\\', ':'])) }
 
 /// The recovery copies (`Store::recover_later`) of library `key`.
-fn recovery_dir_for(root: &Path, key: &str) -> PathBuf { crate::app_dirs::kept_about(root).join("recovery").join(key) }
+fn recovery_dir_for(root: &Path, key: &str) -> PathBuf { crate::recovery::dir(root, key) }
 
 /// The id, name and parent of every library entry, from where it is.
 fn derive_tree(index: &mut HashMap<String, Meta>) {
@@ -1672,7 +1674,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -2211,7 +2213,7 @@ impl Store {
     fn recovery_dir(&self) -> PathBuf { recovery_dir_for(&self.top_dir, &self.key) }
 
     /// Recovery copies kept until someone wants them: the text a change replaced where nothing else has it.
-    fn copies_dir(&self) -> PathBuf { self.recovery_dir().join("copies") }
+    fn copies_dir(&self) -> PathBuf { crate::recovery::copies(&self.top_dir, &self.key) }
 
     pub fn recover_later(&self, doc: &Document) -> Result<()> {
         let dir = self.recovery_dir();
@@ -2466,7 +2468,7 @@ impl Store {
         if !shared {
             #[cfg(not(target_family = "wasm"))]
             if rest.is_none() && let Some(job) = self.reads_as_job(id, &text, &doc) { let _ = std::thread::Builder::new().name("reads-as".into()).spawn(job); }
-            self.loaded.borrow_mut().insert(id.to_string(), text); self.written.borrow_mut().remove(id);
+            self.set_loaded(id, text); self.written.borrow_mut().remove(id);
         }
         Ok((doc, rest))
     }
@@ -2788,6 +2790,8 @@ impl Store {
     }
 
     fn save_index(&self) -> Result<()> {
+        #[cfg(test)]
+        if INDEX_FAILS.with(|f| f.replace(false)) { anyhow::bail!("simulated failure writing the index") }
         if self.batch.lock.is_some() { self.batch.index.set(true); return Ok(()); }
         // The old layout keeps everything in its index, as older builds expect.
         if self.flat { return save_json(&self.index_file(), &self.index); }
@@ -3121,9 +3125,11 @@ impl Store {
             kept = true;
             let path = match self.doc_file(&k) { Ok(p) => p, Err(_) => continue };
             // (read before everything moved: a page changed outside since keeps that, its links as they were)
-            match crate::disk::write_over(&path, out.as_bytes(), Some(text.as_bytes()), false, Flush::Full).and_then(|d| guard::keep_late(d, &self.key, &self.record_path(&k), &out, &self.outside_author(&k))) {
+            let written = self.keep_unseen(&k, Some(&text), &out).and_then(|_| crate::disk::write_over(&path, out.as_bytes(), Some(text.as_bytes()), false, Flush::Full));
+            match written.and_then(|d| guard::keep_late(d, &self.key, &self.record_path(&k), &out, &self.outside_author(&k))) {
                 Ok(_) => {
                     if let Some(dir) = path.parent() && !synced.iter().any(|d| d == dir) { synced.push(dir.to_path_buf()); }
+                    self.rewrote(&k, &out);
                     // An open editor still holds the links as they were; its
                     // next save follows them (`follow_moved_links`).
                     let mut loaded = self.loaded.borrow_mut();
@@ -3688,7 +3694,7 @@ impl Store {
         let xml = self.read_doc_text(id)?;
         let xml = if shared { xml } else { self.text_to_open(id, xml) };
         let doc = self.parse_doc(id, &xml)?;
-        if !shared { self.loaded.borrow_mut().insert(id.to_string(), xml); self.written.borrow_mut().remove(id); }
+        if !shared { self.set_loaded(id, xml); self.written.borrow_mut().remove(id); }
         Ok(doc)
     }
 
@@ -3713,12 +3719,14 @@ impl Store {
         // So does an empty DocxXML file as an empty page (a save never writes one), which a save would then keep (#488).
         anyhow::ensure!(self.is_markdown(id) || !disk.trim().is_empty(), "文档文件是空的，可能正在写入");
         let doc = self.parse_doc(id, &disk)?;
+        // What it lost, or this library's own last save (an older copy a sync service put back), is in a recovery copy.
+        self.keep_replaced_text(id, &base, &disk, self.own_save(id, &base))?;
         // What the editor showed goes into 版本历史 first: an older copy a sync service put back, a
         // file cut short, would otherwise be all there is (#488). Another program saving as it
         // is typed in (a Markdown editor) adds one every five minutes, as a sitting here does.
         let taken = self.written.borrow_mut().insert(id.into(), false) == Some(false);
-        self.remember_seen(id, &disk);
-        self.loaded.borrow_mut().insert(id.into(), disk);
+        self.note_read(id, &disk);
+        self.set_loaded(id, disk);
         self.keep_version(id, &base, !taken, true);
         Ok(Some(doc))
     }
@@ -3728,7 +3736,7 @@ impl Store {
     /// here is that file now, so this library's next save of the same text is no conflict.
     pub fn follow_saved(&self, id: &str) {
         if !self.loaded.borrow().contains_key(id) { return }
-        if let Ok(t) = self.read_doc_text(id) { self.loaded.borrow_mut().insert(id.to_string(), t); self.written.borrow_mut().remove(id); }
+        if let Ok(t) = self.read_doc_text(id) { self.set_loaded(id, t); self.written.borrow_mut().remove(id); }
     }
 
     /// Release a closed editor's conflict-detection baseline, after its last window saved. What
@@ -3738,6 +3746,7 @@ impl Store {
         let base = self.loaded.borrow_mut().remove(id);
         // One held back is asked about again when the page is opened next; what was seen of it is kept as it was.
         self.shrunk.borrow_mut().remove(id);
+        self.shrunk_ok.borrow_mut().remove(id);
         if self.written.borrow_mut().remove(id) == Some(true) && let Some(t) = base { self.keep_version(id, &t, true, true); }
     }
 
@@ -3769,7 +3778,7 @@ impl Store {
     pub fn keep_unsaved(&self, id: &str, doc: &Document) -> Result<()> {
         let disk = crate::vfs::read_to_string(self.path(id)).ok();
         let text = self.serialize_doc(id, doc, disk.as_deref());
-        if disk.as_deref() != Some(text.as_str()) { self.keep_version(id, &text, true, true); self.keep_copy(id, &text)?; }
+        if disk.as_deref() != Some(text.as_str()) { self.keep_version(id, &text, true, true); let copy = self.keep_copy(id, &text)?; self.aside.borrow_mut().insert(id.to_string(), copy); }
         Ok(())
     }
 
@@ -3802,7 +3811,7 @@ impl Store {
         }
         // Block ids differ between reads: compare what is written.
         if docxml::serialize(&was) != docxml::serialize(&now) { return None; }
-        self.loaded.borrow_mut().insert(id.to_string(), disk);
+        self.set_loaded(id, disk);
         Some(map)
     }
 
@@ -3830,47 +3839,60 @@ impl Store {
     }
 
     fn save_editor_once(&mut self, id: &str, doc: &Document) -> Result<Meta> {
-        if let Some(meta) = self.merge_outside(id, doc)? { return Ok(meta) }
+        // Looked at once: what is merged, or not, is what is written over (`disk::write_over` tells any write since).
         let disk = self.read_doc_text(id)?;
+        if let Some(meta) = self.merge_outside(id, doc, &disk)? { return Ok(meta) }
+        #[cfg(test)]
+        if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
         // No text it was read from: what is there now is, should it change before it is written.
         self.loaded.borrow_mut().entry(id.to_string()).or_insert_with(|| disk.clone());
         if !self.is_markdown(id) { return self.save_now(id, doc) }
         self.write_doc_against(id, doc, Some(disk), true)
     }
 
-    /// `save_editor_since`'s merge, when the file changed outside since it was read.
-    fn merge_outside(&mut self, id: &str, doc: &Document) -> Result<Option<Meta>> {
+    /// `save_editor_since`'s merge, when the file, holding `disk`, changed outside since it was read.
+    fn merge_outside(&mut self, id: &str, doc: &Document, disk: &str) -> Result<Option<Meta>> {
         if self.kind(id) != DocKind::Doc || self.is_read_only_file(id) { return Ok(None) }
         let Some(base) = self.loaded.borrow().get(id).cloned() else { return Ok(None) };
-        let disk = self.read_doc_text(id)?;
-        if base == disk || self.serialize_doc(id, doc, Some(&disk)) == disk { self.not_shrunk(id); return Ok(None) }
+        if base == disk || self.serialize_doc(id, doc, Some(disk)) == disk { self.not_shrunk(id); return Ok(None) }
         // Cut down, the file would take from the merge all it lost: neither is touched until that is settled.
-        self.guard_shrink(id, &base, &disk)?;
+        self.guard_shrink(id, &base, disk)?;
         // A truncated or unreadable external write cannot be safely merged.
         let b = self.parse_doc(id, &base)?;
-        let t = self.parse_doc(id, &disk)?;
+        let t = self.parse_doc(id, disk)?;
+        // Less than that it takes: what it lost, or what was saved here last, is in a recovery copy.
+        self.keep_replaced_text(id, &base, disk, self.own_save(id, &base))?;
         let (merged, regions) = match crate::merge::merge3(&b, doc, &t) {
             crate::merge::Merge::Clean(d) => (d, vec![]),
             crate::merge::Merge::Conflicts { merged, regions } => (merged, regions),
         };
         self.keep_version(id, &base, true, false);
-        self.loaded.borrow_mut().insert(id.to_string(), disk.clone());
-        self.written.borrow_mut().insert(id.to_string(), false);
+        self.loaded.borrow_mut().insert(id.to_string(), disk.to_string());
+        let written = self.written.borrow_mut().insert(id.to_string(), false);
+        // A retry still has to merge against the editor's original base.
+        let put_back = |s: &Self| {
+            s.loaded.borrow_mut().insert(id.to_string(), base.clone());
+            match written { Some(w) => s.written.borrow_mut().insert(id.to_string(), w), None => s.written.borrow_mut().remove(id) };
+        };
         let by = self.outside_author(id);
         // The other side is kept first, in this computer's data: not kept, the file is not written
         // over. A program nobody knows is no exception (#834: a file watcher cannot rule out two writing at once).
         let kept = if regions.is_empty() || cfg!(target_family = "wasm") { Ok(None) } else {
-            let written = self.serialize_doc(id, &merged, Some(&disk));
+            let written = self.serialize_doc(id, &merged, Some(disk));
             self.keep_conflict(id, written.as_bytes(), disk.as_bytes(), &regions, &by).map(Some)
         };
-        let kept = match kept { Ok(k) => k, Err(e) => { self.loaded.borrow_mut().insert(id.to_string(), base); return Err(e) } };
-        let meta = match self.write_doc_against(id, &merged, Some(disk.clone()), false) {
+        let kept = match kept { Ok(k) => k, Err(e) => { put_back(self); return Err(e) } };
+        let meta = match self.write_doc_against(id, &merged, Some(disk.to_string()), false) {
             Ok(meta) => meta,
             Err(e) => {
-                // A retry still has to merge against the editor's original base.
-                self.loaded.borrow_mut().insert(id.to_string(), base);
-                // Not written over: the file has the other side still.
-                if let Some(k) = kept { let _ = crate::vfs::remove_file(k); }
+                put_back(self);
+                // The file may have been written all the same, a later step failing: the record then is all that has
+                // the other side, and its bar comes up with the save that does go through. It goes only
+                // where the file is seen to hold that side still.
+                if let Some(k) = kept {
+                    if self.read_doc_text(id).is_ok_and(|now| now == disk) { let _ = crate::vfs::remove_file(k); }
+                    else { self.outside.borrow_mut().entry(id.to_string()).or_insert(OutsideMerge { doc: None, conflicts: 0, by }).conflicts += regions.len(); }
+                }
                 return Err(e)
             }
         };
@@ -4004,16 +4026,7 @@ impl Store {
         if !same {
             // Images and attachments first, so the file never links to a missing one
             // (beside a 本机文件, or in an Obsidian vault's attachment folder).
-            if let Some(base) = self.base(id).or_else(|| (!copies.is_empty()).then(|| self.path(id).parent().map(Path::to_path_buf)).flatten()) {
-                for (src, rel) in &copies {
-                    let to = crate::paths::resolve(rel, &base);
-                    if !to.fs_exists() {
-                        if let Some(dir) = to.parent() { crate::vfs::create_dir_all(dir)?; }
-                        crate::vfs::copy(src, &to)?;
-                    }
-                    self.copied.borrow_mut().entry(id.to_string()).or_default().insert(src.clone(), rel.clone());
-                }
-            }
+            self.copy_files(id, &copies)?;
             self.write_text_over(id, &xml, disk.as_deref())?;
             // The previous text is already in `disk`: a snapshot costs no
             // extra read. History is best-effort — it never fails the save.
@@ -4055,10 +4068,24 @@ impl Store {
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); self.reads_as_gone(id); }
-        self.loaded.borrow_mut().insert(id.to_string(), if same { disk.unwrap_or(xml) } else { xml });
+        self.set_loaded(id, if same { disk.unwrap_or(xml) } else { xml });
         if same { self.written.borrow_mut().remove(id); }
         else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)
+    }
+
+    /// The pictures and attachments page `id` is about to show, copied where its file names them (`serialize_with_copies`).
+    fn copy_files(&self, id: &str, copies: &[(PathBuf, String)]) -> Result<()> {
+        let Some(base) = self.base(id).or_else(|| (!copies.is_empty()).then(|| self.path(id).parent().map(Path::to_path_buf)).flatten()) else { return Ok(()) };
+        for (src, rel) in copies {
+            let to = crate::paths::resolve(rel, &base);
+            if !to.fs_exists() {
+                if let Some(dir) = to.parent() { crate::vfs::create_dir_all(dir)?; }
+                crate::vfs::copy(src, &to)?;
+            }
+            self.copied.borrow_mut().entry(id.to_string()).or_default().insert(src.clone(), rel.clone());
+        }
+        Ok(())
     }
 
     pub fn create(&mut self) -> Result<(String, Document)> {
@@ -5205,6 +5232,8 @@ thread_local! {
     pub(crate) static DISK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Documents `list` read and parsed (not taken from its cache).
     pub(crate) static DOC_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The next write of the index fails, once.
+    pub(crate) static INDEX_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Run by the next `list` between walking the folders and taking the lock: a write made
     /// meanwhile, however fast or slow the machine is.
     pub(crate) static AFTER_WALK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -9395,7 +9424,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

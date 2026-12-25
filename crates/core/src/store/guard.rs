@@ -1,12 +1,14 @@
 //! What stands in for 版本历史 where a change could take text away (docs/design/obsidian-vault.md, 3.1):
 //! the other side of a conflict is a conflict record, and a text about to be replaced a recovery copy
-//! ([`Store::keep_copy`]), both in this computer's data and neither asking whether the library keeps a history.
+//! (`crate::recovery`), both in this computer's data and neither asking whether the library keeps a history.
 //!
 //! The shrink guard (F10): a page a program outside empties, or cuts down to a fraction of itself, is
 //! most often one a sync service has half written. It isn't taken in: the editor keeps what it shows,
 //! the text it had is copied aside, and the file is looked at again. One that stays that way is the
 //! person's to decide on ([`Store::shrunk`], [`Store::settle_shrink`]). What was last seen of each page is kept
-//! too ([`Store::remember_seen`]), so that one cut down while it was closed is noticed on opening.
+//! too ([`Store::note_read`]), so that one cut down while it was closed is noticed on opening. A smaller loss,
+//! or an older version a sync service put back, is taken in, with a copy of what it replaces
+//! ([`Store::keep_replaced_text`]).
 use super::*;
 use crate::disk::{Changed, Swapped, text_if_there, write_over};
 
@@ -15,8 +17,10 @@ const MANY: usize = 20;
 /// How long a file stays cut down before the person is asked: a sync service writing it is done by then.
 pub const SHRUNK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// What was last seen of a page is kept up to this size; a bigger one is guarded while it is open only.
-const SEEN_BYTES: usize = 4 << 20;
+const SEEN_BYTES: usize = 16 << 20;
 const SEEN_PAGES: usize = 2000;
+/// A line with no more than this many characters replaced in one place was reworded; with more, it lost some.
+const REWORDED: usize = 40;
 /// Recovery copies go after this long.
 const COPY_DAYS: u64 = 90;
 
@@ -55,32 +59,70 @@ pub(crate) fn shrinks(before: &str, after: &str, markdown: bool) -> bool {
     count(after).is_some_and(|n| n * 4 < had)
 }
 
+/// Whether `after` lost any of `before`: a line (`lines`; else a DocxXML page's block) that isn't in it, nor
+/// reworded there. Written on, moved or with words changed, it lost nothing; cut off partway, it did.
+pub(crate) fn loses(before: &str, after: &str, lines: bool) -> bool {
+    let units = |t: &str| -> Option<Vec<String>> {
+        if lines { return Some(t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()) }
+        let (d, mut out) = (docxml::parse(t).ok()?, vec![]);
+        if !d.title.text.is_empty() { out.push(d.title.text.clone()); }
+        d.for_each_block(|b| if !b.text.is_empty() { out.push(b.text.text.clone()) } else if !matches!(b.kind, crate::model::BlockKind::Text) { out.push(format!("{:?}", b.kind)) });
+        Some(out)
+    };
+    let (Some(had), Some(has)) = (units(before), units(after)) else { return true };
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for u in &has { *left.entry(u).or_default() += 1; }
+    let gone: Vec<&str> = had.iter().map(String::as_str).filter(|u| match left.get_mut(u) { Some(n) if *n > 0 => { *n -= 1; false } _ => true }).collect();
+    // What is new, in order (the last of each repeated line).
+    let mut new: Vec<&str> = has.iter().rev().map(String::as_str).filter(|u| match left.get_mut(u) { Some(n) if *n > 0 => { *n -= 1; true } _ => false }).collect();
+    new.reverse();
+    let mut new = new.into_iter();
+    // each of those gone reworded as one of the new, in the same order
+    !gone.into_iter().all(|g| new.any(|n| {
+        let start = g.chars().zip(n.chars()).take_while(|(a, b)| a == b).count();
+        let (g_len, n_len) = (g.chars().count(), n.chars().count());
+        let end = g.chars().rev().zip(n.chars().rev()).take(g_len.min(n_len) - start).take_while(|(a, b)| a == b).count();
+        let went = g_len - start - end;
+        went * 2 <= g_len && went <= REWORDED && !(n_len < g_len && start == n_len)
+    }))
+}
+
 impl Store {
     // ------------------------------------------------------------ recovery copies
 
-    /// `text`, what page `id` held, as a recovery copy of its own: `<time>-<file name>`.
-    pub(super) fn keep_copy(&self, id: &str, text: &str) -> Result<PathBuf> {
-        let dir = self.copies_dir();
-        crate::vfs::create_dir_all(&dir)?;
-        let path = self.path(id);
-        // (its end, with the extension: a name as long as a disk takes has no room for the time before it)
-        let name: String = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut cut = name.len().saturating_sub(150);
-        while !name.is_char_boundary(cut) { cut += 1; }
-        let name = &name[cut..];
-        let to = (crate::time::now_ms()..).map(|t| dir.join(format!("{t}-{name}"))).find(|p| p.fs_symlink_metadata().is_err()).expect("a free time");
-        write_atomic(&to, text.as_bytes())?;
-        Ok(to)
+    /// `text`, what page `id` held, as a recovery copy of its own.
+    pub(super) fn keep_copy(&self, id: &str, text: &str) -> Result<PathBuf> { crate::recovery::keep(&self.copies_dir(), &self.copy_name(id), text.as_bytes()) }
+
+    fn copy_name(&self, id: &str) -> String { self.path(id).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+
+    /// `was`, page `id`'s text as last read or written here, about to be replaced by `now`, which came from
+    /// outside (or goes over what did): a recovery copy first when `now` has lost any of it, or when it is
+    /// this library's own last save (`own`), which a sync service putting an older version back
+    /// replaces, the same length or longer. An error: no copy, so nothing may replace it.
+    pub(super) fn keep_replaced_text(&self, id: &str, was: &str, now: &str, own: bool) -> Result<()> {
+        if was == now || was.trim().is_empty() || self.is_read_only_file(id) || self.kind(id) == DocKind::Table { return Ok(()) }
+        let lost = loses(was, now, self.is_markdown(id) || self.kind(id) == DocKind::Board);
+        if !lost && !own { return Ok(()) }
+        let (copy, new) = crate::recovery::keep_once(&self.copies_dir(), &self.copy_name(id), was.as_bytes())?;
+        if lost && new { self.aside.borrow_mut().insert(id.to_string(), copy); }
+        Ok(())
     }
+
+    /// The recovery copy just made of page `id`'s text because its file lost some of it, for the window to tell of. Once.
+    pub fn take_copy(&self, id: &str) -> Option<PathBuf> { self.aside.borrow_mut().remove(id) }
+
+    /// Where this library's recovery copies are.
+    pub fn copies_folder(&self) -> PathBuf { self.copies_dir() }
 
     /// Recovery copies older than `COPY_DAYS` gone, and what was seen of the pages longest not seen.
     pub(super) fn prune_copies(&self) {
         let list = |dir: PathBuf| -> Vec<(u64, PathBuf)> { crate::vfs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs(), e.path()))).collect() };
         for (t, p) in list(self.copies_dir()) { if t + COPY_DAYS * 86_400 < now() { let _ = crate::vfs::remove_file(p); } }
         let mut seen = list(self.seen_dir());
+        seen.retain(|(_, p)| p.extension().is_none());
         if seen.len() > SEEN_PAGES {
             seen.sort();
-            for (_, p) in &seen[..seen.len() - SEEN_PAGES] { let _ = crate::vfs::remove_file(p); }
+            for (_, p) in &seen[..seen.len() - SEEN_PAGES] { let _ = crate::vfs::remove_file(p); let _ = crate::vfs::remove_file(own_mark(p)); }
         }
     }
 
@@ -91,15 +133,43 @@ impl Store {
     /// Where what was last seen of page `id` is kept, for one the guard is for.
     pub(super) fn seen_file(&self, id: &str) -> Option<PathBuf> { (self.guarded(id) && safe_entry_id(id)).then(|| self.seen_dir().join(id)) }
 
-    /// Page `id` as its file is now, read or written here: what the next opening compares it with.
-    pub(super) fn remember_seen(&self, id: &str, text: &str) { if let Some(p) = self.seen_file(id) { note_seen(&p, text) } }
+    /// Page `id` as its file is now, read here: what the next opening compares it with. The app alone keeps it:
+    /// a tool that reads a page cut short leaves what the app last saw of it.
+    pub(super) fn note_read(&self, id: &str, text: &str) { if !self.tools && let Some(p) = self.seen_file(id) { note_seen(&p, text, false) } }
 
-    /// What page `id` was when last seen here, when its file as it is now is only what is left of that. The app
-    /// alone looks: a tool reads what it was asked to.
-    fn cut_since_seen(&self, id: &str, disk: &str) -> Option<String> {
-        if self.tools || self.accepted(id, disk) { return None }
-        let was = crate::vfs::read_to_string(self.seen_file(id)?).ok()?;
-        shrinks(&was, disk, self.is_markdown(id)).then_some(was)
+    /// Page `id` as last seen here, and whether that is as this library wrote it.
+    fn last_seen(&self, id: &str) -> Option<(String, bool)> {
+        let p = self.seen_file(id)?;
+        Some((crate::vfs::read_to_string(&p).ok()?, own_mark(&p).fs_exists()))
+    }
+
+    /// Whether `text` is page `id`'s file as this library last saved it, in this run or an earlier one.
+    pub(super) fn own_save(&self, id: &str, text: &str) -> bool { self.wrote_last(id, text) || self.last_seen(id).is_some_and(|(t, own)| own && t == text) }
+
+    /// `text` goes over page `id`'s file, read as `was`: when that isn't what was last seen of it (it changed
+    /// while nothing here had it open), what was is kept first, as `keep_replaced_text` would have.
+    pub(super) fn keep_unseen(&self, id: &str, was: Option<&str>, text: &str) -> Result<()> {
+        match self.last_seen(id) { Some((seen, own)) if was != Some(seen.as_str()) => self.keep_replaced_text(id, &seen, text, own), _ => Ok(()) }
+    }
+
+    /// Page `id`'s file as just written here.
+    pub(super) fn wrote(&self, id: &str, text: &str) { if let Some(p) = self.seen_file(id) { note_seen(&p, text, true) } }
+
+    /// `wrote`, of a page that may never have been opened (a link in it follows a move).
+    pub(super) fn rewrote(&self, id: &str, text: &str) { if self.seen_file(id).is_some_and(|p| p.fs_exists()) { self.wrote(id, text) } }
+
+    /// What was last seen of page `old` goes by its new id.
+    pub(super) fn carry_seen(&self, old: &str, new: &str) {
+        if !safe_entry_id(old) || !safe_entry_id(new) { return }
+        let (a, b) = (self.seen_dir().join(old), self.seen_dir().join(new));
+        if crate::vfs::rename(&a, &b).is_ok() { let _ = crate::vfs::rename(own_mark(&a), own_mark(&b)); }
+    }
+
+    /// `text` is what page `id`'s editor goes on from. A text accepted however little is left of it (`accepted`)
+    /// was accepted over what there was then: of any other, the guard asks again.
+    pub(super) fn set_loaded(&self, id: &str, text: String) {
+        if !self.accepted(id, &text) { self.shrunk_ok.borrow_mut().remove(id); }
+        self.loaded.borrow_mut().insert(id.to_string(), text);
     }
 
     // ------------------------------------------------------------ the shrink guard
@@ -131,7 +201,10 @@ impl Store {
 
     /// What page `id`'s file holds now was put there on purpose (a pick on a conflict's bar, 重新载入), however
     /// little is left: it is taken in.
-    pub fn accept_file(&self, id: &str) { if let Ok(t) = self.read_doc_text(id) { self.shrunk_ok.borrow_mut().insert(id.to_string(), text_hash(&t)); self.shrunk.borrow_mut().remove(id); } }
+    pub fn accept_file(&self, id: &str) { if let Ok(t) = self.read_doc_text(id) { self.accept_text(id, &t) } }
+
+    /// `accept_file` of `text`, put there just now: not of whatever came after it.
+    pub fn accept_text(&self, id: &str, text: &str) { self.shrunk_ok.borrow_mut().insert(id.to_string(), text_hash(text)); self.shrunk.borrow_mut().remove(id); }
 
     /// The person's answer on page `id`'s file held back, `doc` being what the editor shows. `use_file`: the file's
     /// text, returned for the editor; else what the editor shows, written to the file. The other
@@ -144,25 +217,28 @@ impl Store {
         let disk = self.read_doc_text(id)?;
         if disk != held.text { return Err(Changed.into()) }
         // What the editor shows, as its file was written: `base` itself, untouched.
-        let mine = { let t = self.serialize_doc(id, doc, Some(&base)); if self.parse_doc(id, &base).is_ok_and(|b| self.serialize_doc(id, &b, Some(&base)) == t) { base.clone() } else { t } };
+        let (t, copies) = self.serialize_with_copies(id, doc, Some(&base));
+        let (mine, copies) = if self.parse_doc(id, &base).is_ok_and(|b| self.serialize_doc(id, &b, Some(&base)) == t) { (base.clone(), vec![]) } else { (t, copies) };
         if use_file {
             if mine != base { self.keep_copy(id, &mine)?; }
             let doc = self.parse_doc(id, &disk)?;
             self.shrunk_ok.borrow_mut().insert(id.to_string(), text_hash(&disk));
-            self.remember_seen(id, &disk);
-            self.loaded.borrow_mut().insert(id.to_string(), disk);
+            self.note_read(id, &disk);
+            self.set_loaded(id, disk);
             self.written.borrow_mut().remove(id);
             self.shrunk.borrow_mut().remove(id);
             return Ok(Some(doc))
         }
         self.ensure_unlocked(id)?;
         if !disk.trim().is_empty() { self.keep_copy(id, &disk)?; }
+        // Pasted since, a picture goes in with the text that shows it.
+        self.copy_files(id, &copies)?;
         self.write_text_over(id, &mine, Some(&disk))?;
         self.shrunk.borrow_mut().remove(id);
         self.parsed.remove(id);
         self.note_file(id);
         self.reads_as_gone(id);
-        self.loaded.borrow_mut().insert(id.to_string(), mine);
+        self.set_loaded(id, mine);
         self.written.borrow_mut().insert(id.to_string(), true);
         let t = now();
         if let Some(m) = self.index.get_mut(id) { m.modified = t; }
@@ -171,13 +247,20 @@ impl Store {
     }
 
     /// What an editor opening page `id` shows, its file holding `disk`: that, or, when the file was cut
-    /// down since it was last seen, what it was then, the file held back as for an open page.
+    /// down since it was last seen, what it was then, the file held back as for an open page. A file that lost
+    /// less, or that was put back over the last save here, is shown, what was seen in a recovery copy.
     pub(super) fn text_to_open(&self, id: &str, disk: String) -> String {
-        match self.cut_since_seen(id, &disk) {
-            // (not even a copy could be made: what was seen stays kept as it is, for the next time)
-            Some(was) => if self.guard_shrink(id, &was, &disk).is_err_and(|e| e.is::<Shrunk>()) { was } else { disk },
-            None => { self.remember_seen(id, &disk); disk }
+        // (a tool reads what it was asked to)
+        if self.tools { return disk }
+        if let Some((was, own)) = self.last_seen(id) {
+            match self.guard_shrink(id, &was, &disk) {
+                Err(e) if e.is::<Shrunk>() => return was,
+                // (not even a copy could be made: what was seen stays kept as it is, for the next time)
+                r => if r.and_then(|_| self.keep_replaced_text(id, &was, &disk, own)).is_err() { return disk },
+            }
         }
+        self.note_read(id, &disk);
+        disk
     }
 
     // ------------------------------------------------------------ conflicts
@@ -199,22 +282,31 @@ impl Store {
     /// program wrote at the very moment is a conflict record, told to the editor (`take_outside_merge`).
     pub(super) fn write_text_over(&self, id: &str, text: &str, was: Option<&str>) -> Result<()> {
         let path = self.doc_file(id)?;
+        self.keep_unseen(id, was, text)?;
         let batch = self.batch.lock.is_some();
         let done = write_over(&path, text.as_bytes(), was.map(str::as_bytes), !batch, if batch { Flush::Ordered } else { Flush::Full })?;
         if batch && let Some(dir) = path.parent() { let mut dirs = self.batch.dirs.borrow_mut(); if !dirs.iter().any(|d| d == dir) { dirs.push(dir.to_path_buf()); } }
         let by = self.outside_author(id);
         if keep_late(done, &self.key, &self.record_path(id), text, &by)? { self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: None, conflicts: 1, by }); }
-        self.remember_seen(id, text);
+        self.wrote(id, text);
         Ok(())
     }
 }
 
-/// `Store::remember_seen` at `path`: a cache, not synced to the disk.
-pub(super) fn note_seen(path: &Path, text: &str) {
-    if text.len() > SEEN_BYTES { let _ = crate::vfs::remove_file(path); return }
-    if crate::vfs::read(path).is_ok_and(|b| b == text.as_bytes()) { return }
-    if let Some(d) = path.parent() { let _ = crate::vfs::create_dir_all(d); }
-    let _ = write_cache(path, text.as_bytes());
+/// Beside what was last seen of a page: that is as this library wrote it.
+fn own_mark(seen: &Path) -> PathBuf { seen.with_extension("own") }
+
+/// `text` as what was last seen at `path`, `own` when written here: a cache, not synced to the disk. The same
+/// text read again is still the save it was.
+pub(super) fn note_seen(path: &Path, text: &str, own: bool) {
+    let mark = own_mark(path);
+    if text.len() > SEEN_BYTES { let _ = crate::vfs::remove_file(path); let _ = crate::vfs::remove_file(mark); return }
+    if !crate::vfs::read(path).is_ok_and(|b| b == text.as_bytes()) {
+        if let Some(d) = path.parent() { let _ = crate::vfs::create_dir_all(d); }
+        if write_cache(path, text.as_bytes()).is_err() { return }
+        if !own { let _ = crate::vfs::remove_file(&mark); }
+    }
+    if own && !mark.fs_exists() { let _ = crate::vfs::write(&mark, b""); }
 }
 
 /// `Store::keep_conflict` for library `key`'s file `path`, on any thread.

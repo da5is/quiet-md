@@ -246,6 +246,8 @@ thread_local! {
     /// that and the swap (the replaced file is then kept, as on Windows). Once each.
     pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_SWAP: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
+    /// … or before that, when a save has looked at its file and is about to write (`Store::save_editor_once`).
+    pub(crate) static AFTER_LOOK: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
     /// Atomic writes synced to the disk (each one or two full syncs).
     pub(crate) static SYNCED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CRASH_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
