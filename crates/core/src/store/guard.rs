@@ -104,7 +104,8 @@ impl Store {
         let lost = loses(was, now, self.is_markdown(id) || self.kind(id) == DocKind::Board);
         if !lost && !own { return Ok(()) }
         let (copy, new) = crate::recovery::keep_once(&self.copies_dir(), &self.copy_name(id), was.as_bytes())?;
-        if lost && new { self.aside.borrow_mut().insert(id.to_string(), copy); }
+        // (a window tells of each once; a tool, whose every run is its own, of the one there is)
+        if lost && (new || self.tools) { self.aside.borrow_mut().insert(id.to_string(), copy); }
         Ok(())
     }
 

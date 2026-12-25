@@ -338,6 +338,9 @@ fn version_history_is_gone_and_says_so() {
     let at = out.lines().find_map(|l| l.trim().strip_prefix("the text before is kept at ")).unwrap_or_else(|| panic!("{out}"));
     assert!(std::fs::read_to_string(at).unwrap().contains("Ship the CLI."));
     ok(&lib, &["set", "Plan#2", "--text", "Ship it all, now"]);
+    // The same text taken out once more: the copy there is, said again.
+    ok(&lib, &["set", "Plan#2", "--text", "Ship the CLI."]);
+    assert_eq!(json(&lib, &["set", "Plan#2", "--text", "Ship it all"])["changes"][0]["text_before"], at);
     ok(&lib, &["rename", "Plan", "Goals"]);
     ok(&lib, &["rm", "Goals"]);
     ok(&lib, &["untrash", "Goals"]);
