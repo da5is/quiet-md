@@ -55,6 +55,21 @@ pub struct Bar {
     pub shrunk: bool,
 }
 
+impl Bar {
+    /// The bar where only the blocks at `at` of its page are shown: None for one about another part of it.
+    pub fn within(self, at: &fdl_core::sections::Place) -> Option<Bar> {
+        let Place::Blocks { parent, start, len, ours } = &self.place else { return Some(self) };
+        let (up, from, to): (Vec<usize>, usize, usize) = (at.up.iter().map(|i| *i as usize).collect(), at.from as usize, at.to as usize);
+        let rest = parent.strip_prefix(&up[..])?;
+        let (parent, start) = match rest.split_first() {
+            Some((i, deeper)) => ((from..to).contains(i).then(|| std::iter::once(i - from).chain(deeper.iter().copied()).collect())?, *start),
+            None => ((from..to.max(from + 1)).contains(start).then(Vec::new)?, start - from),
+        };
+        let place = Place::Blocks { parent, start, len: *len, ours: ours.clone() };
+        Some(Bar { place, ..self })
+    }
+}
+
 /// The bar over a page whose file is held back.
 pub fn shrunk_bar(held: &crate::store::HeldBack, name: &str) -> Bar {
     let theirs = merge_file::parse_doc(held.text.as_bytes(), Kind::of_name(name)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| held.text.clone());

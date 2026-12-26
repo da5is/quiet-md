@@ -114,7 +114,7 @@ impl Workspace {
     fn settle_shrunk(&mut self, id: &str, ed: &Entity<Editor>, use_file: bool, cx: &mut Context<Self>) {
         let here = self.current.as_deref() == Some(id);
         if here { self.finish_save_job(cx); self.take_rest(id, ed, true, cx); }
-        let doc = ed.read(cx).core.doc.clone();
+        let doc = ed.read(cx).core.whole().into_owned();
         let copy = self.store.shrunk(id).map(|h| h.copy);
         match self.store.with(Some(id), |s| s.settle_shrink(id, &doc, use_file)) {
             Ok(taken) => {

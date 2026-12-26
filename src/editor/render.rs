@@ -395,6 +395,9 @@ fn gaps() -> Gaps {
     })
 }
 
+/// The space between `a` and `b` right under it, both at the top of a page.
+pub(super) fn gap_between(a: &Block, b: &Block) -> f32 { let mut a = a.clone(); a.folded = false; visible_with_gaps(&[a, b.clone()], TOP).get(1).map_or(0., |g| g.1) }
+
 /// Indices of the blocks shown in `list` (a folded heading hides what follows
 /// it up to the next heading of the same or a higher level), each with the
 /// collapsed margin above it.
@@ -2013,6 +2016,21 @@ impl Editor {
         (self.img.generation, crate::themes::generation(), self.links.generation, crate::mermaid::generation(), crate::rich_text::math::generation())
     }
 
+    /// The pending scroll request of a section drawn whole in another page: that page scrolls (`EditorEvent::CaretAt`).
+    fn reveal_in_page(&mut self, cx: &mut Context<Self>) {
+        let Some((req, _)) = self.reveal.take() else { return };
+        let line = |p: Pos| self.cache.borrow().get(&p.block).map(|l| Bounds::new(if self.caret_row_end == Some((p.block, p.offset)) { l.position_at_row_end(p.offset) } else { l.position_for(p.offset) }, size(px(2.), l.line_height)));
+        let of = |id: BlockId| self.block_bounds.borrow().get(&id).copied();
+        let h = self.core.sel.head;
+        let at = match req {
+            Reveal::Caret => match self.core.block_sel { Some(b) => of(b.head), None => line(h).or_else(|| of(h.block)) },
+            Reveal::Find(p) => line(p),
+            Reveal::Block(id) => of(id),
+            Reveal::At(_) | Reveal::Keep(..) => None,
+        };
+        if let Some(at) = at { cx.emit(super::view::EditorEvent::CaretAt(at)); }
+    }
+
     /// Applies the pending scroll request against this frame's layout. A
     /// target outside the rendered items is first brought on screen by its
     /// item and refined on the next frame.
@@ -2212,6 +2230,7 @@ impl Editor {
         self.sync_topic(window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
+        self.hold_topic_row(cx);
         self.sync_lit(window);
         let generation = self.core.generation;
         // Typing keeps the units (the blocks are the same), and the formula numbers unless a formula's block was typed in.
@@ -2437,7 +2456,7 @@ impl Editor {
                     if ed.update_active() {
                         cx.spawn(async |this, cx| this.update(cx, |_, cx| cx.notify())).detach();
                     }
-                    if ed.flow.is_none() { ed.apply_reveal(window); }
+                    if ed.flow.is_none() { ed.apply_reveal(window) } else { ed.reveal_in_page(cx) }
                 });
             },
         )
@@ -2485,7 +2504,7 @@ impl Editor {
         let selection = if window.is_a11y_active() && focused && active {
             self.accessible_selection()
         } else { None };
-        if whole { self.register_actions(root, cx) } else { self.register_reading(root, cx) }
+        if whole || !read_only { self.register_actions(root, cx) } else { self.register_reading(root, cx) }
             .id("editor-document")
             .role(accesskit::Role::MultilineTextInput)
             .a11y_synthetic_children(move |tree| {

@@ -197,3 +197,242 @@ fn three_hundred_cards(cx: &mut TestAppContext) {
     assert_eq!(v.cards().len(), 13, "32, 132, 232 and 320 to 329");
 }
 impl Shown { fn edit_quiet(&mut self, f: impl FnOnce(&mut Editor, &mut Context<Editor>)) { let e = self.editor.clone(); self.cx.update(|_, cx| e.update(cx, |e, cx| f(e, cx))); } }
+
+// ---- a section edited in its card (5.2)
+
+use super::edit::For;
+use crate::editor::core::{Pos, Selection};
+use crate::editor::linked;
+
+impl Shown {
+    fn key(&mut self, card: &str) -> u64 { self.pane(|p| p.rows.iter().find(|r| p.card(r.id).is_some_and(|c| format!("{}: {}", list::stem(&c.source), c.route.scope.text) == card)).unwrap_or_else(|| panic!("no {card}")).id) }
+    /// Card `card` with the caret in it.
+    fn begin(&mut self, card: &str) -> (u64, Entity<Editor>) {
+        let k = self.key(card);
+        self.edit(|e, window, cx| e.edit_card(k, For::Caret(None), window, cx));
+        let ed = self.pane(|p| { assert_eq!(p.active, Some(k), "the caret is in {card}"); p.edits[&k].editor.clone() });
+        (k, ed)
+    }
+    /// Words typed after `after` in a card's editor.
+    fn typed(&mut self, ed: &Entity<Editor>, after: &str, words: &str) {
+        self.cx.update(|window, cx| ed.update(cx, |e, cx| {
+            let (b, i) = e.core.units().iter().find_map(|u| Some((u.id, e.core.text_of(u.id)?.text.find(after)?))).unwrap_or_else(|| panic!("no {after} in {}", e.core.doc.plain_text()));
+            e.core.sel = Selection::caret(Pos::new(b, i + after.len()));
+            e.core.insert_text(words);
+            e.changed(window, cx);
+        }));
+        self.draw();
+        self.cx.run_until_parked();
+    }
+    /// The moment before a save passes.
+    fn saved(&mut self) { for _ in 0..2 { self.cx.executor().advance_clock(std::time::Duration::from_secs(1)); self.cx.run_until_parked(); } self.settle(); }
+    fn leave(&mut self) { self.edit(|e, window, cx| window.focus(&e.focus, cx)); }
+    fn file(&self, rel: &str) -> String { std::fs::read_to_string(self.dir.join(rel)).unwrap() }
+    fn text(&mut self, ed: &Entity<Editor>) -> String { self.cx.update(|_, cx| ed.read(cx).core.doc.plain_text()) }
+    fn days(name: &str, n: u8, cx: &mut TestAppContext) -> Shown {
+        open(name, |d| {
+            std::fs::create_dir_all(d.join(".obsidian")).unwrap();
+            std::fs::write(d.join(".obsidian/daily-notes.json"), r#"{"folder":"days"}"#).unwrap();
+            std::fs::write(d.join("T.md"), "").unwrap();
+            std::fs::create_dir_all(d.join("days")).unwrap();
+            for i in 1..=n { std::fs::write(d.join(format!("days/2026-03-{i:02}.md")), day(i)).unwrap(); }
+        }, "T.md", cx)
+    }
+}
+fn day(i: u8) -> String { format!("# Day {i}\n\n## [[T]] of {i}\n\nLine one.\n\n- [ ] task\n\n## Other\n\nElse.\n") }
+
+/// Typed in a card: in its page and nowhere else; the card stays where it is while others come and go, and is
+/// the read-only one's place again once left. The topic stays the empty file it was.
+#[gpui::test]
+fn a_card_is_edited_in_its_page(cx: &mut TestAppContext) {
+    let mut v = Shown::days("edit", 6, cx);
+    let before = tree(&v.dir);
+    let (k, ed) = v.begin("2026-03-05: T of 5");
+    assert_eq!(v.text(&ed), "Line one.\ntask", "without its heading");
+    v.typed(&ed, "one", " typed");
+    assert_eq!(v.file("days/2026-03-05.md"), day(5), "a moment later");
+    v.saved();
+    assert_eq!(v.file("days/2026-03-05.md"), day(5).replace("one", "one typed"));
+    // Another program writes a newer day, and in this one, elsewhere; the caret stays, the card too.
+    let at = v.cx.update(|_, cx| ed.read(cx).core.sel);
+    v.write("days/2026-03-09.md", "## [[T]] new\n\nOn top.\n");
+    v.write("days/2026-03-05.md", &day(5).replace("one", "one typed").replace("Else.", "Else, theirs."));
+    assert_eq!(v.cards()[..3], ["2026-03-09: T new", "2026-03-06: T of 6", "2026-03-05: T of 5"]);
+    assert!(v.pane(|p| p.active == Some(k) && p.edits[&k].editor == ed));
+    v.typed(&ed, "one", ", again");
+    v.saved();
+    assert_eq!(v.file("days/2026-03-05.md"), day(5).replace("one", "one, again typed").replace("Else.", "Else, theirs."));
+    assert_ne!(at, v.cx.update(|_, cx| ed.read(cx).core.sel));
+    // Left at once after a letter: saved then, not after its moment.
+    v.typed(&ed, "again", "!");
+    v.leave();
+    assert!(v.file("days/2026-03-05.md").contains("again! typed") && v.pane(|p| p.active.is_none()));
+    // Every other file as it was.
+    let after = tree(&v.dir);
+    let changed: Vec<_> = after.iter().filter(|(p, b)| before.get(*p) != Some(b)).map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(changed, ["2026-03-05.md", "2026-03-09.md"]);
+    assert_eq!(after[&v.dir.join("T.md")], b"");
+}
+
+/// A task's box pressed in a card nobody edits ticks it in its page at once, and the keys stay where they were.
+#[gpui::test]
+fn a_task_is_ticked_from_its_card(cx: &mut TestAppContext) {
+    let mut v = Shown::days("tick", 3, cx);
+    let k = v.key("2026-03-02: T of 2");
+    v.edit(|e, window, cx| {
+        let ed = e.topic.as_ref().unwrap().live[&k].editor.clone();
+        ed.update(cx, |e, cx| { let b = e.core.units().iter().find(|u| e.core.text_of(u.id).is_some_and(|t| t.text == "task")).unwrap().id; e.core.toggle_todo(b); e.changed_preserving_viewport(window, cx); });
+    });
+    assert_eq!(v.file("days/2026-03-02.md"), day(2).replace("[ ]", "[x]"));
+    assert!(v.pane(|p| p.active.is_none()));
+}
+
+/// The section gone from its page during an edit: nothing is written, what was typed stays to be copied, and is a
+/// recovery copy when the card lets go of it. With two of its words: not guessed either.
+#[gpui::test]
+fn a_card_whose_section_is_gone_keeps_what_was_typed(cx: &mut TestAppContext) {
+    for (name, theirs) in [("gone", "# Day 2\n\n## Other\n\nElse.\n".to_string()), ("twice", day(2).replace("Line one", "Line 1") + "\n## [[T]] of 2\n\nAnother.\n"), ("deleted", String::new())] {
+        let mut v = Shown::days(name, 3, cx);
+        let (k, ed) = v.begin("2026-03-02: T of 2");
+        v.typed(&ed, "one", " typed here");
+        let path = v.dir.join("days/2026-03-02.md");
+        if theirs.is_empty() { std::fs::remove_file(&path).unwrap(); } else { std::fs::write(&path, &theirs).unwrap(); }
+        v.store.list();
+        v.settle();
+        v.saved();
+        assert_eq!(std::fs::read_to_string(&path).ok(), Some(theirs.clone()).filter(|t| !t.is_empty()), "{name}: as they left it");
+        assert!(v.text(&ed).contains("one typed here"), "{name}");
+        v.cx.update(|_, cx| { let e = ed.read(cx); assert!(e.read_only || linked::trouble(&e.doc_id).is_some(), "{name}: said"); });
+        v.leave();
+        assert!(v.cards().contains(&"2026-03-02: T of 2".to_string()) && v.pane(|p| p.edits.contains_key(&k)), "{name}: it stays, {:?}", v.cards());
+        v.edit(|e, window, cx| e.drop_edit(k, window, cx));
+        drop(ed);
+        v.settle();
+        let mut copies = vec![];
+        v.store.each(|s| copies.extend(fdl_core::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| fdl_core::vfs::read_to_string(e.path()).unwrap())));
+        assert!(copies.iter().any(|c| c.contains("one typed here")), "{name}: {copies:?}");
+        assert_eq!(std::fs::read_to_string(&path).ok(), Some(theirs).filter(|t| !t.is_empty()), "{name}: still as they left it");
+        cx.update(|cx| linked::save_open(cx).unwrap());
+    }
+}
+
+/// A heading typed splits the section: the card has both parts until the caret leaves, then each is where the rules say.
+#[gpui::test]
+fn a_heading_typed_in_a_card_waits_for_the_caret_to_leave(cx: &mut TestAppContext) {
+    let mut v = Shown::days("split", 3, cx);
+    let (_, ed) = v.begin("2026-03-02: T of 2");
+    v.cx.update(|window, cx| ed.update(cx, |e, cx| {
+        let b = e.core.units()[0].id;
+        e.core.sel = Selection::caret(Pos::new(b, "Line one.".len()));
+        e.core.enter();
+        e.core.insert_text("## ");
+        assert!(e.core.markdown_block_shortcut());
+        e.core.insert_text("Mine");
+        e.changed(window, cx);
+    }));
+    v.saved();
+    assert_eq!(v.file("days/2026-03-02.md"), day(2).replace("one.\n", "one.\n\n## Mine\n"));
+    assert_eq!((v.text(&ed), v.cards().len()), ("Line one.\nMine\ntask".into(), 3));
+    v.leave();
+    assert_eq!((v.text(&ed), v.cards().len()), ("Line one.".into(), 3));
+    assert_eq!(v.file("days/2026-03-02.md"), day(2).replace("one.\n", "one.\n\n## Mine\n"));
+}
+
+/// An item's link stays from its card, its words do not have to; two cards of one page are one document.
+#[gpui::test]
+fn an_item_and_a_section_of_one_page(cx: &mut TestAppContext) {
+    let page = "## [[T]] section\n\nSome.\n\n## Other\n\n- before\n    - ask [[T]] today\n        - child\n- after\n";
+    let mut v = open("one", |d| { std::fs::create_dir_all(d.join(".obsidian")).unwrap(); std::fs::write(d.join("T.md"), "").unwrap(); std::fs::write(d.join("n.md"), page).unwrap(); }, "T.md", cx);
+    let (a, section) = v.begin("n: T section");
+    v.typed(&section, "Some", " more");
+    let (b, item) = v.begin("n: ask T today");
+    assert_eq!(v.file("n.md"), page.replace("Some", "Some more"), "saved as the caret left");
+    v.typed(&item, "today", " or not");
+    v.saved();
+    assert_eq!(v.file("n.md"), page.replace("Some", "Some more").replace("today", "today or not"));
+    assert_eq!(v.cards(), ["n: T section", "n: ask T today"], "listed as it was while the caret is in it");
+    // Backspace in the link: taken back, and said.
+    v.cx.update(|window, cx| item.update(cx, |e, cx| { let id = e.core.doc.blocks[0].id; e.core.sel = Selection::caret(Pos::new(id, 5)); e.core.backspace(); e.changed(window, cx); }));
+    v.saved();
+    assert!(v.text(&item).starts_with("ask T today or not") && v.pane(|p| p.edits[&b].editor == item));
+    assert_eq!(v.file("n.md"), page.replace("Some", "Some more").replace("today", "today or not"));
+    v.leave();
+    assert_eq!(v.cards(), ["n: T section", "n: ask T today or not"]);
+    // Undo in the first card is of that card alone.
+    v.cx.update(|window, cx| section.update(cx, |e, cx| { assert!(e.core.undo()); e.changed(window, cx); }));
+    v.saved();
+    assert_eq!(v.file("n.md"), page.replace("today", "today or not"));
+    assert!(v.pane(|p| p.edits.contains_key(&a)));
+}
+
+/// The app quits, or the page is left, right after a letter: it is in its page. Scrolled away, a card edited goes on being it.
+#[gpui::test]
+fn a_card_edited_and_left_in_any_way_is_saved(cx: &mut TestAppContext) {
+    let mut v = Shown::days("quit", 28, cx);
+    let (k, ed) = v.begin("2026-03-27: T of 27");
+    v.typed(&ed, "one", " first");
+    v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+    assert!(v.file("days/2026-03-27.md").contains("one first."));
+    // far down the page: its editor stays, and the keys reach it
+    v.edit(|e, _, cx| { e.list.scroll_by(px(6000.)); cx.notify() });
+    assert!(v.pane(|p| p.active == Some(k)));
+    v.typed(&ed, "first", " second");
+    v.saved();
+    assert!(v.file("days/2026-03-27.md").contains("one first second."));
+    let far = v.cx.update(|_, cx| { let e = ed.read(cx); e.focus.clone() });
+    v.cx.update(|window, _| assert!(far.is_focused(window)));
+    v.typed(&ed, "second", " third");
+    drop(ed);
+    let Shown { dir, store, editor, cx: mut w } = v;
+    // the page goes with its window
+    w.update(|window, _| window.remove_window());
+    drop(editor);
+    for _ in 0..4 { cx.update(|_| ()); cx.run_until_parked(); }
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    for _ in 0..2 { cx.update(|_| ()); cx.run_until_parked(); }
+    assert!(std::fs::read_to_string(dir.join("days/2026-03-27.md")).unwrap().contains("one first second third."));
+    drop(store);
+}
+
+/// Typing in a card of a page of a million characters: a letter and its frame, with another card of the page
+/// following, and the save. Printed with `--nocapture`.
+#[gpui::test]
+fn a_card_of_a_long_page(cx: &mut TestAppContext) {
+    let long: String = (0..700).map(|i| format!("## Part {i}\n\n{}\n\n- one\n- two\n\n", "Some words of a paragraph that goes on for a while. ".repeat(27))).collect();
+    let page = format!("## [[T]] first\n\nShort one.\n\n{long}## [[T]] last\n\nShort two.\n");
+    assert!(page.len() > 990_000, "{}", page.len());
+    let mut v = open("long", |d| { std::fs::create_dir_all(d.join(".obsidian")).unwrap(); std::fs::write(d.join("T.md"), "").unwrap(); std::fs::write(d.join("n.md"), &page).unwrap(); }, "T.md", cx);
+    let t = std::time::Instant::now();
+    let (_, a) = v.begin("n: T first");
+    eprintln!("a card opened, with its frames: {:.0} ms", t.elapsed().as_secs_f64() * 1000.);
+    let time = |v: &mut Shown, what: &str| {
+        let mut all = vec![];
+        for i in 0..60 {
+            let t = std::time::Instant::now();
+            v.cx.update(|window, cx| a.update(cx, |e, cx| { if i == 0 { let b = e.core.units()[0].id; e.core.sel = Selection::caret(Pos::new(b, 5)); } e.core.insert_text("x"); e.changed(window, cx); }));
+            v.draw();
+            all.push(t.elapsed().as_secs_f64() * 1000.);
+        }
+        all.sort_by(f64::total_cmp);
+        eprintln!("{what}: a letter and its frame, median {:.1} ms, 95% {:.1} ms, most {:.1} ms", all[30], all[57], all[59]);
+    };
+    time(&mut v, "one card");
+    let t = std::time::Instant::now();
+    v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+    eprintln!("its save: {:.0} ms", t.elapsed().as_secs_f64() * 1000.);
+    // (the same of a page shown whole inside another, as a 嵌入 is)
+    let id = id_of(&mut v.store, "n.md");
+    let whole = v.cx.update(|window, cx| linked::open(&id, window, cx).unwrap());
+    for i in 0..3 {
+        v.cx.update(|window, cx| whole.update(cx, |e, cx| { let b = e.core.units()[2].id; e.core.sel = Selection::caret(Pos::new(b, 5)); e.core.insert_text("x"); e.core.backspace(); e.changed(window, cx); }));
+        let t = std::time::Instant::now();
+        v.cx.update(|_, cx| if i % 2 == 0 { linked::save(&id, &whole, cx) } else { linked::save(&id, &a, cx) });
+        eprintln!("save from {}: {:.0} ms", if i % 2 == 0 { "a view of all of it" } else { "the card" }, t.elapsed().as_secs_f64() * 1000.);
+    }
+    drop(whole);
+    let (_, b) = v.begin("n: T last");
+    time(&mut v, "with a second card of the page");
+    v.saved();
+    assert_eq!(v.text(&b), "Short two.");
+    assert_eq!(v.file("n.md"), page.replace("Short one", &format!("Short{} one", "x".repeat(120))));
+}

@@ -99,11 +99,12 @@ impl Editor {
         };
         div().w_full().child(
             div().ml(px(ml)).w(px(w)).relative().font_family(crate::theme::ui_family()).cursor_default()
-                // What is here is not the page's text: a press leaves its caret alone.
+                // What is here is not the page's text: a press leaves its caret alone, and beside a card the keys go
+                // to the cards, not to a text that may be far up the page.
                 .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
                     cx.stop_propagation();
                     if e.topic.as_mut().is_some_and(|p| p.menu.take().is_some()) { cx.notify(); }
-                    if !e.focus.contains_focused(window, cx) && !e.topic.as_ref().is_some_and(|p| p.focus.is_focused(window)) { window.focus(&e.focus, cx); }
+                    if !e.focus.contains_focused(window, cx) && let Some(p) = &e.topic { window.focus(&p.focus.clone(), cx); }
                 }))
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -223,12 +224,18 @@ impl Editor {
     #[allow(clippy::too_many_arguments)]
     fn topic_card(&mut self, c: &Card, trail: bool, key: u64, ring: Option<Div>, n: usize, w: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pad = if w < NARROW { PAD.1 } else { PAD.0 };
-        let body: AnyElement = match self.topic_body(n, key, cx) {
-            Some(Some(s)) => match self.topic_live(key, &s, w - 2. * pad - 2., window, cx) { Some(ed) => ed.into_any_element(), None => div().into_any_element() },
+        let edited = self.topic_edited(key, w - 2. * pad - 2., cx);
+        let body: AnyElement = if let Some(e) = edited { e } else { match self.topic_body(n, key, cx) {
+            Some(Some(s)) => match self.topic_live(key, &s, w - 2. * pad - 2., window, cx) {
+                // A press in it, let go of where it was, brings the caret.
+                Some(ed) => div().on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, _| if let Some(p) = &mut e.topic { p.pressed = Some(key) }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(move |e, ev: &MouseUpEvent, window, cx| e.card_released(key, ev.position, window, cx))).child(ed).into_any_element(),
+                None => div().into_any_element(),
+            },
             Some(None) => quiet(tr("这一段在笔记里变了，还没有重新读到", "This section changed in its note and has not been read again yet")).into_any_element(),
             // About as tall as it will be, so that the page hardly moves when it is here.
             None => div().h(px(LINE * (c.route.lines.1.saturating_sub(c.route.lines.0) + 1).clamp(1, 30) as f32)).into_any_element(),
-        };
+        } };
         let Some(p) = &self.topic else { return div().into_any_element() };
         let page = p.id_of(&c.source).cloned();
         let group: SharedString = format!("topic-card-{n}").into();
@@ -260,7 +267,7 @@ impl Editor {
                 }))
                 .on_action(cx.listener(move |e, _: &crate::editor::keymap::Escape, window, cx| {
                     let Some(p) = &mut e.topic else { return };
-                    if p.live.get(&key).is_some_and(|l| l.editor.read(cx).focus.is_focused(window)) { p.cursor = Some(key); window.focus(&p.focus.clone(), cx); cx.notify(); } else { cx.propagate() }
+                    if p.live.get(&key).map(|l| &l.editor).or(p.edits.get(&key).map(|e| &e.editor)).is_some_and(|e| e.read(cx).focus.is_focused(window)) { p.cursor = Some(key); window.focus(&p.focus.clone(), cx); cx.notify(); } else { cx.propagate() }
                 }))
                 .children(ask)
                 .child(body)
@@ -438,7 +445,7 @@ impl Editor {
     /// F6 past the page's text, or ⇧F6 back into it: true when the keys went from one to the other (docs/design/FOCUS.md).
     pub fn step_topic(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(p) = &mut self.topic else { return false };
-        let inside = p.focus.is_focused(window) || p.field.read(cx).focus_handle(cx).is_focused(window) || p.live.values().any(|l| l.editor.read(cx).focus.is_focused(window));
+        let inside = p.focus.is_focused(window) || p.field.read(cx).focus_handle(cx).is_focused(window) || p.live.values().map(|l| &l.editor).chain(p.edits.values().map(|e| &e.editor)).any(|e| e.read(cx).focus.is_focused(window));
         if forward && self.focus.is_focused(window) && p.rows.len() > 1 {
             if p.cursor.is_none() { p.cursor = p.rows.iter().find(|r| stops(&r.kind)).map(|r| r.id); }
             if p.cursor.is_none() { return false }
@@ -456,7 +463,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// One stop for the Tab key, a cursor in it: ↑ ↓ Home End go from row to row, ↩ opens (or shows
+    /// One stop for the Tab key, a cursor in it: ↑ ↓ Home End go from row to row, ↩ edits a card where it is, space opens its note (both show
     /// the older ones, the mentions), ← → fold and unfold, Esc goes back to the text.
     fn topic_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
@@ -477,7 +484,7 @@ impl Editor {
             k @ ("enter" | "space" | "left" | "right") => {
                 let Some(row) = at.map(|a| p.rows[rows[a]].clone()) else { return };
                 cx.stop_propagation();
-                return self.topic_act(&row.kind, k, m.shift, cx)
+                return self.topic_act(&row, k, window, cx)
             }
             _ => return,
         };
@@ -486,7 +493,8 @@ impl Editor {
         self.show_topic_cursor(cx);
     }
 
-    fn topic_act(&mut self, kind: &Kind, key: &str, _shift: bool, cx: &mut Context<Self>) {
+    fn topic_act(&mut self, row: &Line, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = &row.kind;
         let Some(p) = &self.topic else { return };
         let open = |c: &Card| p.id_of(&c.source).cloned().map(|page| EditorEvent::OpenScope(page, Box::new(c.route.scope.clone()), OpenIn::Here));
         let enter = matches!(key, "enter" | "space");
@@ -498,6 +506,7 @@ impl Editor {
                 self.topic_session(move |s| { if on { s.folded.insert(of); } else { s.folded.remove(&of); } }, cx);
                 self.show_topic_cursor(cx);
             }
+            Kind::Sent(Row::Card { .. }) if key == "enter" => self.edit_card(row.id, super::edit::For::Caret(None), window, cx),
             Kind::Sent(Row::Card { card, .. }) if enter => if let Some(ev) = open(&p.cards[*card]) { cx.emit(ev) },
             Kind::Line(Row::Card { card, .. }) if enter => if let Some(ev) = open(&p.lines[*card]) { cx.emit(ev) },
             Kind::Sent(Row::Older(_)) | Kind::Line(Row::Older(_)) if enter => self.topic_session(|s| s.older = true, cx),
@@ -522,7 +531,8 @@ impl Editor {
         // Those that end on one row: the innermost first.
         cuts.sort_by_key(|c| (c.0, std::cmp::Reverse(c.1)));
         let mut cuts = cuts.into_iter().peekable();
-        let mut col = div().w_full().flex().flex_col();
+        // (the conflict bars about no block here)
+        let mut col = div().w_full().flex().flex_col().children(self.cloud_bars_el(None, false, cx));
         for i in 0..=paths.len() {
             while let Some((_, depth, key, hidden)) = cuts.next_if(|c| c.0 == i) {
                 col = col.child(div().pt(px(6.)).pl(px(if depth == 0 { 0. } else { 25. * depth as f32 + 18. })).flex().child(

@@ -1374,7 +1374,7 @@ impl Workspace {
             EditorEvent::OpenDocAt(id, ordinal, how) => this.open_at(id, *ordinal, *how, window, cx),
             EditorEvent::OpenRelativeFrom(from, url, how) => this.open_relative_from(from, url, *how, window, cx),
             EditorEvent::OpenScope(id, key, how) => this.open_scope(id, key, *how, window, cx),
-            EditorEvent::ShowMore(_) => {}
+            EditorEvent::ShowMore(_) | EditorEvent::Refused | EditorEvent::CaretAt(_) => {}
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
             EditorEvent::FocusEscape => cx.defer_in(window, |w, window, cx| w.leave_focus(window, cx)),
@@ -1845,11 +1845,13 @@ impl Workspace {
         });
         let _ = crate::editor::linked::HOST.set(crate::editor::linked::Host {
             showing: |id, cx| Self::showing(id, cx).into_iter().map(|(_, e)| e).collect(),
+            behind: |id, cx| crate::app::workspaces(cx).into_iter().filter_map(|h| h.update(cx, |ws, _, _| ws.parked_editors(id)).ok()).flatten().collect(),
             mirror: Self::mirror_note,
             merged: |id, m, cx| Self::for_linked(cx, |w, cx| w.show_outside_merge(id, m, cx)),
             bars: |id, cx| Self::for_linked(cx, |w, cx| w.refresh_conflict_bars(id, cx)),
             pick: |id, ed, record, keep, cx| Self::for_linked(cx, |w, cx| w.resolve_linked(id, ed, record, keep, cx)),
             copies: |id, cx| Self::for_linked(cx, |w, cx| w.show_copy_of(id, cx)),
+            kept: |copy, cx| Self::for_linked(cx, |w, cx| w.show_copy(copy, cx)),
         });
     }
 

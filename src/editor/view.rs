@@ -74,6 +74,10 @@ pub enum EditorEvent {
     OpenScope(String, Box<fdl_core::sections::ScopeKey>, crate::shell::OpenIn),
     /// What a section shown leaves out (`topic_list::More`) was asked for.
     ShowMore(u64),
+    /// An edit of a list item shown on a topic page was taken back: it would have changed what sends it there.
+    Refused,
+    /// The caret of a section shown on a topic page is here in the window: the page brings it into view.
+    CaretAt(Bounds<Pixels>),
 }
 
 /// A child page shown by 子页面列表 blocks.
@@ -425,6 +429,8 @@ pub struct Editor {
     pub embedded: bool,
     /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
     pub(super) flow: Option<super::topic::Flow>,
+    /// Of a section: which text of its page's file `core.scope_filed` is about (`linked::refile`).
+    pub(super) filed: Option<u64>,
     /// What is sent to this page, under its text: a page of an Obsidian vault only (topic.rs).
     pub(super) topic: Option<Box<super::topic::Pane>>,
     /// The library `topic` was last asked for (`sync_topic`).
@@ -523,6 +529,7 @@ impl Editor {
 
     /// New conflict bars for this document (none: they all go).
     pub fn set_cloud_bars(&mut self, bars: Vec<crate::editor::conflict_bar::Bar>, cx: &mut Context<Self>) {
+        let bars = match self.core.scope_place() { Some(at) => bars.into_iter().filter_map(|b| b.within(&at)).collect(), None => bars };
         if bars == self.cloud_bars { return }
         self.cloud_bars = bars;
         self.cloud_open.clear();
@@ -856,6 +863,7 @@ impl Editor {
             embeds: Default::default(),
             embedded: false,
             flow: None,
+            filed: None,
             topic: None,
             topic_seen: None,
             attached: vec![],
@@ -963,6 +971,7 @@ impl Editor {
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.
     pub fn receive_markdown(&mut self, next: &Core, cx: &mut Context<Self>) {
+        if self.core.is_within() || next.is_within() { return self.follow_page(next, None, cx) }
         self.multi_ime = None;
         let old_units = self.core.units();
         let new_units = next.units();
@@ -987,6 +996,7 @@ impl Editor {
     /// A whole revision written outside, or the merge a save made with one
     /// (`Store::take_outside_merge`): one undo step, the caret where its text went.
     pub fn receive_external(&mut self, next: &crate::model::Document, cx: &mut Context<Self>) {
+        if self.core.is_within() { return self.follow_page(&Core::new(next.clone()), None, cx) }
         let mut core = self.core.clone();
         core.take_revision(next.clone());
         let sel = core.sel;
@@ -1024,6 +1034,7 @@ impl Editor {
     /// Call after every command: emits Changed, keeps menus consistent,
     /// scrolls the caret into view and restarts the caret blink.
     pub fn receive_document(&mut self, core: &Core, cx: &mut Context<Self>) {
+        if self.core.is_within() || core.is_within() { return self.follow_page(core, core.last_kind(), cx) }
         self.multi_ime = None;
         let sel = self.core.sel;
         let generation = self.core.generation;
@@ -1040,6 +1051,21 @@ impl Editor {
         let at = self.core.sel.head.block;
         if self.core.block(at).is_some_and(|b| b.folded && matches!(b.kind, crate::model::BlockKind::Code { .. })) { self.core.select_block(at); }
         self.core.break_coalescing();
+        self.settled(board_at, cx);
+    }
+
+    /// The page as another view of it has it, where one of the two has only a section of it (`editor::scope`): what
+    /// changed is taken as a step of this view's own history; a section that did not change is left as it is.
+    fn follow_page(&mut self, core: &Core, typed: Option<core::EditKind>, cx: &mut Context<Self>) {
+        let (generation, board_at) = (self.core.generation, self.open_board_at());
+        self.core.follow(core.whole_shared(), typed);
+        if self.core.generation == generation { return cx.notify() }
+        self.multi_ime = None;
+        self.settled(board_at, cx);
+    }
+
+    /// The document changed from outside this view: nothing is left of what was going on in the old one.
+    fn settled(&mut self, board_at: Option<usize>, cx: &mut Context<Self>) {
         self.marked = None;
         self.menu = None;
         self.slash = None;
@@ -1065,6 +1091,9 @@ impl Editor {
     fn changed_with_scroll(&mut self, intent: ScrollIntent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.core.extra.is_empty() && !self.multi_allowed() { self.core.extra.clear(); }
         let reveal = intent == ScrollIntent::RevealCaret;
+        // (a section on a topic page: what would have reached out of it was taken back)
+        self.core.settle();
+        if self.core.take_refused() { cx.emit(EditorEvent::Refused); }
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
         if reveal { self.core.reveal_caret(); }
@@ -2344,6 +2373,12 @@ impl Editor {
         if !self.guard(window, cx) { return }
         self.list_menu_key(ListKey::CloseAndPass, window, cx);
         self.core.clear_block_sel();
+        // A section on a topic page has no scrolling of its own: as far as it goes.
+        if self.flow.is_some() {
+            let last = self.core.units().last().map(|u| Pos::new(u.id, self.core.len_of(u.id)));
+            self.set_caret(last.filter(|_| down).unwrap_or_else(|| self.first_pos()), extend);
+            return self.changed(window, cx)
+        }
         let vp = self.list.viewport_bounds();
         let h = self.core.sel.head;
         let caret = self.cache.borrow().get(&h.block).map(|l| {
@@ -2377,7 +2412,7 @@ impl Editor {
                 self.goal_x = None;
             }
             None => {
-                self.set_caret(Pos::new(TITLE, 0), extend);
+                self.set_caret(self.first_pos(), extend);
                 self.goal_x = None;
             }
         }
@@ -2391,9 +2426,12 @@ impl Editor {
         self.list_menu_key(ListKey::CloseAndPass, window, cx);
         self.core.clear_block_sel();
         self.goal_x = None;
-        self.set_caret(Pos::new(TITLE, 0), false);
+        self.set_caret(self.first_pos(), false);
         self.changed(window, cx);
     }
+
+    /// The page's start: its title, or the first line of a section shown on its own.
+    fn first_pos(&self) -> Pos { Pos::new(if self.core.is_within() { self.core.units()[0].id } else { TITLE }, 0) }
 
     fn on_doc_end(&mut self, _: &k::DocEnd, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
@@ -2725,13 +2763,16 @@ impl Editor {
             self.core.cell_sel = None;
         } else if self.core.in_block_mode() {
             self.core.clear_block_sel();
-        } else if self.vim_enabled() {
+        } else if self.vim_enabled() && (self.flow.is_none() || self.vim.mode != fdl_core::editor::vim::VimMode::Normal) {
             // Vim: Esc goes back to Normal, never into a block selection.
             self.discard_marked();
             self.vim.enter_normal(&mut self.core);
         } else if let Some((table, r, c)) = self.core.cell_of(self.core.sel.head.block).filter(|_| self.core.sel.is_collapsed()) {
             // In a table cell, as 飞书: Esc selects the cell itself (the cell outlined, its 填充柄 at the corner).
             self.core.select_cells(super::table::CellSel { table, anchor: (r, c), head: (r, c), kind: super::table::CellSelKind::Range });
+        } else if self.flow.is_some() {
+            // A section on a topic page: back to its card.
+            return cx.propagate()
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);

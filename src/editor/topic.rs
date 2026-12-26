@@ -7,8 +7,9 @@
 //! whenever the library moved since; its order, groups and filters are `topic_list`'s. A card's
 //! section is read there too (`Store::sections_job`) and drawn by an `Editor` of its own that holds
 //! just that section, read-only and at its whole height (`Flow`): the page's renderer, not another.
-//! rows.rs draws the rest.
+//! rows.rs draws the rest; edit.rs is a section edited in its card.
 
+mod edit;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -69,7 +70,7 @@ struct Line { kind: Kind, id: u64, key: u64 }
 
 /// A card's section as last read, of the content it was asked for by (`ScopeKey::hash`); None: not found in its page.
 struct Body { hash: u64, section: Option<Rc<Section>>, used: u64 }
-/// A card near the view. Editing a section in place gives it another editor (5.2).
+/// A card near the view, read-only. One that is edited has another editor (`edit::Edit`).
 struct Live { editor: Entity<Editor>, hash: u64, opened: usize, used: u64, _sub: Subscription }
 
 /// What stays of a page's pane when the page is left, until the app quits: what shows at once when it is opened again.
@@ -118,6 +119,15 @@ pub struct Pane {
     reading: HashMap<u64, u64>,
     bodies: HashMap<u64, Body>,
     live: HashMap<u64, Live>,
+    /// The cards edited, or left with their history, and the one the caret is in.
+    edits: HashMap<u64, edit::Edit>,
+    active: Option<u64>,
+    /// Those that stay as they are listed (`Pane::holds`), and those let go of, to be closed.
+    held: HashSet<u64>,
+    gone: Vec<edit::Edit>,
+    /// The read-only card pressed. The list's row with the caret: its place and what it was then.
+    pressed: Option<u64>,
+    held_row: Option<(usize, u64)>,
     /// What each card's section says, for a filter's words, of the content by its side.
     texts: HashMap<u64, (u64, Arc<str>)>,
     texts_on_way: bool,
@@ -147,12 +157,14 @@ impl Pane {
     fn card(&self, key: u64) -> Option<&Card> { self.keys.get(&key).and_then(|&i| self.cards.get(i).or_else(|| self.lines.get(i - self.cards.len()))) }
 
     /// What `links` say, taken in: the cards by key, those of the past forgotten.
-    fn take(&mut self, links: PageLinks) {
+    fn take(&mut self, mut links: PageLinks) {
         let mut lines: Vec<Card> = links.topic.mentions.iter().chain(&links.topic.embeds).cloned().collect();
         lines.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.source.cmp(&b.source)).then(a.route.lines.0.cmp(&b.route.lines.0)));
         let mut seen = HashSet::new();
         self.out = Rc::new(links.out.iter().filter(|(r, m)| seen.insert(match m { Resolved::One(p) => p.clone(), _ => r.target.to_lowercase() })).cloned().collect());
-        (self.cards, self.lines) = (Rc::new(links.topic.routed.clone()), Rc::new(lines));
+        let mut cards = links.topic.routed.clone();
+        self.pin(&mut cards, &mut links.ids);
+        (self.cards, self.lines) = (Rc::new(cards), Rc::new(lines));
         self.s.links = Some(Rc::new(links));
         self.keys = self.cards.iter().chain(self.lines.iter()).enumerate().map(|(i, c)| (self.card_key(c), i)).collect();
         let keys = &self.keys;
@@ -265,6 +277,7 @@ impl Editor {
         if let Some(p) = &mut self.topic { p.frame += 1; p.trim(); }
         // The caret back in the page's text: nothing stays selected in a card.
         if self.focus.is_focused(window) { self.topic_unselect(None, cx); }
+        self.follow_topic_caret(window, cx);
         if self.embedded || self.flow.is_some() || self.doc_id.is_empty() || !self.markdown { return }
         let Some(store) = store(cx).filter(|s| !s.loading()) else { return };
         let blank = match &self.core.doc.blocks[..] { [] => true, [b] => b.text.is_empty() && b.children.is_empty() && b.kind == crate::model::BlockKind::Text, _ => false };
@@ -290,7 +303,7 @@ impl Editor {
         let subs = vec![cx.subscribe_in(&field, window, |e, _, ev: &TextFieldEvent, window, cx| e.topic_field(ev, window, cx)), cx.observe(&field, |_, _, cx| cx.notify())];
         let s = SESSIONS.with(|m| m.borrow().iter().find(|x| x.0 == page).map(|x| x.1.clone())).unwrap_or_default();
         let mut p = Pane { page, s, view, cards: Rc::default(), lines: Rc::default(), out: Rc::default(), keys: HashMap::new(), rows: vec![], kept: (0, 0), page_is, generation: 0, drawn: vec![], asking: false, next: None,
-            reading: HashMap::new(), bodies: HashMap::new(), live: HashMap::new(), texts: HashMap::new(), texts_on_way: false, frame: 0, focus: cx.focus_handle().tab_stop(true), cursor: None, menu: None, filtering: false, field, lit: 0, at: Default::default(), _subs: subs };
+            reading: HashMap::new(), bodies: HashMap::new(), live: HashMap::new(), edits: HashMap::new(), active: None, held: HashSet::new(), gone: vec![], pressed: None, held_row: None, texts: HashMap::new(), texts_on_way: false, frame: 0, focus: cx.focus_handle().tab_stop(true), cursor: None, menu: None, filtering: false, field, lit: 0, at: Default::default(), _subs: subs };
         // As it was left, at once; what changed since follows.
         if let Some(l) = p.s.links.take() { p.take((*l).clone()); }
         p.build();
@@ -317,6 +330,7 @@ impl Editor {
         let moved = p.view.follow(&links.ids);
         p.take(links);
         p.build();
+        self.look_at_edited(cx);
         if moved { self.keep_topic_view(cx); }
         self.read_topic_words(cx);
         cx.notify();
@@ -428,17 +442,10 @@ impl Editor {
             e.set_read_only(true, cx);
             e
         });
-        let sub = cx.subscribe_in(&editor, window, move |e, ed, ev: &EditorEvent, _, cx| match ev {
-            EditorEvent::OpenRelative(url, how) => { let from = ed.read(cx).doc_id.clone(); cx.emit(EditorEvent::OpenRelativeFrom(from, url.clone(), *how)); }
-            EditorEvent::FollowLink(url, how) => cx.emit(EditorEvent::FollowLink(url.clone(), *how)),
-            EditorEvent::OpenDoc(id, how) => cx.emit(EditorEvent::OpenDoc(id.clone(), *how)),
-            EditorEvent::OpenDocAt(id, at, how) => cx.emit(EditorEvent::OpenDocAt(id.clone(), *at, *how)),
-            EditorEvent::OpenPath(p) => cx.emit(EditorEvent::OpenPath(p.clone())),
-            EditorEvent::OpenFile(p) => cx.emit(EditorEvent::OpenFile(p.clone())),
-            EditorEvent::Search(q) => cx.emit(EditorEvent::Search(q.clone())),
+        let sub = cx.subscribe_in(&editor, window, move |e, ed, ev: &EditorEvent, window, cx| match ev {
             EditorEvent::ShowMore(part) => { let part = *part; e.topic_session(|s| { s.opened.entry(key).or_default().insert(part); }, cx) }
-            EditorEvent::Changed => { ed.update(cx, |e, cx| e.reject_read_only_edit(cx)); }
-            _ => {}
+            EditorEvent::Changed => e.card_ticked(key, ed, window, cx),
+            ev => { let from = ed.read(cx).doc_id.clone(); e.pass_on(&from, ev, cx) }
         });
         self.topic.as_mut()?.live.insert(key, Live { editor: editor.clone(), hash, opened: n, used: frame, _sub: sub });
         Some(editor)
@@ -529,7 +536,7 @@ impl Editor {
     #[cfg(feature = "devtools")]
     pub(super) fn topic_probe(&self, needle: &str, cx: &App) -> Option<Bounds<Pixels>> {
         let p = self.topic.as_ref()?;
-        p.live.values().filter(|l| l.used + 1 >= p.frame).find_map(|l| l.editor.read(cx).text_probe(needle, cx))
+        p.edits.values().filter_map(|e| e.probe(needle, p.frame, cx)).next().or_else(|| p.live.values().filter(|l| l.used + 1 >= p.frame).find_map(|l| l.editor.read(cx).text_probe(needle, cx)))
     }
 
     // ---- as rows of the page

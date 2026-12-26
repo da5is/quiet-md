@@ -63,6 +63,8 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // in the section the caret is in, on a topic page: that one alone
+        if let Some(ed) = self.card_edited() { return ed.update(cx, |e, cx| e.open_find(replace, window, cx)) }
         self.core.extra.clear();
         self.html_full = None;
         if let Some(code) = self.source_view(window, cx) {
