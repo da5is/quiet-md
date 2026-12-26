@@ -1867,12 +1867,11 @@ impl Workspace {
             let parked = h.update(cx, |ws, _, _| { ws.parked_unsaved(id, &[], true); ws.parked_editors(id) }).unwrap_or_default();
             for ed in parked { ed.update(cx, |e, cx| e.receive_document(core, cx)); }
         }
-        // (a section's own document has no title)
-        let page = core.whole_shared();
+        let (title, icon) = crate::editor::linked::title_of(core);
         for (ws, ed) in Self::showing(id, cx) {
             ed.update(cx, |e, cx| e.receive_document(core, cx));
             ws.update(cx, |ws, cx| {
-                for entry in ws.entries.edit().iter_mut().filter(|e| e.id == id) { entry.title = page.title.text.clone(); entry.icon = page.icon.clone(); }
+                for entry in ws.entries.edit().iter_mut().filter(|e| e.id == id) { entry.title = title.clone(); entry.icon = icon.clone(); }
                 ws.unsaved = true;
                 cx.notify();
             });

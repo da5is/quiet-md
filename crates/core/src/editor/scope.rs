@@ -10,7 +10,7 @@
 
 use super::core::{Core, EditKind, Pos, Selection, Snapshot, TITLE, Unit};
 use crate::model::{Block, BlockId, BlockKind, Document, each_block};
-use crate::sections::{self, Found, Part, Place, ScopeKey};
+use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope}};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -44,79 +44,6 @@ pub struct Within {
     /// What is typed here is not in the page the other views have, as it could not be saved (`set_apart`): what the file had in its place.
     apart: Option<Vec<Block>>,
 }
-
-/// What finds a scope in its page's file, as that was when the two were last in step. Never what it is called
-/// half typed: with two headings of the same words that may be the other one's.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Filed {
-    pub key: ScopeKey,
-    /// The section holds a heading that ends it: it goes on to what follows it.
-    split: bool,
-    next: Next,
-    /// All its blocks as they were then, a section's without its heading.
-    pub was: Arc<Vec<Block>>,
-}
-
-/// A scope to be saved (`Store::save_scopes`).
-#[derive(Clone, Debug)]
-pub struct Scope {
-    pub filed: Filed,
-    /// The heading, or the item: it goes by this in the page a merge makes, for its editor to know it by.
-    pub head: BlockId,
-    /// All of its blocks as they are to be, those the card doesn't show too.
-    pub now: Vec<Block>,
-    /// What they are an edit of, when that is not what its file was last read or saved with.
-    pub base: Option<Vec<Block>>,
-}
-
-/// What follows a section in its page.
-#[derive(Clone, Debug, PartialEq)]
-enum Next {
-    /// A heading: its level and words, how many like it are in the section, and how many from it on.
-    Heading { words: (u8, String), inside: usize, on: usize },
-    /// The page ends there.
-    End,
-    /// Something that is no heading: where the section ends is not to be found by it.
-    Other,
-}
-
-impl Next {
-    /// What follows a section of `of` with `rest` after it.
-    fn after(of: &[Block], rest: &[Block]) -> Next {
-        let Some(b) = rest.first() else { return Next::End };
-        let Some(words) = heading(b) else { return Next::Other };
-        let count = |bs: &[Block]| bs.iter().filter(|b| is_heading(b, &words)).count();
-        Next::Heading { inside: count(of), on: count(rest), words }
-    }
-
-    /// Where it is among `blocks`, those from the section's heading on. Err: it is not there, or there are more or fewer like it than were.
-    fn find(&self, blocks: &[Block]) -> Result<usize, Found> {
-        match self {
-            Next::End => Ok(blocks.len()),
-            Next::Other => Err(Found::NotUnique),
-            Next::Heading { words, inside, on } => {
-                let like: Vec<usize> = (0..blocks.len()).filter(|&i| is_heading(&blocks[i], words)).collect();
-                like.get(*inside).filter(|_| like.len() == inside + on).copied().ok_or(if like.is_empty() { Found::Missing } else { Found::NotUnique })
-            }
-        }
-    }
-}
-
-impl Filed {
-    /// Where the scope is in `doc`, read from the page's file: all of it, a section without its heading.
-    pub fn place(&self, doc: &Document) -> Result<Place, Found> {
-        let mut at = match sections::find(doc, &self.key) { Found::One(at) => at, e => return Err(e) };
-        if self.key.part == Part::Item { return Ok(at) }
-        at.from += 1;
-        let from = at.from as usize;
-        let next = self.next.find(doc.blocks.get(from..).unwrap_or_default()).map(|i| (from + i) as u32);
-        // (hidden by a comment that starts in the section, it still ends it here)
-        if self.split { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
-        Ok(at)
-    }
-}
-fn is_heading(b: &Block, h: &(u8, String)) -> bool { matches!(b.kind, BlockKind::Heading { level, .. } if level == h.0) && b.text.text.trim() == h.1 }
-fn heading(b: &Block) -> Option<(u8, String)> { if let BlockKind::Heading { level, .. } = b.kind { Some((level, b.text.text.trim().to_string())) } else { None } }
 
 /// `Core::whole_shared` as of a generation (a copy of the `Core` keeps none).
 #[derive(Default)]
@@ -264,22 +191,14 @@ impl Core {
         let Some((key, _)) = sections::scope_at(file, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
         // (of several, the same one: the words of one may by now be another's)
         if (key.of > 1 || now.key.of > 1) && (key.of, key.nth) != (now.key.of, now.key.nth) { return false }
-        let was = Arc::new(at.blocks(file).unwrap_or_default().to_vec());
-        let next = if item { Next::Other } else { Next::after(&was, &file.blocks[at.to as usize..]) };
-        let split = !item && sections::section_end(file, at.from as usize - 1) < at.to as usize;
-        if let Some(w) = &mut self.within { w.filed = Some(Filed { key, split, next, was }); }
+        if let Some(w) = &mut self.within { w.filed = Some(Filed::of(file, key, &at)); }
         true
     }
 
     fn filed_now(&self) -> Option<Filed> {
         let key = self.scope_now()?.0;
         let w = self.within.as_ref()?;
-        let was = self.scope_all();
-        let from = w.at.from as usize;
-        let (whole, item) = (self.whole_shared(), w.part == Part::Item);
-        let next = if item { Next::Other } else { Next::after(&was, whole.blocks.get(from + was.len()..).unwrap_or_default()) };
-        // (what ends it may be among what is not shown, where a comment that hid it was opened up)
-        Some(Filed { key, split: !item && sections::section_end(&whole, from - 1) < from + was.len(), next, was: Arc::new(was) })
+        Some(Filed::of(&self.whole_shared(), key, &Place { to: w.at.from + self.scope_all().len() as u32, ..w.at.clone() }))
     }
 
     /// A heading typed in the section ends it, and what is under that is still here (`end_scope`).

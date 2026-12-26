@@ -4,7 +4,7 @@
 //! written is the file's own with the scopes in it, not the editor's: what that has of the rest never matters.
 
 use super::*;
-use crate::editor::scope::Scope;
+use crate::sections::filed::Scope;
 use crate::merge::{Conflict, Merge, merge3};
 use crate::model::Block;
 use crate::sections::{Found, Part, Place};
@@ -157,7 +157,7 @@ impl Store {
         let alone = (which.len() == 1).then(|| which[0]);
         let mut at: Vec<(usize, Place)> = vec![];
         for &i in which { at.push((i, of[i].filed.place(there).map_err(|e| (Some(i), NotWithin::Lost(e)))?)); }
-        let places: Vec<(Place, bool)> = at.iter().map(|(i, p)| (p.clone(), of[*i].filed.key.part != Part::Item)).collect();
+        let places: Vec<_> = at.iter().map(|(i, p)| (&p.up[..], p.from..p.to, of[*i].filed.key.part != Part::Item)).collect();
         let mut lines = crate::markdown::lines_of_all(disk, there, &places).ok_or((alone, NotWithin::Reaches))?;
         if tab.is_some() { for (i, p) in &mut at { *p = place_in(onto, &of[*i]).map_err(|e| (Some(*i), NotWithin::Lost(e)))?; } }
         // From the page's end, so that the places before stay where they are.

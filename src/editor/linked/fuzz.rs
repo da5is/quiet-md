@@ -447,5 +447,6 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
         match r { Ok(Ok(())) => {} Ok(Err(e)) => fails.push(e), Err(e) => { fails.push(format!("seed {seed}: {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())); break } }
     }
     println!("{n} seeds, {counts:?}");
-    assert!(fails.is_empty(), "{} of {n} seeds fail:\n{}", fails.len(), fails.iter().take(4).cloned().collect::<Vec<_>>().join("\n========\n"));
+    let which = fails.iter().map(|f| f.lines().next().unwrap_or_default().chars().take(80).collect::<String>()).collect::<Vec<_>>().join("\n  ");
+    assert!(fails.is_empty(), "{} of {n} seeds fail:\n  {which}\n{}", fails.len(), fails.iter().take(4).cloned().collect::<Vec<_>>().join("\n========\n"));
 }

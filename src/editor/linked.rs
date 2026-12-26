@@ -279,6 +279,9 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
 /// Why what is typed in `e`, a section of page `id`, is not in its file, while it is not.
 pub(crate) fn why_not(id: &str, e: &Editor) -> Option<String> { e.held.as_ref().filter(|_| e.core.only_here()).map(|h| h.why.clone()).or_else(|| trouble(id)) }
 
+/// The title and icon of the page `core` is an editor of, for the lists: a section's own document has none.
+pub(crate) fn title_of(core: &Core) -> (String, Option<String>) { let page = core.whole_shared(); (page.title.text.clone(), page.icon.clone()) }
+
 /// Why page `id`'s last save from here was refused, while it is.
 pub(crate) fn trouble(id: &str) -> Option<String> { UNSAVED.with(|u| u.borrow().get(id).cloned()) }
 

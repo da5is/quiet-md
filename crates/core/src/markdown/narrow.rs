@@ -267,11 +267,11 @@ fn lines_in(doc: &Document, spans: &[Lines], up: &[u32], blocks: std::ops::Range
     Some((start as u32 + 1, if to > from { lines[to - 1].to } else { start } as u32))
 }
 
-/// `lines_at` of several scopes of the page `text` reads as, `doc`: each a place, and whether it is a section's.
-pub fn lines_of_all(text: &str, doc: &Document, scopes: &[(crate::sections::Place, bool)]) -> Option<Vec<(u32, u32)>> {
+/// `lines_at` of several scopes of the page `text` reads as, `doc`: of each what `lines_at` takes.
+pub fn lines_of_all(text: &str, doc: &Document, scopes: &[(&[u32], std::ops::Range<u32>, bool)]) -> Option<Vec<(u32, u32)>> {
     let (read, spans) = parse_file_with_lines(text, "", None);
     if read.blocks.len() != doc.blocks.len() { return None }
-    scopes.iter().map(|(p, section)| lines_in(&read, &spans, &p.up, p.from..p.to, *section)).collect()
+    scopes.iter().map(|(up, blocks, section)| lines_in(&read, &spans, up, blocks.clone(), *section)).collect()
 }
 
 /// The lines of file `text`, which reads as `was`, that a save of `doc` over it is about: of the blocks at the top that
@@ -279,7 +279,7 @@ pub fn lines_of_all(text: &str, doc: &Document, scopes: &[(crate::sections::Plac
 pub fn lines_changed(text: &str, was: &Document, doc: &Document) -> Option<Vec<(u32, u32)>> {
     let (read, spans) = parse_file_with_lines(text, "", None);
     if read.blocks.len() != was.blocks.len() || spans.len() != read.blocks.len() { return None }
-    let said = |d: &Document| -> Vec<String> { d.blocks.iter().map(crate::merge::key).collect() };
+    let said = |d: &Document| -> Vec<String> { d.blocks.iter().map(|b| write_file(&Document { blocks: vec![b.clone()], ..Default::default() }, "", None)).collect() };
     let (a, b) = (said(was), said(doc));
     let matched = match_pieces(&a.iter().map(String::as_str).collect::<Vec<_>>(), &b.iter().map(String::as_str).collect::<Vec<_>>());
     let empty = |i: usize| { let b = &was.blocks[i]; b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty() };
