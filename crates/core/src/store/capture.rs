@@ -251,6 +251,8 @@ impl Store {
         let text = if doc.blocks.is_empty() { String::new() } else { text };
         self.writes.set(self.writes.get() + 1);
         let made = make_new(path, text.as_bytes())?;
+        // (one made empty is a topic)
+        if matches!(made, Made::New(_)) && !text.is_empty() { self.made_here(&path.to_string_lossy()); }
         if let (Made::New(p), Some(dir)) = (&made, path.parent()) {
             for (src, rel) in files { let to = crate::paths::resolve(&rel, dir); if let Err(e) = crate::vfs::create_dir_all(to.parent().unwrap_or(dir)).and_then(|_| crate::vfs::copy(&src, &to).map(|_| ())) { self.warnings.push(format!("{}: {e}", p.display())); } }
         }

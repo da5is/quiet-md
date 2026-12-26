@@ -2015,6 +2015,21 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
         }
         try_it(&mut out, next);
     }
+    // `_words_` and `__words__`, where the file has those words so.
+    if was.contains('_') && out.contains('*') {
+        let of = |s: &str| crate::paste::marks::marks(s).emphasis.into_iter().map(|m| (m, s[m.open + m.n..m.close].to_string())).collect::<Vec<_>>();
+        let before: Vec<_> = of(was).into_iter().filter(|(m, _)| m.ch == b'_').collect();
+        if !before.is_empty() {
+            for (m, words) in of(&out) {
+                if m.ch != b'*' || !before.iter().any(|(b, w)| b.n == m.n && *w == words) { continue }
+                let mut next = out.clone();
+                let marks = "_".repeat(m.n);
+                next.replace_range(m.open..m.open + m.n, &marks);
+                next.replace_range(m.close..m.close + m.n, &marks);
+                try_it(&mut out, next);
+            }
+        }
+    }
     // An address in `<>`, where the file has one so.
     if was.contains("<http") {
         let read = |s: &str| crate::paste::marks::marks(s).addresses.into_iter().map(|a| (s[a.at.clone()].to_string(), a)).collect::<Vec<_>>();
@@ -2108,7 +2123,7 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
 /// For each new piece, the old one it is (longest common subsequence of
 /// equal texts). The unchanged start and end are matched first, so a
 /// typical edit leaves a small middle; a huge middle is left unmatched.
-fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+pub(crate) fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     let mut out = vec![None; new.len()];
     let mut a = 0;
     while a < old.len() && a < new.len() && old[a] == new[a] { out[a] = Some(a); a += 1; }
@@ -4650,6 +4665,11 @@ mod html_blocks {
         d.blocks[1].text.push(" too", Marks::default());
         let out = write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text;
         assert_eq!(out, "See <https://e.com/a> and https://e.com/a, **<https://e.com/b>**. More\n\n- <https://e.com/c> too\n");
+        // … and its `_`s.
+        let md = "- _a_ *b* __c d__ ___e___ *f*\n";
+        let mut d = parse_file(md, "t", None);
+        d.blocks[0].text.push(" too", Marks::default());
+        assert_eq!(write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text, "- _a_ *b* __c d__ ___e___ *f* too\n");
     }
 
     #[test]

@@ -404,6 +404,8 @@ pub struct Store {
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
     /// The section a save is of, while it runs (`save_within`), and what comes of it.
     within: std::cell::RefCell<Option<within::Saving>>,
+    /// What the pages of a vault are linted by and in (lint.rs).
+    lints: lint::Lints,
     /// Open pages whose file was emptied or cut down outside, not taken in (guard.rs), and the
     /// texts (`text_hash`) the person said are right all the same.
     shrunk: std::cell::RefCell<HashMap<String, guard::HeldBack>>,
@@ -719,6 +721,8 @@ mod vault_links;
 mod topics;
 mod capture;
 pub use capture::{Attachments, BadName, DayPage, DayRead, DaysJob, Made, make_new, merge_draft, page_for_link, there};
+mod lint;
+pub use lint::LintJob;
 mod within;
 pub use within::{NotWithin, Within};
 pub mod vault_check;
@@ -1696,7 +1700,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), lints: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -3780,6 +3784,7 @@ impl Store {
         self.table_left(id);
         self.runs.borrow_mut().remove(id);
         self.loaded.borrow_mut().remove(id);
+        self.lints_forget(id);
         // One held back is asked about again when the page is opened next; what was seen of it is kept as it was.
         self.shrunk.borrow_mut().remove(id);
         self.shrunk_ok.borrow_mut().remove(id);
@@ -3879,6 +3884,7 @@ impl Store {
             crate::merge::Merge::Clean(d) => (d, vec![]),
             crate::merge::Merge::Conflicts { merged, regions } => (merged, regions),
         };
+        self.follow_edits(id, disk, false);
         self.loaded.borrow_mut().insert(id.to_string(), disk.to_string());
         let written = self.written.borrow_mut().insert(id.to_string(), false);
         // A retry still has to merge against the editor's original base.
@@ -4020,7 +4026,9 @@ impl Store {
         let refreshed;
         let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
         if self.is_markdown(id) && let Err(e) = self.write_comments(id, doc) { self.warnings.push(format!("保存评论失败：{e}")); }
-        let (xml, copies) = self.serialize_with_copies(id, doc, disk.as_deref());
+        // (a lint, or one undone: its lines as that text has them, over the file it was made of)
+        let spelled = self.spelled(id).filter(|_| overwrite && self.is_markdown(id));
+        let (xml, copies) = self.serialize_with_copies(id, doc, spelled.as_deref().or(disk.as_deref()));
         self.only_scope(disk.as_deref(), &xml)?;
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
@@ -4032,7 +4040,7 @@ impl Store {
         // again, it serializes to itself): the same only if the text is (a 3 MB page: a parse and a
         // serialization less, about half the save, each save while typing).
         // A big page read and not yet written: what it reads as, worked out when it opened (`ReadsAs`).
-        let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || (!self.wrote_last(id, d) && match self.reads_as(id, d) {
+        let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || spelled.is_none() && (!self.wrote_last(id, d) && match self.reads_as(id, d) {
             Some(t) => *t == xml,
             None => self.parse_doc(id, d).is_ok_and(|was| self.serialize_doc(id, &was, Some(d)) == xml),
         }));
@@ -4064,7 +4072,8 @@ impl Store {
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); self.reads_as_gone(id); }
-        self.set_loaded(id, if same { disk.unwrap_or(xml) } else { xml });
+        self.spelled_out(id);
+        if same { self.set_loaded(id, disk.unwrap_or(xml)); } else { self.set_saved(id, xml, spelled.is_none()); }
         if same { self.written.borrow_mut().remove(id); }
         else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)
@@ -4133,6 +4142,7 @@ impl Store {
         let text = format!("{front}{}", crate::markdown::write_file_with(doc, "", &crate::markdown::Options { library_dir: Some(&self.top_dir), dir: file.parent(), tables: Some(crate::table::block_markdown), ..Default::default() }).text);
         if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
         self.record_file_change(&id, None);
+        self.made_here(&id);
         drop(lock);
         self.place_new(&id, parent)?;
         Ok(id)
@@ -8920,7 +8930,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), lints: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }
