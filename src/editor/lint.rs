@@ -100,6 +100,8 @@ impl Editor {
     pub(crate) fn lint_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only || self.locked { return self.read_only_toast(cx) }
         if !self.in_vault() || self.doc_id.is_empty() || self.core.is_within() { return self.toast_kind(ToastKind::Info, tr("只能整理 Obsidian 仓库里的笔记", "Only notes of an Obsidian vault can be linted"), cx) }
+        // (one written in under today's: the preview is the page's, whose own menu it is in)
+        if self.flow.is_some() { return self.toast_kind(ToastKind::Info, tr("打开这篇笔记再整理", "Open this note to lint all of it"), cx) }
         self.core.break_coalescing();
         cx.emit(EditorEvent::Save);
         let generation = self.core.generation;

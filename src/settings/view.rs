@@ -922,7 +922,7 @@ impl SettingsView {
     fn lint_group(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = crate::prefs::prefs();
         let vault = self.store.top_dirs().iter().find_map(|d| fdl_core::library_paths::vault_of(d))?;
-        let mut rows = vec![row(tr("按 Ctrl+S 时整理改过的地方", "Lint what was edited on Ctrl+S").replace("Ctrl+S", &crate::shortcuts::hint("editor::Save", "⌘S")),
+        let mut rows = vec![row(tr("按 Ctrl+S 时整理改过的地方", "Lint what was edited on Ctrl+S").replace("Ctrl+S", crate::shortcuts::hint("editor::Save", "⌘S")),
             desc(tr("只动打开后改过的段落和它们旁边的空行，按仓库里 Linter 插件的规则；自动保存从不整理。整篇笔记用「整理这篇笔记」，先看改动。", "Only blocks edited since the note was opened, and the blank lines beside them, by the rules of the vault’s Linter plugin. Autosave never lints. For a whole note, Lint This Note shows the changes first.")),
             switch("pref-lint", p.lint_on_save).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.lint_on_save = !p.lint_on_save, cx)))).into_any_element()];
         for r in fdl_core::lint::Rules::of(&vault).on() {

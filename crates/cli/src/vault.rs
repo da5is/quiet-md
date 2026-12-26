@@ -68,7 +68,7 @@ pub fn lint(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
     if a.has("json") {
         *out += &format!("{}\n", json!({ "path": path, "changed": changed, "applied": apply && changed, "rules": by, "changes": l.changes, "jumps": l.jumps, "diff": diff }));
     } else {
-        if !check { if !diff.is_empty() { *out += &format!("--- {path}\n+++ {path}\n{diff}"); } }
+        if !check && !diff.is_empty() { *out += &format!("--- {path}\n+++ {path}\n{diff}"); }
         for (r, n) in &by { *out += &format!("{r:<40} {n}\n"); }
         if !a.has("levels") { for j in &l.jumps { *out += &format!("{path}:{}  heading level {} under one it should be {} under: {}\n", j.line, j.level, j.to, j.text); } }
         *out += &match (changed, apply) { (false, _) => format!("{path}: nothing to change\n"), (true, true) => format!("{path}: linted\n"), (true, false) => format!("{path}: would change; --apply writes it\n") };

@@ -15,7 +15,7 @@ fn vault(name: &str, files: &[(&str, &str)]) -> (crate::vfs::TestDir, Store) {
 fn id(s: &mut Store, rel: &str) -> String { s.list().into_iter().find(|e| s.path(&e.id).ends_with(rel)).unwrap_or_else(|| panic!("{rel}")).id }
 fn file(s: &Store, id: &str) -> String { std::fs::read_to_string(s.path(id)).unwrap() }
 fn typed(d: &mut Document, words: &str, more: &str) {
-    fn find<'a>(l: &'a mut [Block], w: &str) -> Option<&'a mut Block> { for b in l { if b.text.text.contains(w) { return Some(b) } if let Some(f) = find(&mut b.children, w) { return Some(f) } } None }
+    fn find<'a>(l: &'a mut [Block], w: &str) -> Option<&'a mut Block> { l.iter_mut().find_map(|b| if b.text.text.contains(w) { Some(b) } else { find(&mut b.children, w) }) }
     find(&mut d.blocks, words).unwrap_or_else(|| panic!("{words}")).text.push(more, Default::default());
 }
 

@@ -10,7 +10,7 @@ compared after each step.
 Build with --features devtools (FDL_BIN, default target/quick/quiet_md); SHOTS_DIR keeps the screenshots.
 Runs on Linux under a display (Xvfb) as well as on macOS.
 """
-import json, os, struct, subprocess, sys, time, zlib
+import datetime, json, os, struct, subprocess, sys, time, zlib
 from pathlib import Path
 from hlib import scratch_dir
 
@@ -150,6 +150,13 @@ echo "* not a list"\x20
 - the barrow
 """
 check("applied", after[page].decode(), want.replace("*south*", "_south_").replace("**sharp**", "__sharp__"))
+
+today = datetime.date.today()
+day = lambda n: f"daily/{today - datetime.timedelta(days=n)}.md"
+v = vault("day", {".obsidian/daily-notes.json": json.dumps({"folder": "daily", "format": "YYYY-MM-DD"}), day(0): f"# {today}\n\nToday. \n", day(1): "# Yesterday\nLine one. \n* two \n"})
+before = tree(v)
+after = run(v, f"anchor sb-today\nwait 1500\nclicktext Line one\nwait 900\nkey end\ntype Added.\nwait 300\nkey {mod}-s\nwait 1800")
+check("Ctrl+S in an older day under today's lints that day", (changed(before, after), after[day(1)].decode()), ([day(1)], "# Yesterday\n\nLine one.Added.\n* two \n"))
 
 files = {"attachments/2026-01-05-Plan.docx": b"made up " * 3000, "attachments/fence.png": png, page: "# Garden plan\n\n- ![[2026-01-05-Plan.docx]]\n- Words of its own\n    - ![[2026-01-05-Plan.docx]]\n- [ ] ![[2026-01-05-Plan.docx]]\n    - what is under it\n1. ![[fence.png]]\n2. ![[Alpha]]\n3. Words with ![[2026-01-05-Plan.docx]] in them\n"}
 v = vault("card", files)
