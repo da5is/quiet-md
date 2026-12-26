@@ -8,7 +8,6 @@
 //! only what changed under it is written.
 use super::*;
 use crate::paste::Lines;
-use crate::sections::{Part, Place};
 
 /// Lines `from..to` of the file replaced by these.
 struct Edit { from: usize, to: usize, lines: Vec<String> }
@@ -243,14 +242,14 @@ pub fn only_within(old: &str, new: &str, within: &[(u32, u32)]) -> Option<Vec<(u
 }
 fn counted(t: &str) -> u32 { t.split_inclusive('\n').count() as u32 }
 
-/// The lines of file `text` (from 1, the last included; the first after the last where there are none) of the blocks at
-/// `at` in it. A section's are from the line under its heading: the blank ones there may go with what it held.
-pub fn lines_at(text: &str, at: &Place, part: Part) -> Option<(u32, u32)> {
+/// The lines of file `text` (from 1, the last included; the first after the last where there are none) of blocks `blocks`
+/// of the page, or of the block that `up` leads to (`sections::Place`). A `section`'s are from the line under its heading: the blank ones there may go with what it held.
+pub fn lines_at(text: &str, up: &[u32], blocks: std::ops::Range<u32>, section: bool) -> Option<(u32, u32)> {
     let (doc, spans) = parse_file_with_lines(text, "", None);
-    let (mut blocks, mut lines) = (&doc.blocks, &spans);
-    for &u in &at.up { (blocks, lines) = (&blocks.get(u as usize)?.children, &lines.get(u as usize)?.kids); }
-    let (from, to) = (at.from as usize, at.to as usize);
-    if lines.len() != blocks.len() || to > lines.len() || from > to { return None }
-    let start = if part == Part::Section { lines.get(from.checked_sub(1)?)?.to } else { lines.get(from)?.from };
+    let (mut list, mut lines) = (&doc.blocks, &spans);
+    for &u in up { (list, lines) = (&list.get(u as usize)?.children, &lines.get(u as usize)?.kids); }
+    let (from, to) = (blocks.start as usize, blocks.end as usize);
+    if lines.len() != list.len() || to > lines.len() || from > to { return None }
+    let start = if section { lines.get(from.checked_sub(1)?)?.to } else { lines.get(from)?.from };
     Some((start as u32 + 1, if to > from { lines[to - 1].to } else { start } as u32))
 }

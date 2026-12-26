@@ -48,10 +48,25 @@ impl Store {
     /// The lines of scope `key` in page `id`'s file as it was last read or saved.
     pub fn lines_of(&self, id: &str, key: &ScopeKey) -> Option<(u32, u32)> {
         let text = self.loaded.borrow().get(id)?.clone();
-        let Found::One(mut at) = crate::sections::find(&crate::markdown::parse_file(&text, "", None), key) else { return None };
-        if key.part != Part::Item { at.from += 1; }
-        crate::markdown::lines_at(&text, &at, key.part)
+        let Found::One(at) = crate::sections::find(&crate::markdown::parse_file(&text, "", None), key) else { return None };
+        let section = key.part != Part::Item;
+        crate::markdown::lines_at(&text, &at.up, at.from + u32::from(section)..at.to, section)
     }
+
+    /// The name of page `id`'s file, for a copy of what is typed in it should it be gone by then (`keep_gone`).
+    pub fn file_name(&self, id: &str) -> Option<String> { if !self.index.contains_key(id) { return None } Some(self.path(id).file_name()?.to_string_lossy().into_owned()) }
+
+    /// `keep_unsaved` of a page that is in the library no more, its file having been `name`: where the copy is.
+    pub fn keep_gone(&self, name: &str, doc: &Document) -> Result<PathBuf> {
+        let front = doc.props.as_deref().filter(|p| !p.trim().is_empty()).map(|p| crate::markdown::framed_front(p, "")).unwrap_or_default();
+        Ok(crate::recovery::keep_once(&self.copies_dir(), name, crate::markdown::write_file(doc, &front, None).as_bytes())?.0)
+    }
+
+    /// Page `id` as its file was when it was last read or saved.
+    pub fn as_read(&self, id: &str) -> Option<Document> { let text = self.loaded.borrow().get(id)?.clone(); self.parse_doc(id, &text).ok() }
+
+    /// Tells whether page `id`'s file, as it was last read or saved, is another text than before; None when it was not read.
+    pub fn read_stamp(&self, id: &str) -> Option<u64> { use std::hash::Hasher; let mut h = rustc_hash::FxHasher::default(); h.write(self.loaded.borrow().get(id)?.as_bytes()); Some(h.finish()) }
 
     /// The scopes being saved are still in the file, which holds `disk`; `base` is what the page was read from.
     pub(super) fn scope_there(&self, id: &str, disk: &str) -> Result<()> {

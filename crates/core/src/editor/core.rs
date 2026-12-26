@@ -821,6 +821,7 @@ pub struct Core {
     scope: Option<(Vec<BlockId>, usize, usize)>,
     /// `doc` is one section or list item of a page, and nothing else of it can be reached (`editor::scope`).
     pub(super) within: Option<Box<super::scope::Within>>,
+    pub(super) shared: super::scope::Shared,
 }
 
 /// Typing's trail: from generation `.0` to `.1`, nothing changed but the text of these blocks
@@ -924,6 +925,7 @@ impl Core {
             hint: None,
             scope: None,
             within: None,
+            shared: Default::default(),
         }
     }
 

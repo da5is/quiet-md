@@ -80,7 +80,7 @@ fn run(seed: u64, steps: usize) {
     let Ok(mut c) = Core::within(doc.clone(), &key, hidden) else { return };
     assert!(*c.whole() == doc, "seed {seed}: opening changes nothing");
     c.markdown = true;
-    let within = lines_at(&text, &c.scope_place().unwrap(), key.part).unwrap();
+    let within = { let at = c.scope_place().unwrap(); lines_at(&text, &at.up, at.from..at.to, key.part == Part::Section) }.unwrap();
     // the blocks outside: those before the scope and after it, at its level and above
     let outside = |d: &Document, c: &Core| -> String {
         let (mut d, w) = (d.clone(), c.within.as_ref().unwrap());
