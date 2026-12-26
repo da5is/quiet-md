@@ -314,34 +314,34 @@ impl Core {
     /// What is typed here is nowhere else: not in the file, nor in another view of the page.
     pub fn only_here(&self) -> bool { !self.in_step() && self.scope_typed() }
 
-    /// This editor with the scope as its file last had it: the page without what is typed here, but with the scopes `keep`, each where it was.
-    pub fn without_typed(&self, keep: &[Scope]) -> Option<Core> { let was = self.scope_filed()?.was.clone(); Some(self.with_blocks(&was, keep)) }
-
-    fn with_blocks(&self, blocks: &[Block], keep: &[Scope]) -> Core {
-        let mut c = self.clone();
-        let Some((mut at, n)) = self.within.as_ref().map(|w| (w.at.clone(), self.scope_all().len())) else { return c };
-        let mut whole = self.whole().into_owned();
-        if let Some(l) = list_mut(&mut whole, &at.up) { l.splice(at.from as usize..at.from as usize + n, blocks.iter().cloned()); }
-        at.to = at.from + blocks.len() as u32;
+    /// The page the scopes `out` are in, all one page's, without what is typed in them: each as its file last had it. What is typed in the
+    /// scopes `keep` stays, those that are in one of them where that had them.
+    pub fn page_without(out: &[&Core], keep: &[Scope]) -> Option<Arc<Document>> {
+        let mut whole = out.first()?.whole().into_owned();
+        let head = |c: &Core| c.within.as_ref().map(|w| w.head);
+        for (i, c) in out.iter().enumerate() {
+            // (one in another goes with it)
+            if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { j < i } else { o.scope_holds(c) }) { continue }
+            let (Some(w), Some(filed)) = (&c.within, c.scope_filed()) else { continue };
+            let mut up = vec![];
+            let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
+            let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_all().len());
+            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n, filed.was.iter().cloned()); }
+        }
         for s in keep {
             let Ok(p) = s.filed.place(&whole) else { continue };
-            if p.up == at.up { at.to = at.to + s.now.len() as u32 - (p.to - p.from); }
             if let Some(l) = list_mut(&mut whole, &p.up) { l.splice(p.from as usize..p.to as usize, s.now.iter().cloned()); }
         }
-        let w = c.within.as_mut().unwrap();
-        (w.hidden, w.typed, w.apart, w.lost, w.good) = (0, false, None, None, None);
-        c.forget_history();
-        c.stand_for(Arc::new(whole), at);
-        c.fix_selection();
-        c.keep_good();
-        c
+        Some(Arc::new(whole))
     }
 
     /// The scope was saved merged with a change made outside, as `blocks`: they are taken in.
     pub fn take_saved(&mut self, blocks: &[Block]) {
-        let whole = self.with_blocks(blocks, &[]).whole_shared();
-        if let Some(w) = &mut self.within { (w.apart, w.typed) = (None, false); }
-        self.follow(whole, None);
+        let (mut whole, n) = (self.whole().into_owned(), self.scope_all().len());
+        let Some(w) = &mut self.within else { return };
+        if let Some(l) = list_mut(&mut whole, &w.at.up) { let from = w.at.from as usize; l.splice(from..from + n, blocks.iter().cloned()); }
+        (w.apart, w.typed) = (None, false);
+        self.follow(Arc::new(whole), None);
         self.filed();
     }
 

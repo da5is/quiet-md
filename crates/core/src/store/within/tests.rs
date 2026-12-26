@@ -404,7 +404,7 @@ fn a_section_deleted_outside_stays_deleted() {
     let id = o.id.clone();
     let saved = o.s.save_scopes(&id, &[o.core.scope_save().unwrap()], Some(&whole)).unwrap();
     assert!(saved.meta.is_none() && saved.not[0].is_some() && o.file() == theirs);
-    assert_eq!(o.core.without_typed(&[]).unwrap().whole().plain_text(), crate::markdown::parse_file(text, "Note", None).plain_text());
+    assert_eq!(Core::page_without(&[&o.core], &[]).unwrap().plain_text(), crate::markdown::parse_file(text, "Note", None).plain_text());
 }
 
 /// A card that can't be written holds up no other: they are saved without it, and it goes on being an edit of what the file has.

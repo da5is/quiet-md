@@ -974,7 +974,7 @@ impl Editor {
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.
     pub fn receive_markdown(&mut self, next: &Core, cx: &mut Context<Self>) {
-        if self.core.is_within() || next.is_within() { self.follow_page(next, None, cx); return self.in_file() }
+        if self.core.is_within() || next.is_within() { self.follow_page(next.whole_shared(), None, cx); return self.in_file() }
         self.multi_ime = None;
         let old_units = self.core.units();
         let new_units = next.units();
@@ -999,7 +999,7 @@ impl Editor {
     /// A whole revision written outside, or the merge a save made with one
     /// (`Store::take_outside_merge`): one undo step, the caret where its text went.
     pub fn receive_external(&mut self, next: &crate::model::Document, cx: &mut Context<Self>) {
-        if self.core.is_within() { self.follow_page(&Core::new(next.clone()), None, cx); return self.in_file() }
+        if self.core.is_within() { self.follow_page(std::sync::Arc::new(next.clone()), None, cx); return self.in_file() }
         let mut core = self.core.clone();
         core.take_revision(next.clone());
         let sel = core.sel;
@@ -1037,7 +1037,7 @@ impl Editor {
     /// Call after every command: emits Changed, keeps menus consistent,
     /// scrolls the caret into view and restarts the caret blink.
     pub fn receive_document(&mut self, core: &Core, cx: &mut Context<Self>) {
-        if self.core.is_within() || core.is_within() { return self.follow_page(core, core.last_kind(), cx) }
+        if self.core.is_within() || core.is_within() { return self.follow_page(core.whole_shared(), core.last_kind(), cx) }
         self.multi_ime = None;
         let sel = self.core.sel;
         let generation = self.core.generation;
@@ -1059,10 +1059,10 @@ impl Editor {
 
     /// The page as another view of it has it, where one of the two has only a section of it (`editor::scope`): what
     /// changed is taken as a step of this view's own history; a section that did not change is left as it is.
-    fn follow_page(&mut self, core: &Core, typed: Option<core::EditKind>, cx: &mut Context<Self>) {
+    pub(super) fn follow_page(&mut self, page: std::sync::Arc<crate::model::Document>, typed: Option<core::EditKind>, cx: &mut Context<Self>) {
         let (generation, board_at) = (self.core.generation, self.open_board_at());
         let was_lost = self.core.scope_lost().is_some();
-        self.core.follow(core.whole_shared(), typed);
+        self.core.follow(page, typed);
         self.follow_lost(cx);
         // What is typed and only here may be saved now: its section is back, or its file another.
         if self.core.only_here() && self.core.scope_lost().is_none() && (was_lost || typed.is_none()) { cx.emit(EditorEvent::Changed); }
