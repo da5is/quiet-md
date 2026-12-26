@@ -51,6 +51,7 @@ class Doc {
   lock(on = true) { this._call(on ? "lock" : "unlock"); }
   duplicate(title) { this._call("duplicate", { title }); }
   links() { return this._call("links"); }
+  routes() { return this._call("routes"); }
   table(o = {}) { return this._call("table", { ...__t(o), view: o.view, where: o.where, any: o.any, sort: o.sort, group: o.group, fields: o.fields, stats: o.stats, as: o.as, limit: o.limit, offset: o.offset }); }
   addRows(rows, o = {}) { return this._call("table_add", { rows, at: __anchor(o.at), table: o.table }).added; }
   updateRows(rows, o = {}) { return this._call("table_update", { rows, at: __anchor(o.at), table: o.table }).updated; }

@@ -23,6 +23,7 @@ mod sync;
 mod table_schema;
 mod tables;
 mod usage;
+mod vault;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod window;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -316,6 +317,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("blocks", _) => { with_doc(&mut v, false)?; put(&mut v, "kind", a.get("kind")); put(&mut v, "grep", a.get("grep")); put(&mut v, "done", done(a)); "blocks" }
         ("links", _) => { with_doc(&mut v, false)?; "links" }
         ("path", _) => { v["doc"] = json!(a.nth(0, "a document or folder")?); if a.has("relative") { v["relative"] = json!(true); } "path" }
+        ("routes", _) => { v["doc"] = json!(a.nth(0, "a page")?); "routes" }
         ("check", _) => "check",
         ("trash", _) => match a.pos.first().map(String::as_str) {
             None | Some("ls" | "list") => "trash_list",
@@ -615,6 +617,8 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
         "render" => return render::render(a, out),
         // Cloud sync: the account and the synced folders, no library to open first.
         "sync" => return sync::sync(a, out),
+        // An Obsidian vault's files as they are, no library opened.
+        "vault" => return vault::vault(a, out),
         // Feishu sync: the account, and folders whose libraries it opens itself.
         "feishu" | "lark" => return feishu::feishu(a, out),
         // A synced folder's changes as a Git repository: no library to open.

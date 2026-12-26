@@ -71,6 +71,23 @@ pub fn text(op: &str, v: &Value) -> String {
             o += "back:\n";
             for l in list(v, "back") { o += &format!("  ← {}  {}\n", s(l, "from"), l["text"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ")).unwrap_or_default()); }
         }
+        "routes" => {
+            o += &format!("{}\n", s(v, "path"));
+            for (k, title) in [("routed", "sent here"), ("mentions", "mentions"), ("embeds", "shown in")] {
+                let l: Vec<&Value> = list(v, k).collect();
+                o += &format!("{title}: {}\n", l.len());
+                for c in l {
+                    let line = |i: usize| c["lines"][i].as_u64().unwrap_or(0);
+                    let kind = match c["level"].as_u64() { Some(n) => "#".repeat(n as usize), None if s(c, "role") == "item" => "-".into(), None => "·".into() };
+                    let trail: String = list(c, "under").filter_map(Value::as_str).map(|t| format!("{} › ", one_line(t, 60))).collect();
+                    o += &format!("  {:<10}  {}:{}  {trail}{kind} {}", s(c, "date"), s(c, "source"), if line(0) == line(1) { line(0).to_string() } else { format!("{}-{}", line(0), line(1)) }, one_line(&s(c, "text"), 100));
+                    for (k, sign) in [("with", "with"), ("ambiguous", "ambiguous:")] { if list(c, k).next().is_some() { o += &format!("  ({sign} {})", list(c, k).filter_map(Value::as_str).collect::<Vec<_>>().join(", ")); } }
+                    o.push('\n');
+                }
+            }
+            if v["unread"].as_u64().unwrap_or(0) > 0 { o += &format!("{} notes are not on this computer yet: what they say is not here\n", s(v, "unread")); }
+            if v["whole"].as_bool() == Some(false) { o += "not every folder of the vault could be read: a name may be another file's too\n"; }
+        }
         "table" if v.get("text").is_some() => { o += &s(v, "text"); if !o.ends_with('\n') { o.push('\n'); } o += &stats(v); }
         "table" => {
             let fields: Vec<String> = list(v, "fields").filter_map(Value::as_str).map(str::to_string).collect();

@@ -169,7 +169,8 @@ impl Session {
                 // began and never wrote into (an earlier version stopped at its
                 // first-launch pages): the app opens it, so does the CLI. A plain
                 // folder is no library, and the CLI never makes one of it.
-                if !Store::is_library(&dir) && !fdl_core::api::library::library_paths::quiet_dir(&dir).is_dir() {
+                // (An Obsidian vault is one as it is: Quiet's files about it are elsewhere.)
+                if !Store::is_library(&dir) && !fdl_core::api::library::library_paths::quiet_dir(&dir).is_dir() && fdl_core::api::library::library_paths::vault_of(&dir).as_ref() != Some(&dir) {
                     return Err(fail("no_library", format!("{} is not a Quiet library", dir.display())).hint("pass a folder Quiet has open, or leave out --library to use every folder it has open"));
                 }
                 if fdl_core::api::library::library_paths::flat_at(&dir) {
@@ -559,6 +560,7 @@ impl Session {
             "template_new" => self.template_new(a),
             "template_save" => self.template_save(a),
             "links" => self.links(a),
+            "routes" => self.routes(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
             "check" => self.check(),

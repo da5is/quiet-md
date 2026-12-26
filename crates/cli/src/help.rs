@@ -12,8 +12,10 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet read DOC[#REF] [--section] [--as md|text|xml|json] [--max-chars N]
   quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
   quiet links DOC                        mentions out of and into DOC
+  quiet routes PAGE                      in an Obsidian vault: the sections and items sent to PAGE
   quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
   quiet check                            broken links, unreadable files, unused assets
+  quiet vault check [PATH]               an Obsidian vault: conflict copies, ambiguous links…
 
   quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
   quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
@@ -140,6 +142,37 @@ and their row and column (from 1) instead.
 
 @mentions of other documents in DOC (broken ones marked) and the documents
 that mention DOC."),
+    (&["routes"], "quiet routes PAGE [--json]
+
+In an Obsidian vault a link in a heading sends that heading's section to the
+page it names, down to the next heading as high, and a link in a list item the
+item with what is under it. This lists what is sent to PAGE, newest daily note
+first, then its other mentions and where `![[PAGE]]` shows it: the day, the
+file and its lines, the headings above, the other pages linked there. A scope
+inside another one sent here is not listed again. A link that may mean another
+page of the same name too is marked ambiguous. A conflict copy of a note
+(`quiet vault check`) is left out. Reads only.
+
+  quiet routes Alpha
+  quiet --library ~/vault routes topics/Alpha.md --json"),
+    (&["vault"], "quiet vault check [PATH] [--json]
+
+Reads an Obsidian vault through and reports; it changes nothing and has no
+repair. PATH: a folder in the vault, whether Quiet has it open or not; without
+it, every vault Quiet has open. Exits with 1 when there is a problem:
+
+  conflict copy    a copy OneDrive made of a note changed on two computers
+  ambiguous link   a link by a name several files have
+  unreadable       a note that can't be read as text
+  online only      a note not on this computer; it is not downloaded, nor checked
+  not kept as is   a note that saving unchanged would write with other bytes
+  not all seen     a folder could not be read
+
+and to know, no problem by itself:
+
+  maybe a copy     named as a conflict copy, though what it holds does not show it
+  same name        notes with one name
+  no such file     a link to a page not made yet"),
     (&["path"], "quiet path DOC|FOLDER [--relative]
 
 Where a document or folder is on disk: the file itself (.xml, .md, a 画板's
@@ -490,7 +523,7 @@ is written. Top-level await and return work; a returned value is printed.
     (&["call"], "quiet call OP [JSON|-]
 
 Any operation by its name with JSON arguments, as `lib.call` in a script.
-Operations: ls find load outline read blocks links check trash_list
+Operations: ls find load outline read blocks links routes check trash_list
 info props settings assets (reading; props and settings also write);
 insert replace remove move set create mkdir rename mv trash pin unpin lock unlock
 duplicate untrash import convert replace_text tidy_spacing
