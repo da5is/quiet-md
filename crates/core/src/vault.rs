@@ -85,11 +85,96 @@ impl VaultProfile {
 
     /// The daily notes' folder on disk.
     pub fn daily_dir(&self) -> PathBuf { crate::paths::resolve(&self.daily_folder, &self.root) }
+
+    /// How the daily notes' paths say their day.
+    pub fn days(&self) -> DayFormat { DayFormat::new(&self.daily_folder, &self.daily_format) }
+}
+
+/// A calendar day; `2026-01-05` as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Day { pub year: i64, pub month: u32, pub day: u32 }
+
+impl std::fmt::Display for Day { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day) } }
+
+/// The daily notes' names, read backwards: the day a note's path says it is of. Moment.js's words for
+/// a year, a month (its name in English) and a day of the month say it; its others are only skipped
+/// over, so a format without those three (a week's note) has no days.
+#[derive(Clone, Debug)]
+pub struct DayFormat { folder: String, format: String, path: Option<(regex::Regex, Vec<char>)> }
+
+impl PartialEq for DayFormat { fn eq(&self, o: &Self) -> bool { self.folder == o.folder && self.format == o.format } }
+
+impl DayFormat {
+    /// `folder` in the vault (empty: its top), `format` in Moment.js's words.
+    pub fn new(folder: &str, format: &str) -> DayFormat {
+        // Longest first; what each reads: a year, a month, a day (`y`, `m`, `d`; `n`: a month's name) or nothing.
+        const WORDS: &[(&str, char, &str)] = &[("YYYY", 'y', r"\d{4}"), ("YY", 'y', r"\d{2}"), ("MMMM", 'n', r"\p{L}+"), ("MMM", 'n', r"\p{L}+\.?"), ("MM", 'm', r"\d{2}"), ("Mo", 'm', r"\d{1,2}(?:st|nd|rd|th)"), ("M", 'm', r"\d{1,2}"),
+            ("DDDD", ' ', r"\d{3}"), ("DDD", ' ', r"\d{1,3}"), ("DD", 'd', r"\d{2}"), ("Do", 'd', r"\d{1,2}(?:st|nd|rd|th)"), ("D", 'd', r"\d{1,2}"), ("dddd", ' ', r"\p{L}+"), ("ddd", ' ', r"\p{L}+\.?"), ("dd", ' ', r"\p{L}+\.?"), ("d", ' ', r"\d"),
+            ("GGGG", ' ', r"\d{4}"), ("gggg", ' ', r"\d{4}"), ("WW", ' ', r"\d{2}"), ("ww", ' ', r"\d{2}"), ("W", ' ', r"\d{1,2}"), ("w", ' ', r"\d{1,2}"), ("E", ' ', r"\d"), ("e", ' ', r"\d"), ("Q", ' ', r"\d"),
+            ("HH", ' ', r"\d{2}"), ("H", ' ', r"\d{1,2}"), ("hh", ' ', r"\d{2}"), ("h", ' ', r"\d{1,2}"), ("mm", ' ', r"\d{2}"), ("m", ' ', r"\d{1,2}"), ("ss", ' ', r"\d{2}"), ("s", ' ', r"\d{1,2}"), ("A", ' ', "[AP]M"), ("a", ' ', "[ap]m")];
+        let (mut re, mut parts) = (String::from("^"), vec![]);
+        if !folder.is_empty() { re += &format!("{}/", regex::escape(folder)); }
+        let mut rest = format.trim_matches('/');
+        while let Some(c) = rest.chars().next() {
+            if let Some((said, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) { re += &regex::escape(said); rest = after; continue }
+            match WORDS.iter().find(|w| rest.starts_with(w.0)) {
+                Some((w, part, is)) => {
+                    if *part == ' ' { re += &format!("(?:{is})"); } else { re += &format!("({is})"); parts.push(*part); }
+                    rest = &rest[w.len()..];
+                }
+                None => { re += &regex::escape(&rest[..c.len_utf8()]); rest = &rest[c.len_utf8()..]; }
+            }
+        }
+        re += r"\.[mM][dD]$";
+        let whole = parts.contains(&'y') && (parts.contains(&'m') || parts.contains(&'n')) && parts.contains(&'d');
+        DayFormat { folder: folder.into(), format: format.into(), path: whole.then(|| regex::Regex::new(&re).ok()).flatten().map(|r| (r, parts)) }
+    }
+
+    /// The day the page at `path` (from the vault's top) is the daily note of; None for any other page.
+    pub fn day_of(&self, path: &str) -> Option<Day> {
+        let (re, parts) = self.path.as_ref()?;
+        let c = re.captures(path)?;
+        let (mut y, mut m, mut d) = (None, None, None);
+        for (i, part) in parts.iter().enumerate() {
+            let t = &c[i + 1];
+            let digits = t.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok();
+            let (of, n) = match part {
+                'y' => (&mut y, digits.map(|n| if t.len() == 2 { 2000 + n } else { n })),
+                'n' => {
+                    let t = t.trim_end_matches('.').to_lowercase();
+                    let names = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+                    (&mut m, names.iter().position(|n| *n == t || t.len() >= 3 && n[..3] == t).map(|i| i as i64 + 1))
+                }
+                'm' => (&mut m, digits),
+                _ => (&mut d, digits),
+            };
+            // Said twice (`YYYY/YYYY-MM-DD`), the same both times.
+            let n = n?;
+            if of.is_some_and(|was| was != n) { return None }
+            *of = Some(n);
+        }
+        let (year, month, day) = (y?, m? as u32, d? as u32);
+        ((1..=12).contains(&month) && (1..=crate::time::days_in_month(year, month)).contains(&day)).then_some(Day { year, month, day })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_daily_notes_path_says_its_day() {
+        let day = |folder: &str, format: &str, path: &str| DayFormat::new(folder, format).day_of(path).map(|d| d.to_string());
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(day("dailynotes", "YYYY-MM/YYYY-MM-DD", "dailynotes/2026-01/2026-01-05.md"), some("2026-01-05"));
+        assert_eq!(day("", "YYYY-MM-DD", "2024-02-29.md"), some("2024-02-29"));
+        assert_eq!(day("a.b", "[Day] D. MMMM YYYY, dddd", "a.b/Day 5. March 2026, Thursday.md"), some("2026-03-05"));
+        assert_eq!(day("", "MMM Do YY", "Jan 21st 26.md"), some("2026-01-21"));
+        for none in ["dailynotes/2026-02/2026-01-05.md", "dailynotes/2026-01/2026-01-05-LAPTOP.md", "dailynotes/2026-02/2026-02-30.md", "pages/2026-01/2026-01-05.md", "2026-01-05.md", "dailynotes/2026-01/2026-01-05.txt"] {
+            assert_eq!(day("dailynotes", "YYYY-MM/YYYY-MM-DD", none), None, "{none}");
+        }
+        assert_eq!(day("", "GGGG-[W]WW", "2026-W02.md"), None, "a week's note is of no one day");
+    }
 
     #[test]
     fn missing_or_broken_settings_are_obsidians_defaults() {

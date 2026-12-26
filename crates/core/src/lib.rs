@@ -50,6 +50,7 @@ pub mod conflict_record;
 pub mod recovery;
 pub mod library_files;
 pub mod links;
+pub mod link_index;
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror;
 pub mod order_key;
