@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phase 0 is built: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 and 1 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -105,28 +105,86 @@ Corrections to the findings: F5's second pass was the only one that went into `.
 8. Within one source, a scope already inside another scope routed to the same target is dropped, so nothing shows twice. Mentions inside it are dropped too.
 9. A page's links to itself are ignored.
 
+### 4.1.1 How the rough edges are read
+
+Routes come from the page as Quiet's parser reads it, so the index and the editor cannot disagree. Where Obsidian reads a line differently, that is said here.
+
+| Case | What it does | Why |
+|---|---|---|
+| A linked heading in a quote or callout | Mention | Rule 1. A list item in a quote still routes itself |
+| A linked heading written as an item (`- # [[A]]`) | Routes the item | It is the item's own text (rule 4), and no top-level heading |
+| A linked heading indented under an item | Mention | It is not top-level |
+| Setext headings (`Title` over `===` or `---`) | Mention; ends no section | Quiet reads them as a paragraph. Obsidian reads a heading, so such a note should use `#` |
+| Two headings with the same text | Two scopes | `ScopeKey` tells them apart by number and content |
+| A link in a paragraph under a list item, or on the item's next line | Mention | The item's own text is its first line. Obsidian joins the next line to it, but the parser keeps lines apart, as everywhere in Quiet |
+| Numbered items and tasks, open or done | Route as any item | They are list items |
+| `[[A\|alias]]` | Target `A`; the alias is kept for display | Rule 7 |
+| `[[A#Heading]]`, `[[A#^block]]` | Routes to the page `A`; the anchor is kept | Rule 7 |
+| `[[#Heading]]`, `[[This page]]` | Ignored | Rule 9 |
+| `[text](Note.md)` | As `[[Note]]`: a path from the page's folder first, then as Obsidian finds it. Without an extension or a folder it is not read as a link to a file, as on a click | Obsidian's backlinks count them |
+| `![[A]]` | Listed apart, as "shown in"; routes nothing and is no mention | Rule 6. Obsidian counts it as a backlink |
+| `![](picture.png)` | Not listed | A picture, not a link |
+| Front matter | Every `[[…]]` in a value is a mention; lines that are YAML comments are not read. Obsidian counts only a value that is a link and nothing else | Rule 5, and showing is safer |
+| Table cells | One mention per row | Rule 5 |
+| `%% comment %%` | One that starts a paragraph runs to the next `%%`, over blank lines, headings and lists. One further in a line, and `<!--`, runs over the lines right under it. A heading inside a comment starts and ends no section | As Obsidian hides them |
+| A comment that never closes | Hides nothing | `5%% more` must not hide the rest of a note |
+| Code, inline or fenced, closed or not | Never routes, never opens or closes a comment, never ends a section | Mermaid's own comments start with `%%` |
+
 ### 4.2 Data
 
 ```rust
 // crates/core/src/sections.rs: formats layer, a pure function of the parsed page
 pub enum Role { Heading { level: u8 }, Item, Mention, Embed }
-pub struct Route { pub target: String, pub anchor: String, pub alias: Option<String>, pub role: Role, pub scope: ScopeKey }
-/// Finds a scope again after the file changed: heading or item text, which one of that text, and the headings above it.
-pub struct ScopeKey { pub text: String, pub nth: u32, pub crumbs: Vec<String>, pub hash: u64 }
+pub enum Part { Section, Item, Block, Props }
+/// Finds a scope again after the page changed.
+pub struct ScopeKey { part: Part, text: String, nth: u32, of: u32, crumbs: Vec<String>, hash: u64 }
+/// Where the scope is in the page as it was read; `blocks(doc)` gives them.
+pub struct Place { up: Vec<u32>, from: u32, to: u32 }
+pub struct Route { target: String, anchor: String, alias: Option<String>, path: bool, role: Role, scope: ScopeKey, at: Place, lines: (u32, u32) }
+pub enum Found { One(Place), Missing, NotUnique }
 pub fn routes(doc: &Document) -> Vec<Route>;
-pub fn scope_blocks(doc: &Document, key: &ScopeKey) -> Option<Range<usize>>;
+pub fn find(doc: &Document, key: &ScopeKey) -> Found;
 
 // crates/core/src/link_index.rs: library layer
 pub enum Resolved { One(String), Ambiguous(Vec<String>), Missing }
-pub struct LinkIndex { /* name -> files, source -> routes, target -> (source, scope) */ }
+pub struct Card { source: String, date: Option<Day>, route: Route, ambiguous: Vec<String>, with: Vec<String> }
+pub struct Topic { routed: Vec<Card>, mentions: Vec<Card>, embeds: Vec<Card> }
+
+// crates/core/src/store/vault_links.rs: what the app and the CLI ask
+pub struct PageLinks { vault: PathBuf, path: String, topic: Topic, ids: HashMap<String, String>, unread: usize, whole: bool }
+impl Store {
+    pub fn topic(&mut self, id: &str) -> Option<PageLinks>;       // None: no page of a vault
+    pub fn links_out(&mut self, id: &str) -> Vec<(Route, Resolved)>;
+}
 ```
 
-- `routes` works on the parsed block tree, so the index and the editor always agree on what a heading is.
-- `Store::parsed` keeps each page's routes with its existing time and size stamp. `PARSED_CACHE` goes from 14 to 15. Only changed files are read again.
-- Resolution is a separate step, because adding or renaming a file can change what an unchanged link means.
-- **An ambiguous link is not routed by a guess.** It appears under each candidate, marked ambiguous, until one is chosen. The choice is kept in app data. Writing the longer path into the note is a separate, previewed edit.
-- The vault is the nearest folder with `.obsidian/`. `.obsidian/`, `.github/` and `.trash/` are never indexed, searched or resolved into.
-- A OneDrive conflict copy (`Note-COMPUTER.md` beside `Note.md`) is flagged and left out of topic pages, so its sections do not appear twice. It stays in the file list.
+- `Store::parsed` keeps each page's routes with its existing time and size stamp, for pages in a vault only (`PARSED_CACHE` 15). Only changed files are read again. The index itself is made from them in memory, when first asked.
+- `topic` is as of the last `list`, but takes in what this library saved, renamed or removed since. The vault's file names are looked at by `list`, off the window's thread.
+- **Finding a scope again.** The same words under the same headings, once then and once now, are that scope whatever it holds. Among several, it is the one whose content did not change; if several are the same in that too, the one with its number, when none came or went. Under other headings it is accepted only with its content unchanged. Anything else is `Missing` or `NotUnique`.
+- Resolution is a separate step (`settle`), because adding or renaming a file can change what an unchanged link means. Only links asking for a name that came or went are looked at again. A fuzz test compares every table with an index made afresh.
+- **What a name means** agrees with a click. A bare name means every file of that name, one beside the page too. With a folder in it, every file whose path ends so; of several, the one that is that path from the vault's top, unless another lies beside the page. A name only a folder starting with `.` has is taken from there. A page's front matter `aliases` are not names: Obsidian does not follow `[[alias]]` either, though a click in Quiet does. `quiet vault check` lists such a link as having no file.
+- **An ambiguous link is not routed by a guess.** It appears under each candidate, marked ambiguous, until one is chosen. The choice will be kept in app data (phase 2). Writing the longer path into the note is a separate, previewed edit. An ambiguous scope never hides a sure one inside it.
+- `with` holds the other pages linked from inside the same scope, for grouping. Not the topics of headings above it: `crumbs` has those.
+- The order is newest daily note first, then other pages by path, each page's scopes in its own order.
+- A note still online only is a file links can mean, but what it says is unknown until it is downloaded. `unread` counts them.
+- The vault is the nearest folder with `.obsidian/`. `.obsidian/`, `.github/` and `.trash/` are never indexed, searched or resolved into. Only the notes the library lists are sources: with just a folder of the vault open, only that folder's.
+
+### 4.3 Conflict copies
+
+OneDrive names a conflict copy `Note-COMPUTER.md`. It is flagged and left out of topic pages, so its sections do not appear twice. It stays in the file list, and a link to it by name still works.
+
+The name alone proves nothing: `Plan-B.md` and `Setup-LAPTOP.md` are ordinary names. A note is a **candidate** when the note before the `-` is in the same folder and what follows is this computer's name, or 3 to 15 capitals, digits and hyphens with a letter among them; OneDrive's own number (`-2`) may follow. A candidate is a copy when one of these holds:
+
+1. The name is one Windows makes up: `DESKTOP-` or `LAPTOP-` and seven letters or digits.
+2. The other is a daily note, and at least half of the candidate's lines are in it.
+3. The computer is this one, or one that 1 or 2 found elsewhere in the vault, and at least half of the lines are in the other.
+4. All of its lines, five or more, are in the other, so leaving it out hides nothing.
+
+Any other candidate is shown as an ordinary note, and `quiet vault check` lists it as "maybe a copy". What this misses: a copy from a computer with an unusual name (lower case, spaces) that is not this one, and a copy whose text has drifted far. Both are shown twice rather than hidden.
+
+### 4.4 Cost
+
+5,000 made-up notes, 4,600 of them with 20 links each, `quick` profile, on a two-core Linux machine: reading them all 0.9 s, once; making the index 0.18 s, once a launch; asking for a topic 5 ms, also after one note was saved. (`five_thousand_notes_are_indexed` prints these.)
 
 ## 5. Topic pages and in-place editing
 
@@ -219,7 +277,17 @@ Proposed (decision D2):
 
 ### 6.5 Vault check
 
-`quiet vault check` reads the vault and reports; it has no repair mode. It lists OneDrive conflict copies, ambiguous names, unresolved links, unreadable or online-only files, and notes Quiet would not write back byte for byte. A test asserts that it changes no byte. It exits with an error code when it finds a problem, so it can run before and after each step in 8.3.
+`quiet vault check [PATH]` reads the vault and reports; it has no repair mode. It opens no library, so it writes no file about the vault in app data either. Tests assert that it changes no byte. It exits with 1 when it finds a problem, so it can run before and after each step in 8.3.
+
+| Problems | Only worth knowing |
+|---|---|
+| OneDrive conflict copies (4.3) | Notes that are only named like one |
+| Links several files have the name of, embeds too | Several notes with one name |
+| Unreadable notes; notes that are online only, which it does not download and so cannot check | Links to pages not made yet |
+| Notes Quiet would not write back byte for byte when nothing changed | |
+| A folder that could not be read | |
+
+`quiet routes PAGE [--json]` prints `Store::topic`: what is sent to the page, its mentions and where it is shown, each with day, lines, headings above, other pages and ambiguity. It opens the library as every command does, so Quiet's own data about the vault may be made in app data; the vault stays as it is.
 
 ### 6.6 Unlinked mentions
 
@@ -255,6 +323,9 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | `pages/Reference.md` | `# [[Alpha]] - Reference title`, with a title unlike the file name |
 | `pages/Two titles.md` | A second H1 ends the first |
 | `pages/Syntax.md` | Alias, `#Heading`, `#^block-id`, front matter, `%%` comments, tasks, tables |
+| `pages/Comments.md` | `%%` and HTML comments, inline and over several lines, closed and not |
+| `pages/Edges.md` | The rough edges of 4.1.1 |
+| `pages/Plan.md`, `pages/Plan-B.md` | Two ordinary notes, not a copy of each other |
 | `topics/Alpha.md`, `Beta Plan.md`, `Gamma, Delta, and More.md` | Zero-byte topics; commas in a name |
 | `topics/Same.md`, `pages/Same.md` | An ambiguous name |
 | `attachments/2026-01-05-Plan.docx`, `pages/attachments/Pasted image 20260105080000.png` | Both attachment folders |
@@ -266,8 +337,8 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 
 | Area | Tests |
 |---|---|
-| Routing | A table of source, target, role and exact lines, one row per rule in 4.1; the order of links in a heading makes no difference |
-| Index | An incremental update equals a full rebuild after random edits, renames and deletions |
+| Routing | A table of source, target, role and exact lines, one row per rule in 4.1 (`sections/tests.rs`: every link of every fixture page; rules 8 and 9 in `link_index/tests.rs`); the order of links in a heading makes no difference; scopes agree with the parser on `#` in fences |
+| Index | An incremental update equals a full rebuild after random edits, renames, additions and deletions; a name with one answer has the answer a click has |
 | Vault untouched | A hash of every file and the file list, before and after open, browse, search and close |
 | Scoped edits | Fuzz: random edits in a scope, then bytes outside it are equal. Add the scope to `step` in `fuzz_tests.rs` |
 | Concurrent edits | The file is changed before the save, during the merge, and just before the rename; the same block and another block; the source is deleted or renamed. No text is lost: each version is in the file, a conflict record or a recovery copy. Also: the write after a save's look, a failure after the swap, a pick racing a write, a leftover backup, and records after a rename (`store/vault_tests.rs`) |

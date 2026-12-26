@@ -47,6 +47,7 @@
     - 按 Markdown 读出时，提及写回 `[[去掉扩展名的路径]]`；从当前文档所在的顶层文件夹解析回去会指向别的文档时，写带扩展名的路径，还不行就写 `[[id]]`。这样读出的内容能原样写回（`Session::wiki_name`）。
 - **读：**
   - `ls`、`find`（多词、排序）、`outline`、`read`（md/text/xml/json；可按 ref、章节或去掉标题的章节读；默认上限 40k 字符）
+  - `routes`：Obsidian 库里，链接把哪些小节和列表项送到这一页，以及提及它的地方；`vault check [PATH]`：通读一个 Obsidian 库，报告冲突副本、有歧义的链接、读不了或不能逐字节写回的笔记，有问题时退出码为 1。两个都只读（docs/design/obsidian-vault.md 第 4 节、6.5）
   - `blocks`（按类型、文字、完成状态筛选）、`links`、`check`
 - **写：**
   - 文档和文件夹：`new`（文档、Markdown、画板、数据表，`--child-of` 新建子文档）、`mkdir`、`rename`、`mv`（含跨顶层文件夹、`--before/--after/--start/--end` 排序）、`rm`、`duplicate`、`pin|unpin`，文件夹用末尾的 `/` 指明（`工作/`），一次可以给多个
