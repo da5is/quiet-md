@@ -717,6 +717,8 @@ mod guide_import;
 mod doc_assets;
 mod vault_links;
 mod topics;
+mod capture;
+pub use capture::{Attachments, BadName, DayPage, Made, merge_draft, page_for_link};
 mod within;
 pub use within::{NotWithin, Within};
 pub mod vault_check;
@@ -2467,6 +2469,8 @@ impl Store {
         if text.contains("![[") && let Some((dir, vault)) = self.wiki_dirs(id) { crate::markdown::wiki_images(&mut doc.blocks, &dir, Some(&vault)); }
         // …and `![[page]]` as the page, editable in place (#831).
         if text.contains("![[") { crate::markdown::wiki_page_embeds(&mut doc.blocks); }
+        // …and in a vault `![[file.docx]]` as a card that opens it.
+        if text.contains("![[") && self.in_vault(id) { crate::markdown::wiki_file_embeds(&mut doc.blocks); }
         // Images a Markdown file carries inline (#133) become assets, so the
         // page shows them and an export writes them like any other picture.
         crate::data_images::absorb(&mut doc.blocks, &self.top_dir);
@@ -2693,7 +2697,7 @@ pub(super) fn markdown_text_by(disk: Option<&str>, props: Option<&str>, w: &MdWr
     let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(w.top) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
     let out = write(&front, &crate::markdown::Options {
         library_dir: Some(w.top), base: w.base, name: w.name, copied: w.copied, original: disk,
-        wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions: w.mentions, attach: attach.as_ref(), tables: Some(crate::table::block_markdown), ..Default::default()
+        wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions: w.mentions, attach: attach.as_ref(), page: w.file.file_stem().and_then(|s| s.to_str()), tables: Some(crate::table::block_markdown), ..Default::default()
     });
     let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
     (format!("{bom}{}", out.text), out.files)
@@ -6158,9 +6162,9 @@ mod tests {
                 md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "<img src=\"../attachments/red.png\" width=\"120\">") + "\n![](Embeds.assets/Embeds-1.png)\n"
             } else {
                 // In a vault in the library: linked as the vault links, the pasted one copied where it keeps attachments (#513).
-                let name = text.lines().last().and_then(|l| l.strip_prefix("![[Pasted image ")).and_then(|l| l.strip_suffix(".png]]")).unwrap_or_default();
-                assert!(name.len() == 14 && v.join(format!("attachments/Pasted image {name}.png")).fs_is_file(), "{text}");
-                md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "![[red.png|120]]") + &format!("\n![[Pasted image {name}.png]]\n")
+                let name = text.lines().last().and_then(|l| l.strip_prefix("![[Embeds-")).and_then(|l| l.strip_suffix(".png]]")).unwrap_or_default();
+                assert!(name.len() == 14 && v.join(format!("attachments/Embeds-{name}.png")).fs_is_file(), "{text}");
+                md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "![[red.png|120]]") + &format!("\n![[Embeds-{name}.png]]\n")
             };
             assert_eq!(text, want);
             // Read back, the same pictures.
@@ -9672,9 +9676,9 @@ mod tests {
         s.save(&page, &doc).unwrap();
         let text = crate::vfs::read_to_string(lib.0.join("Notes/Page.md")).unwrap();
         let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("![[")).collect();
-        assert!(lines.len() == 2 && lines[0].starts_with("![[Pasted image 20") && lines[1] == "![[diagram 1.png]]", "{text}");
+        assert!(lines.len() == 2 && lines[0].starts_with("![[Page-20") && lines[1] == "![[Page-diagram.png]]", "{text}");
         let name = lines[0].trim_start_matches("![[").trim_end_matches("]]");
-        assert!(lib.0.join("attachments").join(name).fs_is_file() && lib.0.join("attachments/diagram 1.png").fs_is_file());
+        assert!(lib.0.join("attachments").join(name).fs_is_file() && lib.0.join("attachments/Page-diagram.png").fs_is_file());
         assert_eq!(crate::vfs::read_to_string(lib.0.join("attachments/diagram.png")).unwrap(), "taken");
         // Saved again, the same copies: nothing more is made.
         s.save(&page, &doc).unwrap();
@@ -9691,8 +9695,8 @@ mod tests {
         doc.blocks.push(img(&named));
         s.save(&plain, &doc).unwrap();
         let text = crate::vfs::read_to_string(lib.0.join("Plain/Doc.md")).unwrap();
-        assert!(text.ends_with("![](img/diagram.png)\n"), "{text}");
-        assert!(lib.0.join("Plain/img/diagram.png").fs_is_file());
+        assert!(text.ends_with("![](img/Doc-diagram.png)\n"), "{text}");
+        assert!(lib.0.join("Plain/img/Doc-diagram.png").fs_is_file());
     }
 
     #[test]

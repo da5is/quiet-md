@@ -138,8 +138,8 @@ fn a_pasted_picture_waits_outside_the_vault() {
     doc.blocks.push(b);
     s.save_editor(&a, &doc).unwrap();
     let all = v.all();
-    assert!(all.len() == 2 && all[0] == "A.md" && all[1].starts_with("attachments/Pasted image "), "{all:?}");
-    assert!(v.read("A.md").starts_with("a\n\n![[Pasted image "), "{}", v.read("A.md"));
+    assert!(all.len() == 2 && all[0] == "A.md" && all[1].starts_with("attachments/A-20"), "{all:?}");
+    assert!(v.read("A.md").starts_with("a\n\n![[A-20"), "{}", v.read("A.md"));
     let _ = crate::vfs::remove_file(png);
 }
 

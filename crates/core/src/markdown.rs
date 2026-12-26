@@ -57,6 +57,8 @@ pub struct Options<'a> {
     /// and files it uses are copied where the vault keeps attachments and linked
     /// the way the vault links (`Attach::of`). Written as `Export::files`.
     pub attach: Option<&'a Attach>,
+    /// The name of the page written, for what `attach` copies.
+    pub page: Option<&'a str>,
     /// `original`'s link definitions (`paste::link_defs`), which its blocks read alone link by (#598).
     pub refs: Option<&'a std::collections::HashMap<String, String>>,
     /// The folder an export (`assets`) is written in: a copy there never takes the name of a
@@ -135,13 +137,13 @@ fn own_name(stem: &str, image: bool) -> Option<String> {
     }
 }
 
-/// `Pasted image 20261202101500`, as Obsidian names a pasted picture, from when `src` was written.
+/// `20261202101500`, for a picture pasted with no name, from when `src` was written.
 fn pasted_name(src: &Path) -> String {
     let secs = crate::vfs::metadata(src).ok().and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or_else(crate::time::now, |d| d.as_secs());
     let (y, mo, d, h, mi) = crate::time::civil(secs);
     let sec = (secs as i64 + crate::time::local_offset()).rem_euclid(60);
-    format!("Pasted image {y:04}{mo:02}{d:02}{h:02}{mi:02}{sec:02}")
+    format!("{y:04}{mo:02}{d:02}{h:02}{mi:02}{sec:02}")
 }
 
 #[derive(Default)]
@@ -381,7 +383,7 @@ impl Writer<'_> {
             // (only as it was written: not after a space first became `&#32;`)
             let nest = nest.filter(|(head, kids)| s.strip_prefix(head.as_str()).and_then(|r| r.strip_prefix('\n')) == Some(indent(&joined_raw(kids), "    ").as_str())).map(Box::new);
             let html = matches!(b.kind, BlockKind::Code { raw: true, .. }) && crate::paste::reads_as_html_block(&b.text.text);
-            out.push(Piece { at, sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list, nest, html, picture: matches!(b.kind, BlockKind::Image { .. }) });
+            out.push(Piece { at, sep, text: s, para: b.children.is_empty() && (b.kind == BlockKind::Text || b.file_embed().is_some()), list, nest, html, picture: matches!(b.kind, BlockKind::Image { .. }) });
             prev_list = list;
         }
         out
@@ -649,8 +651,8 @@ impl Writer<'_> {
     }
 
     /// Where a library file goes for a Markdown file in `dir` of an Obsidian
-    /// vault: the vault's attachment folder, named as it was before it came in,
-    /// a pasted picture `Pasted image <time>`, `name 1` on a clash, as Obsidian does.
+    /// vault: the vault's attachment folder, named after the page and as it was before it
+    /// came in, a pasted picture after its time, numbered on a clash (`store::capture`'s names).
     fn attached(&mut self, a: &Attach, src: &Path, dir: &Path, image: bool) -> String {
         if let Some(rel) = self.opts.copied.and_then(|c| c.get(src)).or_else(|| self.files.iter().find(|(p, _)| p == src).map(|(_, r)| r)) {
             return rel.clone();
@@ -659,9 +661,10 @@ impl Writer<'_> {
         let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let first = own_name(&stem, image).unwrap_or_else(|| pasted_name(src));
+        let first = self.opts.page.map_or(first.clone(), |p| crate::library_paths::attachment_stem(p, &first));
         let mut n = 0;
         let rel = loop {
-            let to = folder.join(if n == 0 { format!("{first}{ext}") } else { format!("{first} {n}{ext}") });
+            let to = folder.join(if n == 0 { format!("{first}{ext}") } else { format!("{first}-{n}{ext}") });
             let rel = crate::paths::portable(&to, dir).unwrap_or_else(|| to.to_string_lossy().into_owned());
             if !to.fs_exists() && !self.files.iter().any(|(_, r)| *r == rel) { break rel; }
             n += 1;
@@ -1142,6 +1145,23 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
 /// The picture formats the editor shows (`src/editor/image.rs`).
 const PICTURES: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
+/// A picture the page shows, by its extension.
+pub(crate) fn shows_picture(ext: &str) -> bool { PICTURES.contains(&ext.to_ascii_lowercase().as_str()) }
+
+/// On reading a page of an Obsidian vault: a paragraph that is just `![[file.docx]]` (or a picture that isn't
+/// found) is a 嵌入 of that file, drawn as a card. Its words stay, so the file reads and writes as before.
+pub fn wiki_file_embeds(blocks: &mut [Block]) {
+    for b in blocks.iter_mut() {
+        wiki_file_embeds(&mut b.children);
+        if b.kind != BlockKind::Text || !b.children.is_empty() || b.text.runs.iter().any(|r| r.marks != Marks::default()) { continue }
+        let Some(inner) = b.text.text.trim().strip_prefix("![[").and_then(|r| r.strip_suffix("]]")) else { continue };
+        let name = inner.split(['#', '|']).next().unwrap_or(inner).trim();
+        if name.contains(['[', ']', '^']) || !crate::doc_kind::names_file(name) { continue }
+        b.kind = BlockKind::Embed { view: FileView::Card, height: None };
+        b.text = RichText::plain(b.text.text.trim());
+    }
+}
+
 /// On import: a paragraph that is just `![[name.png]]` (or `![[name.png|300]]`)
 /// — how Obsidian and its exports embed a picture — as that picture. Looked up
 /// the way Obsidian does: beside the page, in the vault's attachment folder,
@@ -1426,11 +1446,15 @@ pub fn resolve_wiki_page(name: &str, from: &Path, vault: &Path) -> Option<PathBu
 
 type Names = std::collections::HashMap<String, Vec<PathBuf>>;
 
+static LAST_NAMES: std::sync::Mutex<Option<(PathBuf, web_time::Instant, std::sync::Arc<Names>)>> = std::sync::Mutex::new(None);
+
+/// A file was just put in a vault: its names are looked at again when next asked for.
+pub(crate) fn forget_names() { *LAST_NAMES.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+
 /// Every file in `vault` by lower-case name (folders starting with `.` skipped;
 /// at most 50 000 entries). Kept a minute: a folder import asks once per page.
 fn vault_names(vault: &Path) -> std::sync::Arc<Names> {
-    static LAST: std::sync::Mutex<Option<(PathBuf, web_time::Instant, std::sync::Arc<Names>)>> = std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last = LAST_NAMES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((v, t, n)) = &*last && v == vault && t.elapsed().as_secs() < 60 { return n.clone(); }
     let n = std::sync::Arc::new(walk_names(vault, false));
     *last = Some((vault.to_path_buf(), web_time::Instant::now(), n.clone()));
@@ -1693,7 +1717,7 @@ fn grouped_lines(body: &str, opts: &Options) -> Option<String> {
 /// relative to the file's folder).
 pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     let refs = opts.original.filter(|o| o.contains("]:")).map(|o| crate::paste::link_defs(&o.lines().collect::<Vec<_>>())).filter(|d| !d.is_empty());
-    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
+    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, page: opts.page, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
     let _bare = BareHtml::set(opts.original.is_none());
     let mut pieces = w.pieces(&doc.blocks);

@@ -1,5 +1,5 @@
 //! Wall-clock time and local civil dates, without a time-zone database:
-//! the offset comes from `date +%z` once per run.
+//! the offset comes from `date +%z` (Windows: from the system) once per run.
 
 /// Wall-clock unix seconds.
 pub fn now() -> u64 {
@@ -7,12 +7,19 @@ pub fn now() -> u64 {
 }
 
 /// Local (fixed +08:00 fallback when TZ unknown) civil time from a unix timestamp.
-pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) {
-    let off = local_offset();
+pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) { civil_at(secs, local_offset()) }
+
+/// `civil`, so many seconds east of Greenwich.
+pub fn civil_at(secs: u64, off: i64) -> (i64, u32, u32, u32, u32) {
     let t = secs as i64 + off;
     let days = t.div_euclid(86_400);
     let rem = t.rem_euclid(86_400);
-    // Howard Hinnant's days-from-civil inverse.
+    let (y, m, d) = from_days(days);
+    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
+}
+
+/// The Gregorian date so many days after 1970-01-01 (Howard Hinnant's days-from-civil inverse).
+pub fn from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -22,8 +29,7 @@ pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's
@@ -108,18 +114,36 @@ pub fn local_offset() -> i64 {
     *OFF.get_or_init(system_offset)
 }
 
+/// `local_offset` as it is by now: an app left running over a change to or from summer time, or a
+/// journey, has another than it started with. Asked at most once an hour.
+pub fn offset_now() -> i64 {
+    static LAST: std::sync::Mutex<Option<(u64, i64)>> = std::sync::Mutex::new(None);
+    let hour = now() / 3600;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last { Some((h, off)) if h == hour => off, _ => { let off = system_offset(); *last = Some((hour, off)); off } }
+}
+
 /// The browser knows the zone; there is no `date` to run.
 #[cfg(target_family = "wasm")]
 fn system_offset() -> i64 { -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60 }
 
-#[cfg(not(target_family = "wasm"))]
+/// Windows says it itself: it has no `date` program, so the day was taken for that of +08:00.
+#[cfg(windows)]
+fn system_offset() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION};
+    let mut z: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `z` is a whole TIME_ZONE_INFORMATION, which the call fills.
+    let season = unsafe { GetTimeZoneInformation(&mut z) };
+    if season == TIME_ZONE_ID_INVALID { return 8 * 3600 }
+    // (1: standard time, 2: daylight saving time)
+    let more = match season { 1 => z.StandardBias, 2 => z.DaylightBias, _ => 0 };
+    -i64::from(z.Bias + more) * 60
+}
+
+#[cfg(not(any(windows, target_family = "wasm")))]
 fn system_offset() -> i64 {
     // `date +%z` prints e.g. +0800.
-    let mut date = std::process::Command::new("date");
-    // On Windows only a `date.exe` on PATH (Git's) answers: without a console window.
-    #[cfg(target_os = "windows")]
-    { use std::os::windows::process::CommandExt; date.creation_flags(0x0800_0000); }
-    date.arg("+%z")
+    std::process::Command::new("date").arg("+%z")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())

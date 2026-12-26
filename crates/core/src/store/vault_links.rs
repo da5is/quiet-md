@@ -11,6 +11,12 @@ use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
 /// A vault's files, by path from its top (`markdown::vault_files`).
 pub(super) struct VaultFiles { root: PathBuf, seen: BTreeSet<String>, hidden: BTreeSet<String>, whole: bool }
 
+impl VaultFiles {
+    pub(super) fn root(&self) -> &Path { &self.root }
+    pub(super) fn seen(&self) -> &BTreeSet<String> { &self.seen }
+    pub(super) fn hidden(&self) -> &BTreeSet<String> { &self.hidden }
+}
+
 /// The vaults a listing came across, by the folders asked about.
 #[derive(Default)]
 pub(super) struct Vaults(HashMap<PathBuf, Option<PathBuf>>);
@@ -217,7 +223,7 @@ impl LinksJob {
 
 /// The page at `rel` in the library at `top` as a path in the vault at `root` (which may be in the
 /// library, be it, or hold it).
-fn from_vault(root: &Path, top: &Path, rel: &str) -> Option<String> {
+pub(super) fn from_vault(root: &Path, top: &Path, rel: &str) -> Option<String> {
     if root == top { return Some(rel.to_string()) }
     let plain = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
     if let Ok(above) = top.strip_prefix(root) { return Some(format!("{}/{rel}", plain(above))) }

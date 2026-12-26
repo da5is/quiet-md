@@ -26,7 +26,7 @@ pub fn write_narrow(doc: &Document, opts: &Options) -> Option<Export> {
     let (front, body) = front_matter(&original[bom..]);
     let head = &original[..bom + front.len()];
     let refs = body.contains("]:").then(|| crate::paste::link_defs(&body.lines().collect::<Vec<_>>())).filter(|d| !d.is_empty());
-    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
+    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, page: opts.page, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
     let norm = body.replace("\r\n", "\n");
     if norm.contains('\r') { return None }
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };

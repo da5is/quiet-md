@@ -1068,6 +1068,9 @@ impl Block {
         Some(EmbedTarget::Wiki(w.split(['#', '|']).next().unwrap_or(w).trim()))
     }
 
+    /// The name of the file an `![[name.docx]]` shows as a card; None for one of a page (or no 嵌入).
+    pub fn file_embed(&self) -> Option<&str> { match self.embed_target()? { EmbedTarget::Wiki(n) if crate::doc_kind::names_file(n) => Some(n), _ => None } }
+
     /// A line of only `[TOC]`, Typora's 目录 (either case): drawn as the page's headings, kept as it is.
     pub fn is_toc(&self) -> bool {
         self.kind == BlockKind::Text && self.children.is_empty() && self.text.text.trim().eq_ignore_ascii_case("[toc]") && self.text.runs.iter().all(|r| r.marks == Marks::default())

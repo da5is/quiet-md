@@ -410,6 +410,9 @@ fn shared(a: &str, b: &str) -> (usize, usize) {
     (same, a.len())
 }
 
+/// The page a name says it is a conflict copy of, when Windows made it up (`Note-DESKTOP-AB12CD3`).
+pub fn made_up_copy(stem: &str) -> Option<&str> { ["-DESKTOP-", "-LAPTOP-"].iter().find_map(|p| stem.rsplit_once(p).filter(|(of, r)| !of.is_empty() && r.len() == 7 && r.bytes().all(|b| b.is_ascii_alphanumeric())).map(|(of, _)| of)) }
+
 fn drop_from(m: &mut BTreeMap<String, BTreeSet<String>>, key: &str, v: &str) {
     if let Some(s) = m.get_mut(key) { s.remove(v); if s.is_empty() { m.remove(key); } }
 }

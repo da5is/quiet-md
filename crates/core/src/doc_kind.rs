@@ -60,3 +60,14 @@ pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
     let ext = name.rsplit_once('.').filter(|(s, _)| !s.is_empty())?.1;
     LIBRARY_FILES.iter().find(|(e, ..)| e.eq_ignore_ascii_case(ext)).map(|&(_, k, md)| (k, md))
 }
+
+/// The files that are no page and no picture: what an `![[…]]` of one shows is a card
+/// that opens it in its own app. By name, so that `![[Dr. No]]` and `![[v1.2]]` stay pages.
+const FILES: [&str; 66] = ["docx", "doc", "docm", "dotx", "rtf", "odt", "pages", "xlsx", "xls", "xlsm", "xlsb", "ods", "numbers", "csv", "tsv", "pptx", "ppt", "pptm", "ppsx", "odp", "key", "pdf", "html", "htm", "mht", "mhtml", "txt", "log",
+    "json", "xml", "yaml", "yml", "epub", "msg", "eml", "ics", "vcf", "zip", "7z", "rar", "tar", "gz", "svg", "tif", "tiff", "heic", "avif", "ico", "psd", "ai", "drawio", "vsdx", "one", "mp3", "m4a", "wav", "ogg", "flac", "aac", "mp4", "mov", "m4v", "mkv", "webm", "avi", "sqlite"];
+
+/// The file `![[name]]` or `[[name]]` names, when its extension says it is one no page is (`FILES`, a picture).
+pub fn names_file(name: &str) -> bool {
+    let ext = name.trim().rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    FILES.contains(&ext.as_str()) || matches!(ext.as_str(), "jpeg" | "jpg" | "png" | "gif" | "webp" | "bmp")
+}

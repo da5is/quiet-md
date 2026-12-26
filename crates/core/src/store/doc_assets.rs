@@ -43,9 +43,10 @@ impl Store {
 
     /// Where new pictures and attachments of page `id` go (absolute; made when the first is
     /// written): its own folder when 图片存放位置 is 跟随文档 and it keeps one, else the top-level
-    /// folder's `.assets/`.
+    /// folder's `.assets/`. A page of an Obsidian vault has none beside it: what it shows waits there, and
+    /// is copied where the vault keeps attachments when it is saved (`markdown::Attach`).
     pub fn assets_dir_for(&self, id: &str) -> PathBuf {
-        if self.assets_beside() && self.keeps_own_files(id) { return self.abs(&self.own_dir_of(id).unwrap_or_else(|| self.own_dir_for(&self.index[id].rel, Some(id)))) }
+        if self.assets_beside() && self.keeps_own_files(id) && !self.in_vault(id) { return self.abs(&self.own_dir_of(id).unwrap_or_else(|| self.own_dir_for(&self.index[id].rel, Some(id)))) }
         crate::library_paths::assets_in(&self.top_dir)
     }
 

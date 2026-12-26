@@ -35,6 +35,8 @@ pub struct VaultProfile {
     /// Links follow a renamed file without asking (`alwaysUpdateLinks`; Obsidian asks by default).
     pub always_update_links: bool,
     pub open_with: OpenWith,
+    /// A note's name shows above its text (`showInlineTitle`, on unless turned off).
+    pub inline_title: bool,
     attach: Attach,
 }
 
@@ -71,6 +73,7 @@ impl VaultProfile {
                 "new" => OpenWith::NewNote,
                 f => match f.strip_prefix("file:") { Some(p) if !p.is_empty() => OpenWith::Note(p.to_string()), _ => OpenWith::LastFiles },
             },
+            inline_title: set("showInlineTitle").and_then(|v| v.as_bool()).unwrap_or(true),
             attach,
         }
     }
@@ -86,6 +89,10 @@ impl VaultProfile {
     /// The daily notes' folder on disk.
     pub fn daily_dir(&self) -> PathBuf { crate::paths::resolve(&self.daily_folder, &self.root) }
 
+    /// Where the daily note of `day` is or would be; None when its format says no day (a week's
+    /// note), or no name Windows takes, too.
+    pub fn daily_path(&self, day: Day) -> Option<PathBuf> { self.days().path_of(day).map(|p| crate::paths::resolve(&p, &self.root)) }
+
     /// How the daily notes' paths say their day.
     pub fn days(&self) -> DayFormat { DayFormat::new(&self.daily_folder, &self.daily_format) }
 }
@@ -95,6 +102,21 @@ impl VaultProfile {
 pub struct Day { pub year: i64, pub month: u32, pub day: u32 }
 
 impl std::fmt::Display for Day { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day) } }
+
+impl Day {
+    /// The day it is at `secs` (unix time) on this computer's clock: one ends at local midnight.
+    pub fn at(secs: u64) -> Day { Day::seen_from(secs, crate::time::offset_now()) }
+    fn seen_from(secs: u64, offset: i64) -> Day { let (year, month, day, ..) = crate::time::civil_at(secs, offset); Day { year, month, day } }
+    /// `days_from_civil`, back.
+    fn from_count(days: i64) -> Day { let (year, month, day) = crate::time::from_days(days); Day { year, month, day } }
+    pub fn today() -> Day { Day::at(crate::time::now()) }
+}
+
+/// `name` as one part of a file's path: whether Windows takes it, as OneDrive takes it to one.
+pub fn takes_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) && !name.chars().any(char::is_control)
+        && !name.ends_with(['.', ' ']) && !name.starts_with(' ') && !crate::library_paths::device_name(name) && name.encode_utf16().count() <= 240 && name.len() <= 250
+}
 
 /// The daily notes' names, read backwards: the day a note's path says it is of. Moment.js's words for
 /// a year, a month (its name in English) and a day of the month say it; its others are only skipped
@@ -128,6 +150,44 @@ impl DayFormat {
         re += r"\.[mM][dD]$";
         let whole = parts.contains(&'y') && (parts.contains(&'m') || parts.contains(&'n')) && parts.contains(&'d');
         DayFormat { folder: folder.into(), format: format.into(), path: whole.then(|| regex::Regex::new(&re).ok()).flatten().map(|r| (r, parts)) }
+    }
+
+    /// The daily note of `day`, by its path from the vault's top: what `day_of` reads back. Moment.js's
+    /// words as it writes them in English. None when the format doesn't say one day of its own (a
+    /// week's note, one that asks for the hour), or says a name no file may have.
+    pub fn path_of(&self, day: Day) -> Option<String> {
+        const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const WORDS: [&str; 37] = ["YYYY", "YY", "MMMM", "MMM", "MM", "Mo", "M", "DDDD", "DDDo", "DDD", "DD", "Do", "D", "dddd", "ddd", "dd", "do", "d", "GGGG", "GG", "gggg", "gg", "WW", "Wo", "W", "ww", "wo", "w", "E", "e", "Qo", "Q", "HH", "H", "hh", "h", "m"];
+        let (y, m, d) = (day.year, day.month, day.day);
+        let th = |n: i64| format!("{n}{}", match (n % 100, n % 10) { (11..=13, _) => "th", (_, 1) => "st", (_, 2) => "nd", (_, 3) => "rd", _ => "th" });
+        let count = crate::time::days_from_civil(y, m, d);
+        let of_year = count - crate::time::days_from_civil(y, 1, 1) + 1;
+        // (Sunday first; 1970-01-01 was a Thursday)
+        let week = (count + 4).rem_euclid(7);
+        // A week is of the year its Thursday is in (ISO, Monday first), or its Saturday (as English counts, Sunday first).
+        let week_of = |last: i64, first: i64| { let end = Day::from_count(count - (week - first).rem_euclid(7) + last); (end.year, (crate::time::days_from_civil(end.year, end.month, end.day) - crate::time::days_from_civil(end.year, 1, 1)) / 7 + 1) };
+        let (iso, en) = (week_of(3, 1), week_of(6, 0));
+        let mut out = String::new();
+        let mut rest = self.format.trim_matches('/');
+        while let Some(c) = rest.chars().next() {
+            if let Some((said, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) { out += said; rest = after; continue }
+            if let Some(after) = rest.strip_prefix('\\').and_then(|r| Some(&r[r.chars().next()?.len_utf8()..])) { out += &rest[1..rest.len() - after.len()]; rest = after; continue }
+            let Some(w) = WORDS.iter().find(|w| rest.starts_with(**w)) else { out.push(c); rest = &rest[c.len_utf8()..]; continue };
+            out += &match *w {
+                "YYYY" => format!("{y:04}"), "YY" => format!("{:02}", y.rem_euclid(100)),
+                "MMMM" => MONTHS[m as usize - 1].into(), "MMM" => MONTHS[m as usize - 1][..3].into(), "MM" => format!("{m:02}"), "Mo" => th(m.into()), "M" => m.to_string(),
+                "DDDD" => format!("{of_year:03}"), "DDDo" => th(of_year), "DDD" => of_year.to_string(), "DD" => format!("{d:02}"), "Do" => th(d.into()), "D" => d.to_string(),
+                "dddd" => DAYS[week as usize].into(), "ddd" => DAYS[week as usize][..3].into(), "dd" => DAYS[week as usize][..2].into(), "do" => th(week), "d" | "e" => week.to_string(),
+                "GGGG" => format!("{:04}", iso.0), "GG" => format!("{:02}", iso.0.rem_euclid(100)), "WW" => format!("{:02}", iso.1), "Wo" => th(iso.1), "W" => iso.1.to_string(),
+                "gggg" => format!("{:04}", en.0), "gg" => format!("{:02}", en.0.rem_euclid(100)), "ww" => format!("{:02}", en.1), "wo" => th(en.1), "w" => en.1.to_string(),
+                "E" => if week == 0 { 7 } else { week }.to_string(), "Qo" => th(m.div_ceil(3).into()), "Q" => m.div_ceil(3).to_string(),
+                _ => return None,
+            };
+            rest = &rest[w.len()..];
+        }
+        let path = if self.folder.is_empty() { format!("{out}.md") } else { format!("{}/{out}.md", self.folder) };
+        (path.split('/').all(takes_name) && self.day_of(&path) == Some(day)).then_some(path)
     }
 
     /// The day the page at `path` (from the vault's top) is the daily note of; None for any other page.
@@ -174,6 +234,46 @@ mod tests {
             assert_eq!(day("dailynotes", "YYYY-MM/YYYY-MM-DD", none), None, "{none}");
         }
         assert_eq!(day("", "GGGG-[W]WW", "2026-W02.md"), None, "a week's note is of no one day");
+    }
+
+    #[test]
+    fn a_day_says_its_daily_notes_path() {
+        let day = |s: &str| { let v: Vec<i64> = s.split('-').map(|p| p.parse().unwrap()).collect(); Day { year: v[0], month: v[1] as u32, day: v[2] as u32 } };
+        let path = |folder: &str, format: &str, d: &str| DayFormat::new(folder, format).path_of(day(d));
+        for (folder, format, d, want) in [
+            ("dailynotes", "YYYY-MM/YYYY-MM-DD", "2026-01-05", "dailynotes/2026-01/2026-01-05.md"),
+            ("dailynotes", "YYYY-MM/YYYY-MM-DD", "2026-12-31", "dailynotes/2026-12/2026-12-31.md"),
+            ("", "YYYY-MM-DD", "2024-02-29", "2024-02-29.md"),
+            ("a b", "[Day] D. MMMM YYYY, dddd", "2026-03-05", "a b/Day 5. March 2026, Thursday.md"),
+            ("", "ddd MMM Do YY", "2026-01-21", "Wed Jan 21st 26.md"),
+            ("", "M-D-YYYY dd", "2026-11-03", "11-3-2026 Tu.md"),
+            ("", "YYYY/[Q]Q/MM-DD", "2026-08-09", "2026/Q3/08-09.md"),
+            // the year and week around a new year: ISO's, and as English counts them
+            ("", "GGGG-[W]WW/YYYY-MM-DD", "2027-01-01", "2026-W53/2027-01-01.md"),
+            ("", "gggg-[w]w/YYYY-MM-DD E", "2025-12-28", "2026-w1/2025-12-28 7.md"),
+            ("", "YYYY DDDD MM-DD", "2024-12-31", "2024 366 12-31.md"),
+        ] { assert_eq!(path(folder, format, d).as_deref(), Some(want), "{format}"); }
+        for (f, d) in [("GGGG-[W]WW", "2026-01-05"), ("YYYY-MM-DD HH", "2026-01-05"), ("YYYY:MM:DD", "2026-01-05"), ("[CON]/YYYY-MM-DD", "2026-01-05"), ("../YYYY-MM-DD", "2026-01-05"), ("[x]", "2026-01-05")] { assert_eq!(path("", f, d), None, "{f}"); }
+        // every day of a few years, there and back
+        for f in ["YYYY-MM/YYYY-MM-DD", "D MMMM YYYY dddd", "gggg-ww GGGG-WW YYYY-M-D"] {
+            let of = DayFormat::new("d", f);
+            for n in 19_700..21_600 { let d = Day::from_count(n); assert_eq!(of.path_of(d).and_then(|p| of.day_of(&p)), Some(d), "{f}"); }
+        }
+    }
+
+    #[test]
+    fn a_day_ends_at_local_midnight() {
+        let at = |h, m| crate::time::local_to_unix(2026, 1, 31, h, m) as u64;
+        assert_eq!((Day::at(at(0, 0)).to_string(), Day::at(at(23, 59)).to_string(), Day::at(at(23, 59) + 60).to_string()), ("2026-01-31".into(), "2026-01-31".into(), "2026-02-01".into()));
+        // the same moment where it is still the day before, and where it is the next one already
+        let noon = 1_767_614_400; // 2026-01-05T12:00:00Z
+        assert_eq!([-13, 0, 13].map(|h| Day::seen_from(noon, h * 3600).to_string()), ["2026-01-04", "2026-01-05", "2026-01-06"]);
+    }
+
+    #[test]
+    fn names_windows_takes() {
+        for n in ["Alpha", "v1.2", "a, b & c", "COM", "名字", ".x"] { assert!(takes_name(n), "{n}"); }
+        for n in ["", "a:b", "a?", "a/b", "a\\b", "CON", "nul.md", "a.", "a ", " a", "a\tb", &"x".repeat(251)] { assert!(!takes_name(n), "{n}"); }
     }
 
     #[test]

@@ -312,6 +312,16 @@ pub fn device_name(name: &str) -> bool {
         || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0')
 }
 
+/// A part of an attachment's name: what Windows doesn't take, and what a `[[…]]` would read as its end, a `-`.
+pub(crate) fn clean(s: &str) -> String { s.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '[' | ']' | '#' | '^') || c.is_control() { '-' } else { c }).collect() }
+
+/// `<note>-<stem>`, the vault's template, no longer than a file's name may be.
+pub(crate) fn attachment_stem(note: &str, stem: &str) -> String {
+    let mut s = format!("{}-{}", clean(note).trim(), clean(stem).trim()).trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
+    while s.len() > 200 { s.pop(); }
+    s.trim_end_matches(['.', ' ']).to_string()
+}
+
 const GITIGNORE_START: &str = "# >>> Quiet.md（自动生成，请勿修改这一段）";
 const GITIGNORE_END: &str = "# <<< Quiet.md";
 /// What a clone of the repository should leave alone (2.4); mostly older
