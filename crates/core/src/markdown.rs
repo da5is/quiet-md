@@ -1458,7 +1458,24 @@ const INTERNAL_FOLDERS: [&str; 6] = [".obsidian", ".trash", ".git", ".github", "
 /// `vault` by name. `hidden`: go into the dot-folders the first pass skips,
 /// an app's own ones aside. A file whose own name starts with `.` is not a
 /// picture anyone wrote, in either pass.
-fn walk_names(vault: &Path, hidden: bool) -> Names { scan_names(vault, hidden).0 }
+fn walk_names(vault: &Path, hidden: bool) -> Names { scan_names(vault, hidden, NAMES).0 }
+
+/// The files of `vault` that links can name, by path from its top: those `resolve_wiki` looks at
+/// first, then those in folders that start with `.`, for a name the first don't have. Whether it is
+/// all of them: a folder could not be read, or there are half a million.
+pub fn vault_files(vault: &Path) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, bool) {
+    let mut whole = true;
+    let mut of = |hidden| {
+        let (names, all) = scan_names(vault, hidden, 500_000);
+        whole &= all;
+        names.into_values().flatten().filter_map(|p| Some(p.strip_prefix(vault).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))).collect()
+    };
+    let (seen, hidden) = (of(false), of(true));
+    (seen, hidden, whole)
+}
+
+/// How many files and folders a walk for a click or a picture looks at.
+const NAMES: usize = 50_000;
 
 /// Clicked bare links need every candidate, not the shortest or a minute-old index.
 /// An incomplete walk cannot establish that a match is unique.
@@ -1470,7 +1487,7 @@ pub fn link_files(name: &str, vault: &Path, wiki: bool) -> Option<Vec<PathBuf>> 
         keys.push(format!("{}.md", crate::library_paths::file_name_for(name)).to_lowercase());
     }
     for hidden in [false, true] {
-        let (names, complete) = scan_names(vault, hidden);
+        let (names, complete) = scan_names(vault, hidden, NAMES);
         if !complete { return None }
         let mut paths: Vec<_> = keys.iter().filter_map(|k| names.get(k)).flatten().cloned().collect();
         if !paths.is_empty() {
@@ -1482,7 +1499,7 @@ pub fn link_files(name: &str, vault: &Path, wiki: bool) -> Option<Vec<PathBuf>> 
     Some(vec![])
 }
 
-fn scan_names(vault: &Path, hidden: bool) -> (Names, bool) {
+fn scan_names(vault: &Path, hidden: bool, most: usize) -> (Names, bool) {
     // `inside`: this folder sits below a hidden one, so what it holds is that
     // folder's content and is walked whatever its own name.
     let (mut out, mut stack, mut seen) = (Names::new(), vec![(vault.to_path_buf(), false)], 0);
@@ -1492,7 +1509,7 @@ fn scan_names(vault: &Path, hidden: bool) -> (Names, bool) {
         for e in rd {
             let Ok(e) = e else { complete = false; continue };
             seen += 1;
-            if seen > 50_000 { return (out, false); }
+            if seen > most { return (out, false); }
             let name = e.file_name().to_string_lossy().into_owned();
             let dotted = name.starts_with('.');
             let Ok(kind) = e.file_type() else { complete = false; continue };
@@ -1518,12 +1535,18 @@ fn group_line(b: &Block, span: (usize, usize)) -> bool {
 /// Give it its own editable row and source line. Ordinary single-paragraph spacing,
 /// lists, code, and gaps containing invisible link definitions stay as they were.
 fn file_blocks(body: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
-    let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
-    if blocks.len() < 4 || spans.len() != blocks.len() { return (blocks, spans) }
+    let (blocks, lines) = file_blocks_with_all_lines(body);
+    (blocks, lines.iter().map(|l| (l.from, l.to)).collect())
+}
+
+fn file_blocks_with_all_lines(body: &str) -> (Vec<Block>, Vec<crate::paste::Lines>) {
+    let (blocks, read) = crate::paste::markdown_to_blocks_with_all_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let spans: Vec<_> = read.iter().map(|l| (l.from, l.to)).collect();
+    if blocks.len() < 4 || spans.len() != blocks.len() { return (blocks, read) }
     let words = |i: usize| group_line(&blocks[i], spans[i]);
     let pair = |i: usize| spans[i].1 == spans[i + 1].0 && words(i) && words(i + 1);
     let mut gaps = (2..blocks.len() - 1).filter(|&i| spans[i - 1].1 < spans[i].0 && pair(i - 2) && pair(i)).peekable();
-    if gaps.peek().is_none() { return (blocks, spans) }
+    if gaps.peek().is_none() { return (blocks, read) }
     let norm = body.contains('\r').then(|| body.replace("\r\n", "\n").replace('\r', "\n"));
     let lines: Vec<_> = norm.as_deref().unwrap_or(body).split('\n').collect();
     let mut extra = vec![0; blocks.len()];
@@ -1538,10 +1561,10 @@ fn file_blocks(body: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
     }
     let mut out = Vec::with_capacity(blocks.len());
     let mut ranges = Vec::with_capacity(blocks.len());
-    for ((b, span), n) in blocks.into_iter().zip(spans).zip(extra) {
-        for line in span.0 - n..span.0 {
+    for ((b, span), n) in blocks.into_iter().zip(read).zip(extra) {
+        for line in span.from - n..span.from {
             out.push(Block::text(""));
-            ranges.push((line, line + 1));
+            ranges.push(crate::paste::Lines::at(line, line + 1));
         }
         out.push(b);
         ranges.push(span);
@@ -1593,17 +1616,23 @@ pub fn split_point(text: &str, min: usize) -> Option<usize> {
 /// title of its own), the body every line after the front matter. `base`:
 /// the folder of a file outside the library, which relative images resolve
 /// against.
-pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
+pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document { parse_file_with_lines(text, title, base).0 }
+
+/// `parse_file`, and the lines of the file (from 0, its front matter's counted) each block was read from.
+pub fn parse_file_with_lines(text: &str, title: &str, base: Option<&Path>) -> (Document, Vec<crate::paste::Lines>) {
     let text = text.trim_start_matches('\u{feff}');
     let (front, body) = front_matter(text);
-    let mut blocks = file_blocks(body).0;
+    let (mut blocks, mut lines) = file_blocks_with_all_lines(body);
+    let above = front.matches('\n').count();
+    if above > 0 { lines = lines.into_iter().map(|l| l.down(above)).collect(); }
     if let Some(dir) = base {
         resolve_images(&mut blocks, dir);
     }
     if blocks.is_empty() {
         blocks.push(Block::text(""));
+        lines.push(crate::paste::Lines::at(above, above + 1));
     }
-    Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: Some(front_yaml(front).to_string()), comments: vec![] }
+    (Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: Some(front_yaml(front).to_string()), comments: vec![] }, lines)
 }
 
 /// `doc` written back as a Markdown file, after the file's `front` matter.

@@ -70,7 +70,7 @@ fn browsing_a_vault_adds_and_changes_nothing() {
         assert!(s.warnings.is_empty(), "{:?}", s.warnings);
         let list = s.list();
         let found: Vec<&str> = list.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.meta.rel.as_str()).collect();
-        assert_eq!(found.iter().filter(|r| r.ends_with(".md")).count(), 12, "{found:?}");
+        assert_eq!(found.iter().filter(|r| r.ends_with(".md")).count(), 16, "{found:?}");
         assert!(!found.iter().any(|r| r.contains(".github") || r.contains(".trash") || r.contains(".obsidian")), "{found:?}");
         assert!(list.iter().any(|e| e.body.contains("Kick-off")) && !list.iter().any(|e| e.body.contains("Instructions for a tool") || e.body.contains("Obsidian put this away")));
         let hits = |q: &str| list.iter().filter(|e| fdl_core::search::has_all(&e.body, &e.body.to_lowercase(), q, Default::default())).count();

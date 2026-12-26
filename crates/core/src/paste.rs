@@ -1613,6 +1613,27 @@ impl Drop for FileRules { fn drop(&mut self) { FILE.with(|f| f.set(self.0)) } }
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
 pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(usize, usize)>) {
+    let (blocks, lines) = markdown_to_blocks_with_all_lines(text, off);
+    (blocks, lines.iter().map(|l| (l.from, l.to)).collect())
+}
+
+/// The lines (`[from, to)`) a block was read from, and its children's, in their order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lines { pub from: usize, pub to: usize, pub kids: Vec<Lines> }
+
+impl Lines {
+    pub fn at(from: usize, to: usize) -> Lines { Lines { from, to, kids: vec![] } }
+    /// `by` lines further down.
+    pub fn down(mut self, by: usize) -> Lines {
+        self.from += by;
+        self.to += by;
+        self.kids = self.kids.into_iter().map(|k| k.down(by)).collect();
+        self
+    }
+}
+
+/// `markdown_to_blocks_with_lines`, the lines of nested blocks too (a list's items, what a quote holds).
+pub fn markdown_to_blocks_with_all_lines(text: &str, off: Off) -> (Vec<Block>, Vec<Lines>) {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let mut spans = vec![];
@@ -1854,15 +1875,17 @@ fn item_todo(s: &str) -> Option<(bool, &str)> {
     todo_prefix(s).or_else(|| match s.trim_end() { "[ ]" => Some((false, "")), "[x]" | "[X]" => Some((true, "")), _ => None })
 }
 
-fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
+fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<Lines>>) -> Vec<Block> {
     let mut out: Vec<Block> = vec![];
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
     let mut last_list = false;
     // Each pass adds at most one block: (blocks, line) when the pass began.
     let mut mark = (0, 0);
+    // The lines of what the block it added holds.
+    let mut kids: Vec<Lines> = vec![];
     loop {
-        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 { s.push((mark.1, i)); }
+        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 { s.push(Lines { from: mark.1, to: i.min(lines.len()), kids: std::mem::take(&mut kids) }); }
         mark = (out.len(), i);
         if i >= lines.len() { break; }
         let line = lines[i];
@@ -1959,6 +1982,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     j += n;
                 }
             }
+            let below = j;
             while j < lines.len() {
                 let l = lines[j];
                 if l.trim().is_empty() {
@@ -2007,7 +2031,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 None => vec![],
             };
             children.extend(lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))));
-            children.extend(md_blocks(&sub, off, None));
+            let mut inner = spans.is_some().then(Vec::new);
+            children.extend(md_blocks(&sub, off, inner.as_mut()));
+            if let Some(inner) = inner {
+                kids.extend(sole.is_some().then(|| Lines::at(i, i + 1)).into_iter().chain((i + 1..below).map(|l| Lines::at(l, l + 1))).chain(inner.into_iter().map(|l| l.down(below))));
+            }
             // (the picture is the item's content, not words: the item keeps none of its own)
             let words = if sole.is_some() { "" } else { text.trim() };
             out.push(Block::new(kind, md_inline(words)).with_children(children));
@@ -2043,6 +2071,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         if quote_line(body).is_some() && !off.quote {
             let mut sub = vec![];
+            let start = i;
             while i < lines.len() {
                 let Some(r) = quote_line(lines[i].trim()) else {
                     // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
@@ -2058,11 +2087,13 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 i += 1;
             }
             // In a Markdown file edited as itself too: the callout keeps its `[!type]` (`md`) to be written back.
-            if let Some(b) = md_callout(&sub, off) { out.push(b); continue; }
+            let mut inner = spans.is_some().then(Vec::new);
+            if let Some(b) = md_callout(&sub, off, inner.as_mut()) { out.push(b); kids = inner.unwrap_or_default().into_iter().map(|l| l.down(start)).collect(); continue; }
             // A file's `> >` is a quote in the quote (a paste's stays words).
-            let kids = md_blocks(&sub, Off { quote: !off.file, ..off }, None);
-            if !kids.is_empty() {
-                out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
+            let held = md_blocks(&sub, Off { quote: !off.file, ..off }, inner.as_mut());
+            if !held.is_empty() {
+                out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(held));
+                kids = inner.unwrap_or_default().into_iter().map(|l| l.down(start)).collect();
             }
             continue;
         }
@@ -2313,7 +2344,7 @@ fn html_alert(n: &Handle, ctx: &Ctx) -> Option<Block> {
     Some(Block::new(kind, RichText::default()).with_children(kids))
 }
 
-fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
+fn md_callout(lines: &[&str], off: Off, spans: Option<&mut Vec<Lines>>) -> Option<Block> {
     let first = lines.first()?.trim_start();
     let (emoji, hue, title, rest, md) = if let Some(r) = first.strip_prefix("[!") {
         let (ty, after) = r.split_once(']')?;
@@ -2331,7 +2362,12 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
         rest[0] = body;
         (e.to_string(), "orange", None, rest, None)
     };
-    let mut kids = md_blocks(&rest, Off { quote: !off.file, ..off }, None);
+    let mut inner = spans.is_some().then(Vec::new);
+    let mut kids = md_blocks(&rest, Off { quote: !off.file, ..off }, inner.as_mut());
+    if let Some(s) = spans {
+        s.extend(title.is_some().then(|| Lines::at(0, 1)).into_iter().chain(inner.unwrap_or_default().into_iter().map(|l| l.down(lines.len() - rest.len()))));
+        if s.is_empty() { s.push(Lines::at(0, 1)); }
+    }
     if let Some(t) = title {
         let mut t = md_inline(&t);
         let n = t.len();

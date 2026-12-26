@@ -66,6 +66,7 @@ pub mod paste;
 pub mod picture;
 pub mod remote;
 pub mod search;
+pub mod sections;
 pub mod shown;
 pub mod siyuan;
 pub mod spacing;
