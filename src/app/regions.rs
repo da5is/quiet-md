@@ -41,6 +41,8 @@ impl Workspace {
 
     /// F6 / ⇧F6.
     pub(crate) fn focus_part(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // what is sent to a page comes after its text, within the page's part
+        if self.view == View::Doc && let Some(ed) = self.editor.clone() && ed.update(cx, |e, cx| e.step_topic(forward, window, cx)) { return }
         let Some(to) = next_part(&self.parts_shown(), self.part_at(window, cx), forward) else { return };
         self.enter_part(to, window, cx);
     }

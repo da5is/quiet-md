@@ -169,6 +169,8 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `activate` | Make the window key. This takes focus. Avoid it in scripts on the user's machine. |
 | `quit` | Quit. `run.py` appends this automatically. |
 
+On Linux the pointer steps (`move`, `click`, `down`, `dragto`, `up`) go to GPUI as events, so scripts run under `Xvfb`; `clicktext` also finds text in a section on a vault's topic page. `shot` needs a renderer that reads its frames back, which Linux's does not: take the X screen instead (`FDL_NOPARK=1` and `scrot`).
+
 ### Environment variables
 
 - `FDL_SHOTS` sets the screenshot directory (set by `run.py`).

@@ -21,6 +21,8 @@ pub enum LinkTo {
     Doc(String),
     /// A 反向引用 line: that page at its nth block.
     DocAt(String, usize),
+    /// A section on a topic page: the page it is in, there.
+    Scope(String, Box<fdl_core::sections::ScopeKey>),
     /// A link in the text: relative, `[[wiki]]`, a path, a page's own `quietmd://`.
     Url(String),
 }
@@ -38,6 +40,7 @@ impl LinkTo {
         use super::view::EditorEvent as E;
         match self {
             LinkTo::Doc(id) => E::OpenDoc(id.clone(), how),
+            LinkTo::Scope(id, key) => E::OpenScope(id.clone(), key.clone(), how),
             LinkTo::DocAt(id, n) => E::OpenDocAt(id.clone(), *n, how),
             LinkTo::Url(u) if u.starts_with("quiet-wiki:") || crate::paste::relative_link(u) => E::OpenRelative(u.clone(), how),
             LinkTo::Url(u) => E::FollowLink(u.clone(), how),
@@ -643,6 +646,9 @@ impl Editor {
         {
             if let Some(tag) = url.strip_prefix(TAG_CLICK) {
                 cx.emit(super::view::EditorEvent::Search(format!("tag:{tag}")));
+            } else if url.starts_with('#') && self.flow.is_some() {
+                // (a heading of the page the section is in)
+                cx.emit(super::view::EditorEvent::OpenRelative(url, self.link_ui.click_in));
             } else if url.starts_with('#') {
             // `#heading`: a heading of this page, reached like the outline does.
                 match crate::markdown::find_heading(&self.core.doc, &url) {

@@ -100,7 +100,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         window.refresh();
                         window.draw(cx).clear(cx);
                         let ws = crate::app::ws_in(&root, cx).ok()?;
-                        ws.read(cx).editor.as_ref()?.read(cx).text_probe(&needle)
+                        ws.read(cx).editor.as_ref()?.read(cx).text_probe(&needle, cx)
                     }).ok().flatten();
                     match at {
                         Some(b) => {
@@ -866,7 +866,7 @@ fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
 
 fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
     match cmd {
-        "move" | "dragto" | "dragby" if cfg!(any(windows, target_os = "ios", target_os = "android")) || BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
+        "move" | "dragto" | "dragby" if cfg!(not(target_os = "macos")) || BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
             let n = nums(rest);
             if n.len() >= 2 {
                 let (x, y) = match cmd {
@@ -878,8 +878,8 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button, modifiers: Modifiers::default() }), cx);
             }
         }
-        // dispatched as GPUI events where there is no native pointer to drive (a phone: a tap)
-        #[cfg(any(windows, target_os = "ios", target_os = "android"))]
+        // dispatched as GPUI events where there is no native pointer to drive (a phone: a tap; Linux: a headless X server's)
+        #[cfg(not(target_os = "macos"))]
         "click" | "down" | "up" => {
             let n = nums(rest);
             if n.len() >= 2 {

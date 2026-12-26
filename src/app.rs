@@ -1372,6 +1372,9 @@ impl Workspace {
             EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
             EditorEvent::OpenDoc(id, how) => { this.open_in(id, *how, window, cx); }
             EditorEvent::OpenDocAt(id, ordinal, how) => this.open_at(id, *ordinal, *how, window, cx),
+            EditorEvent::OpenRelativeFrom(from, url, how) => this.open_relative_from(from, url, *how, window, cx),
+            EditorEvent::OpenScope(id, key, how) => this.open_scope(id, key, *how, window, cx),
+            EditorEvent::ShowMore(_) => {}
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
             EditorEvent::FocusEscape => cx.defer_in(window, |w, window, cx| w.leave_focus(window, cx)),
@@ -2423,6 +2426,16 @@ impl Workspace {
             if let Some(b) = target {
                 e.scroll_to_block(b, cx);
             }
+        });
+    }
+
+    /// A section on a topic page (`editor::topic`): its page, scrolled to it; to where it was when it can't be told any more.
+    fn open_scope(&mut self, id: &str, key: &fdl_core::sections::ScopeKey, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open_in(id, how, window, cx) { return }
+        let Some(ed) = self.editor.clone().filter(|_| self.current.as_deref() == Some(id)) else { return };
+        ed.update(cx, |e, cx| if let fdl_core::sections::Found::One(at) = fdl_core::sections::find(&e.core.doc, key) && let Some(b) = at.blocks(&e.core.doc).and_then(|b| b.first()).map(|b| b.id) {
+            e.restore_top = None;
+            e.scroll_to_block(b, cx);
         });
     }
 

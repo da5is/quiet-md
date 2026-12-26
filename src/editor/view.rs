@@ -68,6 +68,12 @@ pub enum EditorEvent {
     NoteSaved(Box<crate::table::NoteSaved>),
     /// A pick on a cloud sync conflict bar: the record it settles and what to keep.
     CloudPick(std::path::PathBuf, crate::editor::conflict_bar::Keep),
+    /// A relative link or a `[[wiki link]]` in a section shown on a topic page: from page `.0`, which it is in.
+    OpenRelativeFrom(String, String, crate::shell::OpenIn),
+    /// A section on a topic page: page `.0`, at that section.
+    OpenScope(String, Box<fdl_core::sections::ScopeKey>, crate::shell::OpenIn),
+    /// What a section shown leaves out (`topic_list::More`) was asked for.
+    ShowMore(u64),
 }
 
 /// A child page shown by 子页面列表 blocks.
@@ -205,6 +211,8 @@ pub struct Editor {
     pub(super) item_keys: Vec<u64>,
     /// Everything `item_keys` was built from, hashed (`sync_items`).
     pub(super) items_key: Option<u64>,
+    /// How many of `items`, the last ones, are `topic`'s.
+    pub(super) items_topic: usize,
     /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
     /// listed at: typing then hashes only the rows it typed in (`sync_items`).
     pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
@@ -415,6 +423,12 @@ pub struct Editor {
     pub(super) embeds: super::embed::EmbedUi,
     /// A 嵌入's preview (embed.rs): a page shown inside another, whose own previews are cards.
     pub embedded: bool,
+    /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
+    pub(super) flow: Option<super::topic::Flow>,
+    /// What is sent to this page, under its text: a page of an Obsidian vault only (topic.rs).
+    pub(super) topic: Option<Box<super::topic::Pane>>,
+    /// The library `topic` was last asked for (`sync_topic`).
+    pub(super) topic_seen: Option<(String, (u64, u64))>,
     /// Passages of this page attached to an agent's context, ⌘-selected in its panel (agent_note.rs).
     pub attached: Vec<Selection>,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
@@ -697,6 +711,7 @@ impl Editor {
             grids_across: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
+            items_topic: 0,
             item_keys: vec![],
             items_key: None,
             items_base: (None, vec![]),
@@ -840,6 +855,9 @@ impl Editor {
             datatables: Default::default(),
             embeds: Default::default(),
             embedded: false,
+            flow: None,
+            topic: None,
+            topic_seen: None,
             attached: vec![],
             table_file: false,
             html_file: None,
@@ -2689,7 +2707,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
-        if self.drop_brush(cx) { return }
+        if self.drop_brush(cx) || self.close_topic_menu(window, cx) { return }
         if self.mention.is_some() {
             self.mention = None;
         } else if self.slash.is_some() || self.menu.is_some() {
@@ -3393,6 +3411,11 @@ impl Editor {
             .on_action(guard(cx, Self::on_align_justify))
             .on_action(guard(cx, Self::on_move_block_up))
             .on_action(guard(cx, Self::on_move_block_down))
+    }
+
+    /// The actions of a section shown in another page: what a reader does in it, the rest is that page's.
+    pub(super) fn register_reading(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        d.on_action(guard(cx, Self::on_select_all)).on_action(guard(cx, Self::on_copy)).on_action(guard(cx, Self::on_copy_markdown))
     }
 
     // ---- mouse

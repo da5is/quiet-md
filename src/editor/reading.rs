@@ -21,6 +21,11 @@ impl Editor {
         let t = if let Some(path) = self.html_file.clone() {
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("HTML 文件只能阅读", "HTML files are read-only"))
                 .action(crate::l10n::tr("在浏览器中打开", "Open in Browser"), move |_, cx| cx.open_with_system(&path))
+        } else if self.flow.is_some() {
+            let me = cx.entity().downgrade();
+            crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("这里只能阅读", "Read-only here"))
+                .description(crate::l10n::tr("在它所在的笔记里编辑", "Edit it in the note it is in"))
+                .action(crate::l10n::tr("打开笔记", "Open Note"), move |_, cx| { let _ = me.update(cx, |e, cx| cx.emit(EditorEvent::OpenDoc(e.doc_id.clone(), crate::shell::OpenIn::Here))); })
         } else if self.locked {
             let me = cx.entity().downgrade();
             crate::design::Toast::new(ToastKind::Info, crate::l10n::tr("已锁定", "Locked"))

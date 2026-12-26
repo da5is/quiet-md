@@ -161,9 +161,8 @@ impl Workspace {
     }
 
     /// A bare name from another library: resolve at click time without rewriting the note.
-    fn open_named_file(&mut self, name: String, wiki: bool, anchor: String, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_named_file(&mut self, source: PathBuf, name: String, wiki: bool, anchor: String, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
-        let Some(source) = self.store.file_path(&id) else { return };
         let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
         let scan = cx.background_spawn(async move {
             let files = crate::markdown::link_files(&name, &vault, wiki);
@@ -200,16 +199,21 @@ impl Workspace {
     /// here; any other file opens in its app, a folder in the system's file
     /// manager, and a file that would run a program asks first (`external_link`).
     pub(crate) fn open_relative(&mut self, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.current.as_deref().and_then(|id| self.store.file_path(id)) else { return };
         // A move may have just rewritten the link on disk.
         let url = &self.follow_moved_links(cx).and_then(|m| m.get(url).cloned()).unwrap_or_else(|| url.to_string());
+        if let Some(id) = self.current.clone() { self.open_relative_from(&id, url, how, window, cx) }
+    }
+
+    /// `open_relative` of a link in page `from`, which may be shown inside the page in front (`editor::topic`).
+    pub(crate) fn open_relative_from(&mut self, from: &str, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.store.file_path(from) else { return };
         let bare = |name: &str| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
         let wiki = url.strip_prefix("quiet-wiki:");
         let (path, anchor) = match wiki {
             // `[[page]]`, looked up across the vault the way Obsidian does.
             Some(raw) => {
                 let (name, anchor) = crate::markdown::wiki_parts(raw);
-                if bare(name) { return self.open_named_file(name.into(), true, anchor.into(), how, window, cx) }
+                if bare(name) { return self.open_named_file(source, name.into(), true, anchor.into(), how, window, cx) }
                 let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
                 let found = crate::markdown::resolve_wiki(name, &source, &vault);
                 (found.unwrap_or_default(), anchor.to_string())
@@ -220,7 +224,7 @@ impl Workspace {
                 let Some(dir) = source.parent() else { return };
                 let path = if name.is_empty() { source.clone() } else { dir.join(&name) };
                 let anchor = fdl_core::paths::percent_decode(anchor);
-                if bare(&name) && !path.fs_exists() { return self.open_named_file(name, false, anchor, how, window, cx) }
+                if bare(&name) && !path.fs_exists() { return self.open_named_file(source, name, false, anchor, how, window, cx) }
                 (path, anchor)
             }
         };

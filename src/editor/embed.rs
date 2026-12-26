@@ -60,6 +60,11 @@ fn page_icon(emoji: &Option<String>, board: bool, size: f32) -> AnyElement {
     }
 }
 
+impl EmbedUi {
+    /// The pages `![[name]]`s mean, worked out on another thread already (a section on a topic page).
+    pub(super) fn know(&mut self, wiki: &HashMap<String, Option<String>>) { self.wiki.clone_from(wiki); self.seen = None; }
+}
+
 impl Editor {
     /// The library page block `id` shows.
     pub(super) fn embed_doc(&self, b: &Block) -> Option<String> {

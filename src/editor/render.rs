@@ -219,6 +219,8 @@ pub(super) enum Item {
     Block { path: Vec<usize>, gap: f32 },
     /// The click area below the last block.
     Below,
+    /// Row n of what is sent to the page (topic.rs), after all of the page's own.
+    Topic(usize),
 }
 
 /// What to bring into view once the frame is laid out.
@@ -1502,6 +1504,8 @@ impl Editor {
         let mut keys = vec![h.finish()];
         // The space below the last block changes with 打字机模式 and the page's height.
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
+        // What is sent to the page comes after its own rows, which are listed without it.
+        self.items.truncate(self.items.len() - std::mem::take(&mut self.items_topic));
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
         // Snapshot before rendering any row: the list lends its state mutably during layout.
@@ -1520,9 +1524,10 @@ impl Editor {
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
-        (self.core.generation, seed, keys[0], links, &nonces).hash(&mut fh);
+        (self.core.generation, seed, keys[0], links, &nonces, self.topic_generation()).hash(&mut fh);
         let frame_key = fh.finish();
         if self.items_key == Some(frame_key) {
+            self.list_topic_rows();
             self.settle_cat_items(None);
             return;
         }
@@ -1566,6 +1571,9 @@ impl Editor {
             }
         }
 
+        let own = keys.len();
+        keys.extend(self.topic_row_keys(seed));
+        let kept = self.topic_top();
         let old = &self.item_keys;
         let pre = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
         if pre < old.len() || old.len() != keys.len() {
@@ -1587,13 +1595,13 @@ impl Editor {
         // 阅读位置: the document reopens where it was left. Applied here, after
         // the rows are known, because the item count is what `scroll_to` clamps
         // against.
-        if let Some((ix, y)) = self.restore_top.take()
-            && ix < keys.len()
-        {
-            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(y) });
-        }
+        if let Some((ix, y)) = self.restore_top.take() {
+            // (left among what is sent to it, which is on its way)
+            if ix < keys.len() { self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(y) }); } else if self.topic_waits() { self.restore_top = Some((ix, y)); }
+        } else if let Some((ix, y)) = kept.and_then(|k| self.topic_put_back(k)) { self.list.scroll_to(ListOffset { item_ix: own + ix, offset_in_item: y }); }
         self.items = items;
         self.item_keys = keys;
+        self.list_topic_rows();
         self.settle_cat_items(spliced);
     }
 
@@ -1610,8 +1618,9 @@ impl Editor {
         super::grid::item_containing(&self.items, &self.core.doc.blocks, id)
     }
 
-    fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
+        if let Item::Topic(n) = item { return self.topic_row(n, window, cx) }
         self.tables.row_at(ix);
         if let Item::Block { path, .. } = &item {
             let mut list = self.core.doc.blocks.as_slice();
@@ -1770,10 +1779,11 @@ impl Editor {
                 .id("below")
                 .w_full()
                 .children(self.page_comments(window, cx))
-                .children(self.refs_list(window, cx).filter(|_| !self.embedded))
-                .child(div().h(px(self.below_h)).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
+                .children(self.refs_list(window, cx).filter(|_| !self.embedded && self.topic.is_none()))
+                .child(div().h(px(if self.topic.is_some() { super::topic::GAP } else { self.below_h })).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
+            Item::Topic(_) => div().into_any_element(),
         };
         let targets = r.targets.into_inner();
         self.handle_targets.extend(targets);
@@ -1909,7 +1919,7 @@ impl Editor {
     /// devtools `clicktext`: where `needle` is drawn in the page (window coordinates), as last laid
     /// out; `@<title>` an @文档 so titled.
     #[cfg(feature = "devtools")]
-    pub fn text_probe(&self, needle: &str) -> Option<Bounds<Pixels>> {
+    pub fn text_probe(&self, needle: &str, cx: &App) -> Option<Bounds<Pixels>> {
         let cache = self.cache.borrow();
         for u in self.core.units() {
             let (Some(l), Some(t)) = (cache.get(&u.id), self.core.text_of(u.id)) else { continue };
@@ -1920,7 +1930,8 @@ impl Editor {
             };
             if let Some(r) = range && let Some(b) = l.rects_for(r).into_iter().next() { return Some(b) }
         }
-        None
+        // or in a section shown under it
+        self.topic_probe(needle, cx)
     }
 
     /// devtools `sel`: the caret's unit (in document order), offset, x and y on the page, the
@@ -2165,7 +2176,7 @@ impl Editor {
             });
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
-        self.update_catalogue(window, cx);
+        if let Some(w) = self.flow.as_ref().map(|f| f.width) { self.layout = super::catalogue::PageLayout { content: w, ..Default::default() } } else { self.update_catalogue(window, cx); }
         let catalogue = self.render_catalogue(window, cx);
         // Reads last frame's bar segments.
         self.table_autoscroll(window);
@@ -2198,6 +2209,7 @@ impl Editor {
         if (!focused || (self.which_key.2 && !active)) && (self.which_key.0 || self.which_key.1.is_some()) { self.which_key.0 = false; self.which_key.1 = None; }
         self.which_key.2 = active;
         self.touch_frame(focused, window, cx);
+        self.sync_topic(window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.sync_lit(window);
@@ -2216,6 +2228,8 @@ impl Editor {
         // Filled in as the list renders its visible items.
         self.handle_targets.clear();
 
+        let flow = self.flow.is_some().then(|| self.flow_column(window, cx));
+        let topic_layer = self.topic_layer(window, cx);
         let entity = cx.entity();
         let focus = self.focus.clone();
         let dragging = self.dragging;
@@ -2423,7 +2437,7 @@ impl Editor {
                     if ed.update_active() {
                         cx.spawn(async |this, cx| this.update(cx, |_, cx| cx.notify())).detach();
                     }
-                    ed.apply_reveal(window);
+                    if ed.flow.is_none() { ed.apply_reveal(window); }
                 });
             },
         )
@@ -2432,17 +2446,19 @@ impl Editor {
         .left_0()
         .size_full();
 
+        let whole = flow.is_none();
         let root = div()
             .key_context(if read_only { "EditorRO" } else if vim_keys { "EditorVim" } else { "Editor" })
             .on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
                 if ed.read_only {
-                    if ed.focus.is_focused(window) { ed.read_only_key(ev, cx); }
+                    if ed.focus.is_focused(window) && ed.flow.is_none() { ed.read_only_key(ev, cx); }
                 } else if ed.html_focus.is_none() {
                     ed.handle_vim_key(ev, window, cx);
                 }
             }))
             .track_focus(&self.focus)
-            .size_full()
+            .w_full()
+            .when(whole, |d| d.h_full())
             .relative()
             // No fill of its own: the note panel behind it is white and rounded.
             .font_family(theme::ui_family())
@@ -2469,7 +2485,7 @@ impl Editor {
         let selection = if window.is_a11y_active() && focused && active {
             self.accessible_selection()
         } else { None };
-        self.register_actions(root, cx)
+        if whole { self.register_actions(root, cx) } else { self.register_reading(root, cx) }
             .id("editor-document")
             .role(accesskit::Role::MultilineTextInput)
             .a11y_synthetic_children(move |tree| {
@@ -2478,7 +2494,8 @@ impl Editor {
             .child(
                 div()
                     .id("editor-page")
-                    .size_full()
+                    .w_full()
+                    .when(whole, |d| d.h_full())
                     // The note's own labels (list numbers, captions) keep the
                     // platform face; the menus over it follow 界面字体.
                     .font_family(theme::DOC_UI_FONT)
@@ -2495,11 +2512,12 @@ impl Editor {
                     .on_hover(cx.listener(|ed, on: &bool, window, cx| if !*on { ed.hover_left(window.mouse_position(), cx) }))
                     .on_drag_move(cx.listener(Self::file_drag_move))
                     .on_drop(cx.listener(Self::drop_files))
-                    .child(list(self.list.clone(), cx.processor(Self::render_item)).size_full()),
+                    .map(|d| match flow { Some(col) => d.child(col), None => d.child(list(self.list.clone(), cx.processor(Self::render_item)).size_full()) }),
             )
             // the page's scrollbar over the 评论 pane's right edge, at the window's (飞书)
             .children(comments)
-            .child(self.page_scrollbar())
+            .when(whole, |d| d.child(self.page_scrollbar()))
+            .children(topic_layer)
             .children(file_line)
             .children(catalogue)
             .children(overlays)

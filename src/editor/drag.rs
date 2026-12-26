@@ -147,7 +147,7 @@ fn rows_before(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p,
-        Item::Below => false,
+        Item::Below | Item::Topic(_) => false,
     })
 }
 
@@ -156,7 +156,7 @@ fn rows_after(items: &[Item], p: &[usize]) -> usize {
     items.partition_point(|it| match it {
         Item::Header => true,
         Item::Block { path, .. } => path.as_slice() < p || path.starts_with(p),
-        Item::Below => false,
+        Item::Below | Item::Topic(_) => false,
     })
 }
 

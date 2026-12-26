@@ -47,6 +47,7 @@ pub mod table;
 mod table_rows;
 pub use fdl_core::editor::table_ops;
 mod toc;
+pub(crate) mod topic;
 pub(crate) mod touch;
 pub mod view;
 
