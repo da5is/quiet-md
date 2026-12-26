@@ -162,7 +162,7 @@ impl SaveJob {
                     *near = Some(n);
                     return crate::markdown::Export { text, ..Default::default() };
                 }
-                let out = crate::markdown::write_file_with(doc, front, opts);
+                let out = crate::markdown::write_edited(doc, front, opts);
                 // (a byte order mark is put back outside: the text read next is never this one)
                 if out.text.len() >= NEAR_BYTES && out.files.is_empty() && !disk.starts_with('\u{feff}') { *near = Near::of(&out.text, doc); }
                 out

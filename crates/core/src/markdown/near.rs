@@ -69,7 +69,7 @@ impl Near {
         Some(Near { cuts, text: hash(text), blank: has_blank(text) })
     }
 
-    /// `write_file_with(doc, front, opts)` for a page changed as `since` says since it was written as
+    /// `write_edited(doc, front, opts)` for a page changed as `since` says since it was written as
     /// `opts.original`: the text, and its own cuts for the next.
     pub fn write(self, since: &Since, doc: &Document, front: &str, opts: &Options) -> Option<(String, Near)> {
         let was = opts.original?;
@@ -95,7 +95,7 @@ impl Near {
         let (b1, t1) = last.map_or((new.len(), was.len()), |i| (moved(self.cuts[i].0), self.cuts[i].1));
         let part = Document { title: doc.title.clone(), icon: None, cover: None, blocks: new.get(b0..b1)?.to_vec(), props: None, comments: vec![] };
         let old = &was[t0..t1];
-        let out = write_file_with(&part, if first.is_none() { front } else { "" }, &Options { original: Some(old), ..*opts });
+        let out = write_edited(&part, if first.is_none() { front } else { "" }, &Options { original: Some(old), ..*opts });
         // (files to copy beside it are the whole save's to name)
         if !out.files.is_empty() { return None }
         let out = out.text;

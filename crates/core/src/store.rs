@@ -486,7 +486,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 15;
+const PARSED_CACHE: u32 = 16;
 
 /// What `list` parsed, by id: (the file's modified time and length then, what it said).
 type ParsedMap = HashMap<String, (web_time::SystemTime, u64, Parsed)>;
@@ -2548,7 +2548,7 @@ impl Store {
         let (doc, disk, top, file, slot, id) = (doc.clone(), disk.to_string(), self.top_dir.clone(), self.path(id), self.reads_as.clone(), id.to_string());
         Some(move || {
             let mention = |to: &str| mentions.get(to).cloned();
-            let (text, files) = markdown_text(&doc, Some(&disk), &MdWrite { top: &top, file: &file, base: None, name: None, copied: copied.as_ref(), mentions: Some(&mention) });
+            let (text, files) = markdown_text_edited(&doc, Some(&disk), &MdWrite { top: &top, file: &file, base: None, name: None, copied: copied.as_ref(), mentions: Some(&mention) });
             // (pictures to copy beside it: the window's save does that)
             if !files.is_empty() { return }
             let r = ReadsAs { disk: text_hash(&disk), text: std::sync::Arc::new(text), links, mentions, copied };
@@ -2677,6 +2677,11 @@ pub(super) fn markdown_text(doc: &Document, disk: Option<&str>, w: &MdWrite) -> 
     markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| crate::markdown::write_file_with(doc, front, opts))
 }
 
+/// `markdown_text` of a page saved over its file: in an Obsidian vault only the lines of what changed (`markdown::write_edited`).
+fn markdown_text_edited(doc: &Document, disk: Option<&str>, w: &MdWrite) -> (String, Vec<(PathBuf, String)>) {
+    markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| crate::markdown::write_edited(doc, front, opts))
+}
+
 /// `markdown_text` with only the lines of what changed written, where that says it (`markdown::write_narrow`).
 fn markdown_text_narrow(doc: &Document, disk: Option<&str>, w: &MdWrite) -> (String, Vec<(PathBuf, String)>) {
     markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| {
@@ -2734,7 +2739,7 @@ impl Store {
             .map(|m| format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
         let file = self.path(id);
-        let write = if self.writes_narrow() { markdown_text_narrow } else { markdown_text };
+        let write = if self.writes_narrow() { markdown_text_narrow } else { markdown_text_edited };
         write(doc, disk, &MdWrite { top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
     }
     /// Take the library's write lock and adopt what other copies wrote since
@@ -6908,7 +6913,7 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (15, "fc35c9f1a4a2346ceea494c8");
+        const DIGEST: (u32, &str) = (16, "a0caa29ea5788a104bb924df");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();
