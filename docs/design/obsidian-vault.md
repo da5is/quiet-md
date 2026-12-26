@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0 to 4 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 to 5 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -348,23 +348,54 @@ Everything put in a Markdown page of a vault goes one way (`src/editor/attach.rs
 - What still comes in another way (pictures of a pasted web page, those pasted from another page) waits in app data and is copied to the same folder under the same names when the page is saved. No `<note>.assets/` or `.assets/` is made in a vault.
 - `pages/attachments/` is read, never written to or tidied.
 
-**How files show.** A line that is only `![[file.docx]]` is a card with the file's kind, name (or alias) and size; a click opens it in its own app, an `.html` too. A picture is a picture. Among words, `![[file.docx]]` reads as a link. A file that isn't there is said to be missing; a name several files have says so and asks on the click. Two pictures of one name don't ask: the page's folder, then the attachments folder has it, as before. The words stay in the document as they are, so the page is written back byte for byte.
+**How files show.** A line that is only `![[file.docx]]`, or a list item, task or numbered item that is only that, is a card with the file's kind, name (or alias) and size; a click opens it in its own app, an `.html` too. A picture is a picture. In a list the card is on the item's own line, beside its mark; what is under the item stays under it. Among words, `![[file.docx]]` reads as a link. A file that isn't there is said to be missing; a name several files have says so and asks on the click. Two pictures of one name don't ask: the page's folder, then the attachments folder has it, as before. The words stay in the document as they are, so the page is written back byte for byte.
 
 ### 6.4 Lint
 
-Two of the configured rules contradict the vault's own guardrails:
+What Obsidian's Linter does on a save, kept from doing what this vault's guardrails forbid (decision D2). The rules are a pure function of a note's text (`fdl_core::lint`), so the app, `quiet lint` and the tests use the same.
 
-- `file-name-heading` would add an H1 to every empty topic file.
-- `header-increment` changes heading levels, which changes what a section contains.
+**When.**
 
-Proposed (decision D2):
+| | What it lints | How |
+|---|---|---|
+| Ctrl+S | Lines edited here since the note was opened or last linted, and the blank lines next to them | At once, after the save. The caret stays on its character |
+| Autosave, quitting, leaving a page | Nothing | |
+| "Lint This Note" (the page's ⋯ menu, Edit menu) | The whole note | A preview first: each change with its rule, counts by rule, and headings that skip a level. Cancel or Apply |
+| `quiet lint PAGE` | The whole note | `--diff` (the default) and `--check` write nothing; `--apply` writes. One page at a time; there is no way to lint a folder |
 
-- Lint runs on an explicit save (Ctrl+S), not on the 500 ms autosave, which would move text under the caret.
-- It changes only blocks edited in this session. Linting a whole page is a separate command with a diff.
-- `file-name-heading` applies only to a new note that has content, never to an empty file.
-- `header-increment` reports and offers a previewed fix. It never applies itself.
-- The other enabled rules apply as configured. None may touch front matter, code, comments, URLs' text, block ids, task marks or indentation.
-- A lint is one undo step. A result whose routes differ from before is rejected.
+The library knows which lines are edited: every save here compares the file's text before and after (`Store::follow_edits`). What another program writes moves those lines and adds none.
+
+**What must stay.** The text before and after is read again. The blocks must be the same, but for empty lines, and so must the routes (`sections::routes`); if not, nothing is changed and a message says so. The new H1 of a new note is the one block allowed to come. Never touched: front matter and the blank lines right under it, code, HTML blocks, `%%` and `<!-- -->` comments over any number of lines, equations, link definitions, links and embeds, tags, block ids, task marks, indents, Templater lines (`<% %>`), and what stands between the Linter's own `linter-disable` and `linter-enable` marks. Inline rules pass over a line indented by four spaces or more, which Obsidian takes for code.
+
+**The rules**, by the names the Linter gives them:
+
+| Rule | What it does here |
+|---|---|
+| `file-name-heading` | Only a note made in Quiet since it was started, with words and no H1 (a `===` title counts as one): its name, or for a daily note `YYYY-MM-DD`. Never an empty note, one still called untitled, one in the folder new notes go in, or one something is sent to |
+| `header-increment` | Reported only. "Also put right headings that skip a level" in the preview, and `--levels`, change them. A heading becomes at most one level deeper than the one it is under, so every section keeps what it held; the first one keeps its level, where the Linter would make it an H1 |
+| `heading-blank-lines` | A blank line over and under a top-level heading; only over it when the Linter's "bottom" is off. None is put between front matter and a heading, or before a line that is only a block id |
+| `empty-line-around-code-fences`, `-tables`, `-blockquotes`, `-horizontal-rules` | The same for top-level blocks. Not between words and a `---` right under them (a heading to Obsidian), nor between a table or a quote and words right under it (one of its rows, or part of it) |
+| `consecutive-blank-lines` | One blank line where there were more; not over a line that is only a block id |
+| `unordered-list-style` | The mark the note uses most, or the one configured. A list of which only part may change keeps its own mark, as a second mark would make it two lists. Two lists that only their marks and a blank line tell apart stay as they are |
+| `ordered-list-style` | `.` or `)` likewise. Numbers count on from the first, which stays as written, or are all alike where most lists of the note are. A number does not change where its width would move what is set in under it |
+| `emphasis-style`, `strong-style` | The mark the note uses most, or the one configured. Not where the other mark is inside or beside it, or where `_` would stand inside a word. Quiet reads `_a_,` (a mark right before punctuation) as words, so that stays |
+| `no-bare-urls` | `<` and `>` round `http://` and `https://` addresses with a space, a line's end or closing punctuation after them. Not `www.…`, which `<>` would break; not one with brackets of its own, in quotes, or on a line with HTML |
+| `trailing-spaces` | Spaces and tabs at a line's end go. A lone list mark, task box or `#` keeps its space |
+| `line-break-at-document-end` | Exactly one, when the last block is one that may change |
+
+Where two styles are used alike the Linter's defaults win: `-`, `1.`, `*`, `**`.
+
+**Two spaces at a line's end** are a line break in Markdown. The Linter takes them away unless its "Two space linebreak" is on, and Obsidian shows a single line break as one anyway unless "Strict line breaks" is on. Quiet's reader shows each line of a file as a line of its own and drops the spaces. So they go, unless one of those two settings is on; then two are kept where words follow on the next line.
+
+**Settings.** The rules come from `.obsidian/plugins/obsidian-linter/data.json`, of any version, never written: which are on, their styles, "Folders to ignore", and a note's own `disabled rules:`. A rule it doesn't list is off, and one not in the table above is ignored, YAML rules among them. "Lint on save" is not looked at: the switch in Settings › Editing is Quiet's own, on by default. With no such file, or one that can't be read, all the rules above are on. Each can be turned off in Settings. Outside a vault there is no lint.
+
+**Undo.** A lint is one step. Most of what it changes is not in the editor's page (`_a_` or `*a*`, a blank line), so the step holds the file's text before and after, and undoing it has the next save write the page as the earlier text spells it (`Core::relined`, `Store::respell`): straight after, the file is back to the byte. Typing before the undo stays, if undone separately.
+
+**Topic cards.** Ctrl+S in a card saves and does not lint yet. `lint::lint` takes the lines to stay in and leaves the blank ones after them alone (`Ask::closed`); the call goes where `src/editor/lint.rs` says "AFTER THE MERGE OF TOPIC CARDS".
+
+**Cost.** A million characters: about 0.6 s, on another thread; what is typed meanwhile drops that lint, and the next Ctrl+S does it. `quick` profile, a two-core Linux machine (`a_long_note_is_linted_soon` prints it).
+
+**Saves without a lint.** An ordinary save of a vault's page goes through `write_narrow` too since this phase (`markdown::write_edited`), so a paragraph right under its heading gets no blank line and an edited line keeps its `_`s and `<https://…>`. It takes as long as before (0.27 s and 0.28 s for a million characters written whole; a page of more than 128 KB is written by its sections after the first save).
 
 ### 6.5 Vault check
 
@@ -395,7 +426,7 @@ Each phase is its own change and can be used without the later ones.
 | 2. Topic pages | Pane, dates, filters, grouping, ambiguous links | Empty topics show every section once and stay zero bytes |
 | 3. In-place editing | `editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
 | 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
-| 5. Lint | Rules, diff, route check | Linting twice equals linting once; routes never change |
+| 5. Lint (built) | Rules, diff, route check | Linting twice equals linting once; routes never change |
 | 6. The rest | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
 
 Layering: the index goes in core and reaches the CLI through `api`. The pane and scope belong to the editor view. Launch and creation belong to the shell. New modules are added to `LAYERS` in `tools/dsm/dsm.py`.
@@ -439,7 +470,8 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Rename | Links in headings, aliases, anchors and embeds follow; undo restores every byte |
 | Daily note | Formats, there and back; midnight; month change; many making one file at once; online only (`vault.rs`, `store/capture/tests.rs`). The stream: which days, scrolling changes no file nor the day written in, saving and undo per day, a change outside, a task, the draft (`editor/days/tests.rs`). The app itself, from launch to attachment, comparing the vault after each: `tools/harness/vault_capture.py` |
 | Attachments | Name clash, characters Windows does not allow, two files at once, docx and image, a file of the vault, ambiguous and missing names, byte-for-byte round trip with CRLF (`store/capture/tests.rs`, `editor/days/tests.rs`) |
-| Lint | Idempotent; empty topics stay empty; routes equal before and after; untouched blocks byte-equal |
+| Lint | `lint/tests.rs`: a before and after table for each rule with what it must leave alone, also with CRLF; random notes and every fixture note, whole and by lines: twice equals once, the same blocks, routes and words, no other line changed. `store/lint/tests.rs`: only lines edited here, outside edits and merges, undo to the byte, empty topics, new notes' names. `editor/lint/tests.rs`: Ctrl+S, the caret, the preview. The app itself, comparing files: `tools/harness/vault_lint.py` |
+| Saves | `compat_obsidian.rs`: words typed in each block of each fixture note in turn change that block's own line and no other |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
 | Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |
 | Interface | The pane over the fixture vault (`src/editor/topic/tests.rs`): every section once, the filters, a change outside and one here, the place kept, stale answers dropped, the topic file at zero bytes; its order, groups, filters and folds in `topic_list/tests.rs`. A card edited: its file, its place in the list, a task ticked, a split, two cards of one page, the section gone, quitting and scrolling away |

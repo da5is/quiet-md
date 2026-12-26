@@ -22,6 +22,9 @@ use std::path::PathBuf;
 /// A link to a file, opened in its own app whatever Quiet could show of it (`Workspace::open_relative_from`).
 pub(crate) const FILE: &str = "quiet-file:";
 
+/// How high a file's card is.
+pub(super) const CHIP_H: f32 = 36.;
+
 /// What is put in a page: a file, or a picture with no name.
 pub(super) enum Given { File(PathBuf), Picture(Vec<u8>, &'static str) }
 
@@ -181,7 +184,7 @@ impl R<'_> {
         let url = format!("{FILE}{name}");
         let group: SharedString = format!("file-chip-{}", id.0).into();
         let tip = match n { 0 => tr("仓库里没有这个文件", "There is no such file in the vault"), 1 => tr("用默认应用打开", "Open in its own app"), _ => tr("选择要打开的文件", "Choose a file to open") };
-        let chip = div().id(("file-chip", id.0 as usize)).group(group).max_w(px(width)).h(px(36.)).px(px(10.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().button_r))
+        let chip = div().id(("file-chip", id.0 as usize)).group(group).max_w(px(width)).h(px(CHIP_H)).px(px(10.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().button_r))
             .border_1().border_color(if selected { Theme::primary() } else { color::border() }).bg(Theme::bg_body())
             .font_family(crate::theme::ui_family()).text_size(px(text::SM)).line_height(px(text::SM_LINE))
             .child(if n == 0 { crate::ui::icon("file-text", 18., color::muted_foreground()).into_any_element() } else { type_icon(kind_of(name), 20.).into_any_element() })

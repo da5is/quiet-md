@@ -73,7 +73,7 @@ fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &
         items.push(Item::Block { path: path.clone(), gap });
         keys.push(row_key(seed, gap, path.len(), &list[ix], orders));
         if flattens(&list[ix]) {
-            rows(&list[ix].children, orders, path, 8., seed, items, keys);
+            rows(&list[ix].children, orders, path, if holds(&list[ix]).is_some() { 0. } else { 8. }, seed, items, keys);
         }
         path.pop();
     }
@@ -139,7 +139,7 @@ pub(super) fn splice_rows(core: &core::Core, items: &mut Vec<Item>, base: &mut V
         prev = Some(mb);
         new.push(Item::Block { path: vec![ix - 1], gap });
         keys.push(row_key(seed, gap, 1, b, orders));
-        if flattens(b) { rows(&b.children, orders, &mut vec![ix - 1], 8., seed, &mut new, &mut keys) }
+        if flattens(b) { rows(&b.children, orders, &mut vec![ix - 1], if holds(b).is_some() { 0. } else { 8. }, seed, &mut new, &mut keys) }
         // through the first shown after the blocks touched, whose margin above may have changed
         if ix > q { break }
     }
@@ -270,6 +270,18 @@ impl Editor {
     }
 }
 
+/// An item that is only a picture, a file or an embedded page (`- ![[Plan.docx]]`): what it holds is drawn on
+/// its own line, beside its mark, not under an empty one. How far down the mark sits, to be level with a file's card.
+pub(super) fn holds(b: &Block) -> Option<f32> {
+    if !b.kind.is_list() || b.folded || !b.text.is_empty() { return None }
+    let first = b.children.first()?;
+    match &first.kind {
+        BlockKind::Embed { .. } if first.file_embed().is_some() => Some(super::attach::CHIP_H / 2.),
+        BlockKind::Image { .. } | BlockKind::Embed { .. } => Some(0.),
+        _ => None,
+    }
+}
+
 /// Text, heading and list blocks whose children are drawn as separate rows.
 pub(super) fn flattens(b: &Block) -> bool {
     !b.children.is_empty()
@@ -290,7 +302,7 @@ pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, Stri
     std::mem::discriminant(&b.kind).hash(h);
     b.text.text.len().hash(h);
     b.text.runs.len().hash(h);
-    b.folded.hash(h);
+    (b.folded, holds(b).map(f32::to_bits)).hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, lines, .. } => (wrap, show_code, lines).hash(h),
@@ -909,7 +921,7 @@ impl R<'_> {
             return div();
         }
         let indent = theme::style().num("list.indent");
-        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(if holds(b).is_some() { 0. } else { theme::block_gap() })).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 
     fn list_item(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
@@ -993,6 +1005,8 @@ impl R<'_> {
                 div()
                     .id(("row", id.0))
                     .flex()
+                    // (its line is the one of what it holds, drawn right after it)
+                    .when_some(holds(b), |d, down| d.h_0().relative().top(px((down - lh / 2.).max(0.))))
                     .when(rtl, |d| d.flex_row_reverse())
                     .child(
                         div()
@@ -3045,6 +3059,8 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
                 div()
                     .id(("row", id.0))
                     .flex()
+                    // (its line is the one of what it holds, drawn right after it)
+                    .when_some(holds(b), |d, down| d.h_0().relative().top(px((down - lh / 2.).max(0.))))
                     .when(rtl, |d| d.flex_row_reverse())
                     .child(
                         div()
@@ -3370,7 +3386,7 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
             return div();
         }
         let indent = theme::style().num("list.indent");
-        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(if holds(b).is_some() { 0. } else { theme::block_gap() })).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 }
 

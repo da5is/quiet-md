@@ -144,7 +144,7 @@ impl Editor {
         let mut by: Vec<(Rule, usize)> = vec![];
         for c in &p.linted.changes { for r in &c.rules { match by.iter_mut().find(|b| b.0 == *r) { Some(b) => b.1 += 1, None => by.push((*r, 1)) } } }
         let small = || div().text_size(px(g.text_xs)).line_height(px(text::XS_LINE)).text_color(color::muted_foreground());
-        let rules = div().flex().flex_wrap().gap(px(6.)).children(by.iter().map(|(r, n)| design::Badge::secondary(format!("{} {n}", rule_name(*r)))));
+        let rules = div().flex().flex_wrap().gap(px(6.)).children(by.iter().map(|(r, n)| design::Badge::outline(format!("{} {n}", rule_name(*r)))));
         let mut rows: Vec<AnyElement> = vec![];
         for c in &p.linted.changes { change_rows(c, &mut rows); }
         if p.with_levels { for c in p.levels.iter().flat_map(|l| &l.changes) { change_rows(c, &mut rows); } }
