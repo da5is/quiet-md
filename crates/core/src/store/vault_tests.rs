@@ -1020,6 +1020,29 @@ fn a_table_let_go_of_is_remembered_as_it_was_left() {
     assert_eq!(kept, [saved]);
 }
 
+/// Another program writes a page as it is converted: what it wrote is in the converted page, or kept.
+#[test]
+fn a_write_as_a_page_is_converted_is_never_lost() {
+    for when in ["moved", "look", "swap", "old name"] {
+        let (v, mut s, id, _) = open_note("convert", "one\n\ntwo\n");
+        let write = |text: &'static str| -> Box<dyn FnOnce(&Path)> { Box::new(move |p: &Path| std::fs::write(p, text).unwrap()) };
+        let old = v.0.join("Note.md");
+        match when {
+            "moved" => crate::disk::AFTER_LOOK.with(|h| *h.borrow_mut() = Some(write("one\n\ntwo\n\nwritten meanwhile\n"))),
+            "look" => crate::disk::BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(write("one\n\ntwo\n\nwritten meanwhile\n"))),
+            "swap" => crate::disk::BEFORE_SWAP.with(|h| *h.borrow_mut() = Some(write("one\n\ntwo\n\nwritten meanwhile\n"))),
+            _ => crate::disk::BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(move |_: &Path| std::fs::write(old, "written meanwhile\n").unwrap()))),
+        }
+        s.convert(&id, false).unwrap();
+        let there = v.all().iter().map(|p| v.read(p)).collect::<String>();
+        let records = crate::conflict_record::read_all(&local_data_dir(), s.key()).into_iter().map(|(_, c)| String::from_utf8(c.theirs).unwrap()).collect::<String>() + &copies(&s).concat();
+        assert!(there.contains("written meanwhile") || records.contains("written meanwhile"), "{when}: {there}");
+        assert!(there.contains("<p>two</p>"), "{when}: {there}");
+        let _ = crate::vfs::remove_dir_all(crate::conflict_record::dir(&local_data_dir(), s.key()));
+        for f in [&crate::disk::AFTER_LOOK, &crate::disk::BEFORE_CHECK, &crate::disk::BEFORE_SWAP] { f.with(|h| h.borrow_mut().take()); }
+    }
+}
+
 /// What was last seen of a page opened every day and never changed isn't the oldest there is.
 #[test]
 fn a_page_seen_again_is_seen_today() {

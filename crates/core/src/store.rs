@@ -4823,7 +4823,7 @@ impl Store {
         // A link's file keeps its kind: the new format would be written into it under the old name.
         anyhow::ensure!(!links::is_link(&self.path(id)), "软链接文档不能转换格式");
         let text = self.read_doc_text(id)?;
-        let doc = self.parse_doc(id, &text)?;
+        let read = self.parse_doc(id, &text)?;
         let dir = parent_rel(&m.rel).to_string();
         let stem = stem_of(base_name(&m.rel)).to_string();
         let name = self.free_name(&dir, &stem, Some(DocKind::Doc.ext(markdown)), None);
@@ -4831,20 +4831,56 @@ impl Store {
         // A move to the new name, as a rename is: mentions, links and `[[…]]` naming its file
         // follow it there (`relocate`), and the index takes the new format from the name.
         self.relocate(&[(id.to_string(), join_rel(&dir, &name))])?;
-        let body = self.serialize_doc(id, &doc, None);
-        if let Err(e) = self.write_file(&self.path(id), body.as_bytes()) {
+        let text = match self.write_converted(id, &m, &read, text) {
+            Ok(t) => t,
             // Back to the old name, which still holds the old text.
-            let _ = self.relocate(&[(id.to_string(), m.rel.clone())]);
-            return Err(e);
-        }
+            Err(e) => { let _ = self.relocate(&[(id.to_string(), m.rel.clone())]); return Err(e) }
+        };
         self.loaded.borrow_mut().remove(id);
         self.parsed.remove(id);
         // The old file, under an id of its own, for the 回收站; its 置顶 stays with the converted page.
         let old = uuid::Uuid::new_v4().to_string();
-        crate::vfs::write(self.abs(&m.rel), text.as_bytes())?;
+        match self.write_file_over(&self.abs(&m.rel), text.as_bytes(), None) {
+            Ok(done) => done.forget(),
+            // Another program made a file of the old name again: it stays, a page of its own, and the old text is a copy.
+            Err(e) if e.is::<crate::disk::Changed>() => { let (copy, _) = crate::recovery::keep_once(&self.copies_dir(), base_name(&m.rel), text.as_bytes())?; self.tell(id, copy); return Ok(()) }
+            Err(e) => return Err(e),
+        }
         self.index.insert(old.clone(), Meta { pinned: false, pin_order: None, pinned_at: 0, order: 0, top_order: None, ..m });
         derive_tree(&mut self.index);
         self.trash_one(&old, None)
+    }
+
+    /// `convert`'s page `id`, its file already under its new name, written in the other format: `was` its row before,
+    /// `read` its document as `text` had it. Another program may have written it since (or the move rewrote a link to
+    /// itself): then it is read again, and what is written is that. The text converted.
+    fn write_converted(&mut self, id: &str, was: &Meta, read: &Document, text: String) -> Result<String> {
+        let mut tries = 0;
+        loop {
+            let now = Self::read_page_text(&self.path(id))?;
+            #[cfg(test)]
+            if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
+            let body = if now == text { self.serialize_doc(id, read, None) } else {
+                // (still in the old format, whatever its name says)
+                let new = self.index.get_mut(id).map(|m| std::mem::replace(&mut m.markdown, was.markdown));
+                let doc = self.parse_doc(id, &now);
+                if let Some(m) = self.index.get_mut(id) { m.markdown = new.unwrap_or(m.markdown); }
+                let mut doc = doc?;
+                if was.markdown { doc.title = read.title.clone(); }
+                self.serialize_doc(id, &doc, None)
+            };
+            match self.write_file_over(&self.path(id), body.as_bytes(), Some(now.as_bytes())) {
+                Err(e) if e.is::<crate::disk::Changed>() && tries < 4 => tries += 1,
+                Err(e) => return Err(e),
+                Ok(done) => {
+                    // Written at the very moment, in the old format: no conflict of the page's now, a copy.
+                    if let Some(late) = &done.late { let (copy, _) = crate::recovery::keep_once(&self.copies_dir(), base_name(&was.rel), late)?; self.tell(id, copy); }
+                    done.forget();
+                    self.wrote(id, &body);
+                    return Ok(now)
+                }
+            }
+        }
     }
 
     /// Note that `id` was just opened (this computer only); on disk at the
