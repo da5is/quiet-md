@@ -154,10 +154,9 @@ pub(crate) fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(37) {
+    match rng.below(if c.is_within() { 36 } else { 37 }) {
         36 => {
-            // A lint: empty paragraphs gone, a heading perhaps come (a card's section has none of its own).
-            if c.is_within() { return "relined: not in a section".into() }
+            // A lint: empty paragraphs gone, a heading perhaps come (a card's section is not linted so).
             let mut next = c.doc.blocks.clone();
             next.retain(|b| !(b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty() && rng.chance(50)));
             if next.is_empty() || rng.chance(20) { next.insert(0, Block::new(BlockKind::Heading { level: 1, seq_auto: false }, RichText::plain("Name"))); }
