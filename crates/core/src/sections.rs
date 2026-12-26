@@ -168,6 +168,43 @@ pub fn find(doc: &Document, key: &ScopeKey) -> Found {
     }
 }
 
+/// What block `i` of those `up` leads to is called in `doc` as it is now, and where its scope is:
+/// a top-level heading's with all of its section, a list item's with its children.
+pub fn scope_at(doc: &Document, up: &[u32], i: u32) -> Option<(ScopeKey, Place)> {
+    let hides = hidden(doc);
+    let walk = Walk::over(doc, None, &hides);
+    let u = walk.units.iter().find(|u| matches!(u.part, Part::Section | Part::Item) && u.at.up == up && u.at.from == i)?;
+    let like = || walk.units.iter().filter(|x| x.same == u.same);
+    let nth = like().position(|x| std::ptr::eq(x, u))? as u32;
+    let key = ScopeKey { part: u.part, text: u.text.to_string(), nth, of: like().count() as u32, crumbs: walk.crumbs[u.crumbs].clone(), hash: walk.hash(u) };
+    Some((key, u.at.clone()))
+}
+
+/// Where the section of the top-level heading at `i` ends: the next one as high or higher, or the page's end.
+pub fn section_end(doc: &Document, i: usize) -> usize {
+    let Some(BlockKind::Heading { level, .. }) = doc.blocks.get(i).map(|b| &b.kind) else { return (i + 1).min(doc.blocks.len()) };
+    let ends = |b: &Block| matches!(b.kind, BlockKind::Heading { level: l, .. } if l <= *level);
+    let rest = || (i + 1..doc.blocks.len()).filter(|&k| ends(&doc.blocks[k]));
+    if rest().next().is_none() { return doc.blocks.len() }
+    let hides = hidden(doc);
+    rest().find(|&k| !hides.starts_in(&doc.blocks[k])).unwrap_or(doc.blocks.len())
+}
+
+/// The links to files in a block's own words, each as it is written (`quiet-wiki:…`, or a path) and as it shows.
+pub fn own_links(b: &Block) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    let mut end = usize::MAX;
+    for (r, m) in b.text.spans() {
+        let link = m.link.as_deref().filter(|l| !m.code && match l.strip_prefix("quiet-wiki:") { Some(raw) => wiki(raw, false).is_some(), None => file(l).is_some() });
+        if let Some(l) = link {
+            let words = &b.text.text[r.clone()];
+            match out.last_mut() { Some(o) if o.0 == l && end == r.start => o.1.push_str(words), _ => out.push((l.to_string(), words.to_string())) }
+            end = r.end;
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- the page, scope by scope
 
 struct Unit<'a> {

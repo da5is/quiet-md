@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::paths::{file_url, found_source, percent_decode};
 
 mod near;
+mod narrow;
+pub use narrow::{lines_at, only_within, write_narrow};
 pub use near::{NEAR_BYTES, Near, Since};
 #[cfg(test)]
 pub(crate) use near::PARTS_WRITTEN;
@@ -257,6 +259,8 @@ pub fn clipboard(title: Option<&str>, blocks: &[Block], library_dir: &Path, tabl
 /// One top-level block as written, and the separator before it. `para`:
 /// a plain paragraph, which a file may set off by one line break (#463).
 struct Piece {
+    /// Which of the blocks written it is.
+    at: usize,
     sep: &'static str,
     text: String,
     para: bool,
@@ -342,14 +346,12 @@ impl Writer<'_> {
         let mut prev: Option<&BlockKind> = None;
         let mut seq = 0u32;
         // A grid is what its columns hold, one after another, as it reads back: with the blocks around it.
-        fn flat<'a>(bs: &'a [Block], out: &mut Vec<&'a Block>) {
-            for b in bs {
-                if b.kind == BlockKind::Grid { b.children.iter().for_each(|c| flat(&c.children, out)) } else { out.push(b) }
-            }
+        fn flat<'a>(b: &'a Block, at: usize, out: &mut Vec<(usize, &'a Block)>) {
+            if b.kind == BlockKind::Grid { b.children.iter().flat_map(|c| &c.children).for_each(|b| flat(b, at, out)) } else { out.push((at, b)) }
         }
         let mut blocks = vec![];
-        flat(bs, &mut blocks);
-        for b in blocks {
+        for (i, b) in bs.iter().enumerate() { flat(b, i, &mut blocks); }
+        for (at, b) in blocks {
             let list = b.kind.is_list();
             // Different kinds of list are separate lists.
             // An item numbered on its own starts a new list (read back, a tight one would continue the last).
@@ -379,7 +381,7 @@ impl Writer<'_> {
             // (only as it was written: not after a space first became `&#32;`)
             let nest = nest.filter(|(head, kids)| s.strip_prefix(head.as_str()).and_then(|r| r.strip_prefix('\n')) == Some(indent(&joined_raw(kids), "    ").as_str())).map(Box::new);
             let html = matches!(b.kind, BlockKind::Code { raw: true, .. }) && crate::paste::reads_as_html_block(&b.text.text);
-            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list, nest, html, picture: matches!(b.kind, BlockKind::Image { .. }) });
+            out.push(Piece { at, sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list, nest, html, picture: matches!(b.kind, BlockKind::Image { .. }) });
             prev_list = list;
         }
         out
