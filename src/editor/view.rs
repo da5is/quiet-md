@@ -196,6 +196,24 @@ pub(super) struct Marquee {
     pub at: Point<Pixels>,
 }
 
+/// A page with no file yet: a day's note, before anything is written in it.
+#[derive(Clone)]
+pub struct Draft {
+    pub day: fdl_core::vault::Day,
+    /// The file it becomes, and the top-level folder that is in.
+    pub path: std::path::PathBuf,
+    pub top: String,
+    /// The page as it was offered.
+    pub was: crate::model::Document,
+}
+impl Draft {
+    /// Whether `doc` is still what was offered (what is folded says nothing).
+    pub fn same(&self, doc: &crate::model::Document) -> bool {
+        let plain = |d: &crate::model::Document| { let mut b = d.blocks.clone(); b.iter_mut().for_each(|b| b.folded = false); b };
+        self.was.title == doc.title && self.was.icon == doc.icon && self.was.cover == doc.cover && plain(&self.was) == plain(doc)
+    }
+}
+
 pub struct Editor {
     pub core: Core,
     pub focus: FocusHandle,
@@ -429,6 +447,10 @@ pub struct Editor {
     pub embedded: bool,
     /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
     pub(super) flow: Option<super::topic::Flow>,
+    /// A page not on disk yet (`Workspace::make_draft`).
+    pub draft: Option<Draft>,
+    /// Its vault shows no name above a note's text (`VaultProfile::inline_title`).
+    pub title_off: bool,
     /// Of a section: which text of its page's file `core.scope_filed` is about (`linked::refile`).
     pub(super) filed: Option<u64>,
     /// What is sent to this page, under its text: a page of an Obsidian vault only (topic.rs).
@@ -863,6 +885,8 @@ impl Editor {
             embeds: Default::default(),
             embedded: false,
             flow: None,
+            draft: None,
+            title_off: false,
             filed: None,
             topic: None,
             topic_seen: None,
@@ -967,6 +991,14 @@ impl Editor {
     }
 
     fn blinks(&self, window: &Window) -> bool { window.is_window_active() && self.focus.is_focused(window) }
+
+    /// The caret after the last word of the page.
+    pub fn caret_to_end(&mut self) {
+        let Some(last) = self.core.units().last().map(|u| u.id) else { return };
+        let end = self.core.text_of(last).map_or(0, |t| t.text.len());
+        self.core.sel = Selection::caret(Pos::new(last, end));
+        self.core.fix_selection();
+    }
 
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.

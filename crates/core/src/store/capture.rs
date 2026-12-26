@@ -27,12 +27,19 @@ fn same_name(dir: &Path, name: &str) -> Option<PathBuf> {
     crate::vfs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == low).map(|e| e.path())
 }
 
+/// The file at `path`, by its name in any case, one only in the cloud too; what can't be looked at counts as there.
+pub fn there(path: &Path) -> Option<PathBuf> {
+    match path.fs_symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => same_name(path.parent()?, &path.file_name()?.to_string_lossy()).or_else(|| crate::disk::placeholder(path).filter(|p| p.fs_exists()).map(|_| path.to_path_buf())),
+        _ => Some(path.to_path_buf()),
+    }
+}
+
 /// `path` with `text` in it, its folders with it, if there is no file of that name. Another program's (a sync
 /// service's) made meanwhile stays as it is. A failure leaves no part of it, and none of the folders.
 pub fn make_new(path: &Path, text: &[u8]) -> Result<Made> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { anyhow::bail!("{}", path.display()) };
-    if let Some(p) = same_name(dir, &name.to_string_lossy()) { return Ok(Made::There(p)) }
-    if crate::disk::placeholder(path).is_some_and(|p| p.fs_exists()) { return Ok(Made::There(path.to_path_buf())) }
+    let Some(dir) = path.parent() else { anyhow::bail!("{}", path.display()) };
+    if let Some(p) = there(path) { return Ok(Made::There(p)) }
     let mut fresh: Vec<&Path> = dir.ancestors().take_while(|d| !d.fs_exists()).collect();
     let made = crate::vfs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| write_new(path, &mut |f| f.write_all(text)));
     if !matches!(made, Ok(true)) { for d in fresh.drain(..) { let _ = crate::vfs::remove_dir(d); } }

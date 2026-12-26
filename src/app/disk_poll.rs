@@ -81,7 +81,7 @@ async fn run(cx: &mut AsyncApp) {
         for w in &entities {
             let path = cx.update(|cx| { let w = w.read(cx); w.current.as_ref()
                 .filter(|id| !w.store.file_task_busy() && !w.tree_writes_pending() && w.store.kind(id) != crate::doc_kind::DocKind::Table)
-                .and_then(|id| w.store.file_path(id)) });
+                .and_then(|id| w.store.file_path(id)).or_else(|| w.file_in_front(cx).filter(|_| w.current.is_none())) });
             let file = bg.spawn(async move {
                 let path = path?;
                 let meta = fdl_core::vfs::metadata(&path).ok()?;

@@ -138,6 +138,25 @@ fn account_menu(b: Bounds<Pixels>, (name, email, picture): Who, to: &OnFoot) -> 
     deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::MENU).into_any_element()
 }
 
+/// What the daily notes' row asks: today's note, the one before or after the page in front.
+#[derive(Clone, Copy)]
+pub(crate) enum DayAct { Today, Prev, Next }
+pub(crate) type OnDay = Rc<dyn Fn(DayAct, &mut Window, &mut App)>;
+
+/// 今天 above the folders, for an Obsidian vault with daily notes, its neighbours at the row's end;
+/// `here`: today's note is the page in front.
+pub(crate) fn days(here: bool, to: &OnDay) -> crate::design::focus::Focusable {
+    let step = |id: &'static str, glyph: &'static str, tip: &'static str, key: &'static str, keys: &'static str, a: DayAct| Button::ghost(id).sized(ButtonSize::Xs).on_wash().icon(glyph)
+        .tip(tip, Some(crate::shortcuts::hint(key, keys))).children(crate::devtools::anchor_probe(id)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click({ let to = to.clone(); move |_, window, cx| { cx.stop_propagation(); to(a, window, cx) } });
+    footer_row("sb-today", "ft-date", crate::l10n::tr("今天", "Today")).when(here, |d| d.bg(Theme::sidebar_selected()))
+        .child(div().flex_1())
+        .child(step("sb-day-prev", "chevron-left", crate::l10n::tr("前一篇日记", "Previous daily note"), "daily::GoPrevDay", "⌥ + PageUp", DayAct::Prev))
+        .child(step("sb-day-next", "chevron-right", crate::l10n::tr("后一篇日记", "Next daily note"), "daily::GoNextDay", "⌥ + PageDown", DayAct::Next))
+        .children(crate::devtools::anchor_probe("sb-today"))
+        .on_click(ask(to, DayAct::Today))
+}
+
 /// What a section heading asks: fold it; in 批量操作, check every row in scope (or none), or leave.
 #[derive(Clone, Copy)]
 pub(crate) enum HeadAct { Fold, All, Exit }

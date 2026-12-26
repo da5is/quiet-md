@@ -7,7 +7,7 @@
 
 use gpui::*;
 
-use crate::shell::{GoBack, GoForward, GoUp};
+use crate::shell::{GoBack, GoForward, GoNextDay, GoPrevDay, GoToday, GoUp};
 
 /// Entries kept behind the current document.
 pub(crate) const MAX: usize = 100;
@@ -44,7 +44,8 @@ pub fn menu() -> Menu {
     use crate::l10n::tr;
     Menu {
         name: tr("前往", "Go").into(),
-        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward), MenuItem::action(tr("上层文件夹", "Enclosing Folder"), GoUp)],
+        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward), MenuItem::action(tr("上层文件夹", "Enclosing Folder"), GoUp), MenuItem::separator(),
+            MenuItem::action(tr("今天的日记", "Today’s Note"), GoToday), MenuItem::action(tr("前一篇日记", "Previous Daily Note"), GoPrevDay), MenuItem::action(tr("后一篇日记", "Next Daily Note"), GoNextDay)],
         disabled: false,
     }
 }

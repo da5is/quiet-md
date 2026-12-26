@@ -356,8 +356,7 @@ impl Editor {
             Resolved::Missing => (r.target.clone(), tr("还没有这个页面", "No page yet").to_string()),
         };
         let to = match page { Some(id) => LinkTo::Doc(id), None if r.path => LinkTo::Url(r.target.clone()), None => LinkTo::Url(format!("quiet-wiki:{}", r.target)) };
-        let missing = m == Resolved::Missing;
-        self.topic_page_row(n, i == 0, icon("doc", 16., color::muted_foreground()).into_any_element(), name, beside, (!missing).then_some(to), cx)
+        self.topic_page_row(n, i == 0, icon("doc", 16., color::muted_foreground()).into_any_element(), name, beside, Some(to), cx)
     }
 
     fn topic_child(&self, i: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {

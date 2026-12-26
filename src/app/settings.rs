@@ -306,7 +306,7 @@ impl Workspace {
             return
         }
         let back = match self.settings_from {
-            View::Doc if self.editor.is_some() && self.current.is_some() => View::Doc,
+            View::Doc if self.editor.is_some() => View::Doc,
             View::Folder if self.folder_current.is_some() => View::Folder,
             _ => View::Default,
         };

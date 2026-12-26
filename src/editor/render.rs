@@ -1610,7 +1610,7 @@ impl Editor {
 
     /// 外观 › 标题 隐藏 (#558) leaves the title out while it has text and the caret is elsewhere.
     pub(super) fn title_hidden(&self) -> bool {
-        crate::prefs::title_mode() == 2 && !self.core.doc.title.is_empty() && self.core.sel.head.block != TITLE
+        (self.title_off || crate::prefs::title_mode() == 2) && !self.core.doc.title.is_empty() && self.core.sel.head.block != TITLE
     }
 
     /// The list item showing `id` (the deepest row on its path).

@@ -183,6 +183,8 @@ impl Workspace {
                     paths.dedup();
                 }
                 match paths.as_slice() {
+                    // an Obsidian vault: the page is made, as Obsidian does (a file that is no page is only missing)
+                    [] if wiki && fdl_core::library_paths::vault_of(&vault).is_some() && !fdl_core::doc_kind::names_file(&name) => w.make_linked_page(&source, &name, how, window, cx),
                     [] => w.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx),
                     [path] => w.open_local_path(path, &anchor, how, window, cx),
                     _ => {

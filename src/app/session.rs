@@ -5,6 +5,7 @@
 mod copies;
 mod entries;
 mod create;
+pub(crate) use create::HasDaily;
 mod file_history;
 mod folder_tables;
 mod folder_view;
