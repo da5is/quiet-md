@@ -318,6 +318,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("links", _) => { with_doc(&mut v, false)?; "links" }
         ("path", _) => { v["doc"] = json!(a.nth(0, "a document or folder")?); if a.has("relative") { v["relative"] = json!(true); } "path" }
         ("routes", _) => { v["doc"] = json!(a.nth(0, "a page")?); "routes" }
+        ("mentions", _) => { v["doc"] = json!(a.nth(0, "a page")?); "mentions" }
         ("check", _) => "check",
         ("trash", _) => match a.pos.first().map(String::as_str) {
             None | Some("ls" | "list") => "trash_list",

@@ -543,11 +543,8 @@ fn reads_alike(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| crate::model::same_but_ids(x, y))
 }
 
-/// `Rule::EmphasisStyle`, `Rule::StrongStyle` and `Rule::NoBareUrls`.
-fn words(note: &Note, rules: &Rules, scope: &Scope, e: &mut Edits) {
-    let (em, strong, urls) = (rules.has(Rule::EmphasisStyle), rules.has(Rule::StrongStyle), rules.has(Rule::NoBareUrls));
-    if !em && !strong && !urls { return }
-    // The parts of lines that are words: (line, from, to).
+/// The parts of a note's lines that are words, which a rule may look into: (line, from, to).
+fn word_parts(note: &Note) -> Vec<(usize, usize, usize)> {
     let mut parts: Vec<(usize, usize, usize)> = vec![];
     each(&note.doc.blocks, &note.spans, &mut |b, s| {
         let i = s.from;
@@ -567,6 +564,21 @@ fn words(note: &Note, rules: &Rules, scope: &Scope, e: &mut Edits) {
     // (a callout's title is read with its first line, and a line is looked at once)
     parts.sort();
     parts.dedup();
+    parts
+}
+
+/// Each part of `text`'s lines that is words and no code, comment, equation or front matter: its line (from 0,
+/// after any byte order mark), the whole line, and where in it. Links and code among the words are in it.
+pub(crate) fn prose(text: &str, mut f: impl FnMut(usize, &str, std::ops::Range<usize>)) {
+    let Some(note) = Note::of(text) else { return };
+    for (i, a, b) in word_parts(&note) { f(i, note.lines[i], a..b); }
+}
+
+/// `Rule::EmphasisStyle`, `Rule::StrongStyle` and `Rule::NoBareUrls`.
+fn words(note: &Note, rules: &Rules, scope: &Scope, e: &mut Edits) {
+    let (em, strong, urls) = (rules.has(Rule::EmphasisStyle), rules.has(Rule::StrongStyle), rules.has(Rule::NoBareUrls));
+    if !em && !strong && !urls { return }
+    let parts = word_parts(note);
     let found: Vec<marks::Places> = parts.iter().map(|&(i, a, b)| marks::marks(&note.lines[i][a..b])).collect();
     let all = |n: usize| found.iter().flat_map(|f| &f.emphasis).filter(move |m| m.n == n || m.n == 3).map(|m| m.ch as char);
     let style = |s: Style, n: usize| match s { Style::Own(d) => most(d, all(n)), Style::Is(c) => c };

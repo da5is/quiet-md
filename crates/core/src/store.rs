@@ -726,7 +726,7 @@ pub use lint::LintJob;
 mod within;
 pub use within::{NotWithin, Within};
 pub mod vault_check;
-pub use vault_links::{LinksJob, PageLinks};
+pub use vault_links::{LinksJob, PageLinks, Unlinked, UnlinkedMentions, VaultGraph};
 pub use topics::{Section, SectionsJob, Want};
 mod lock;
 pub use lock::{Locked, LockedBy};

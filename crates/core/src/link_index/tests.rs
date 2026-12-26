@@ -219,3 +219,54 @@ fn changes_one_by_one_make_the_index_of_the_whole() {
         }
     }
 }
+
+fn joined(g: &graph::Graph) -> Vec<String> {
+    let n = |i: u32| { let n = &g.nodes[i as usize]; if n.kind == graph::Kind::Missing { format!("?{}", n.path) } else { n.path.clone() } };
+    g.edges.iter().map(|e| format!("{} {} {}", n(e.a), if e.route { "=" } else { "-" }, n(e.b))).collect()
+}
+
+/// Notes and missing names, a pair joined once however often it is linked, a route over a mention;
+/// no attachment, no conflict copy, nothing hidden; an ambiguous link joins each note it may mean.
+#[test]
+fn a_graph_of_notes_and_missing_names() {
+    let x = index([
+        ("a.md", "[[b]] and [[b]]\n\n![[Plan.docx]] [[Later]] [[a]]"), ("b.md", "## [[a]]\n\nx"), ("alone.md", "word"), ("daily/2026-01-05.md", "- [[a]]\n\n[[later]] ![[b]]"),
+        ("x/same.md", ""), ("y/same.md", ""), ("c.md", "[[same]]"), ("b-LAPTOP-AB12CD3.md", "## [[alone]]\n\nx"),
+    ]);
+    let g = x.graph(|p| Some(format!("id {p}")));
+    assert_eq!(g.nodes.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), ["a.md", "alone.md", "b.md", "c.md", "daily/2026-01-05.md", "x/same.md", "y/same.md", "Later"]);
+    assert_eq!(joined(&g), ["a.md = b.md", "a.md = daily/2026-01-05.md", "a.md - ?Later", "b.md - daily/2026-01-05.md", "c.md - x/same.md", "c.md - y/same.md", "daily/2026-01-05.md - ?Later"]);
+    let n = |p: &str| g.nodes.iter().find(|n| n.path == p).unwrap();
+    assert!(n("a.md").topic && !n("b.md").topic && !n("Later").topic);
+    assert_eq!((n("Later").kind, n("Later").asked_in.as_deref(), n("Later").id.as_deref()), (graph::Kind::Missing, Some("a.md"), None));
+    assert_eq!((n("daily/2026-01-05.md").kind, n("daily/2026-01-05.md").name.as_str(), n("a.md").id.as_deref()), (graph::Kind::Day, "2026-01-05", Some("id a.md")));
+    let left = |g: graph::Graph| g.nodes.into_iter().map(|n| n.path).collect::<Vec<_>>();
+    assert_eq!(left(g.shown(false, false)), ["a.md", "b.md", "c.md", "daily/2026-01-05.md", "x/same.md", "y/same.md"]);
+    assert_eq!(left(g.shown(true, false)).len(), 7);
+    assert_eq!(left(g.near("b.md", 1)), ["a.md", "b.md", "daily/2026-01-05.md"]);
+    assert_eq!(joined(&g.near("b.md", 1)).len(), 3);
+    assert_eq!(left(g.near("b.md", 2)), ["a.md", "b.md", "daily/2026-01-05.md", "Later"]);
+    assert!(left(g.near("Later", 1)).is_empty());
+}
+
+/// The fixture vault's: what each page is joined to is what its topic and its own links say.
+#[test]
+fn the_fixture_vaults_graph() {
+    let x = fixture();
+    let g = x.graph(|_| None);
+    let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md";
+    assert!(x.copies()[copy].sure);
+    let notes: Vec<&String> = x.files().iter().filter(|p| is_page(p) && *p != copy).collect();
+    assert_eq!(g.nodes.iter().filter(|n| n.kind != graph::Kind::Missing).map(|n| &n.path).collect::<Vec<_>>(), notes);
+    assert!(g.nodes.iter().all(|n| !n.path.contains(".obsidian") && !n.path.contains(".github") && !n.path.contains(".trash") && !crate::doc_kind::names_file(&n.path)));
+    let routed = |a: &str, b: &str| g.edges.iter().any(|e| { let p = |i: u32| g.nodes[i as usize].path.as_str(); e.route && ((p(e.a), p(e.b)) == (a, b) || (p(e.a), p(e.b)) == (b, a)) });
+    for t in ["topics/Alpha.md", "topics/Beta Plan.md"] {
+        for c in x.topic(t).routed { assert!(routed(t, &c.source), "{t} {}", c.source); }
+        assert!(g.nodes.iter().any(|n| n.path == t && n.topic));
+    }
+    let d = g.degrees();
+    let same = g.nodes.iter().position(|n| n.path == "topics/Alpha.md").unwrap();
+    let around: std::collections::BTreeSet<String> = { let t = x.topic("topics/Alpha.md"); t.routed.iter().chain(&t.mentions).chain(&t.embeds).map(|c| c.source.clone()).chain(x.links("topics/Alpha.md").flat_map(|(_, m)| m.pages().to_vec())).collect() };
+    assert_eq!(d[same] as usize, around.len());
+    assert_eq!(x.graph(|_| None), g);
+}

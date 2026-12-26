@@ -71,6 +71,14 @@ pub fn text(op: &str, v: &Value) -> String {
             o += "back:\n";
             for l in list(v, "back") { o += &format!("  ← {}  {}\n", s(l, "from"), l["text"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ")).unwrap_or_default()); }
         }
+        "mentions" => {
+            o += &format!("{}\nnamed without a link: {}\n", s(v, "path"), list(v, "places").count());
+            for c in list(v, "places") {
+                let sends = match s(c, "role").as_str() { "heading" => "  (linked, it sends the section)", "item" => "  (linked, it sends the item)", _ => "" };
+                o += &format!("  {:<10}  {}:{}  {}{}\n", s(c, "date"), s(c, "source"), c["line"], one_line(&s(c, "text"), 100), if c["linked"].is_null() { "  (can't be linked there)" } else { sends });
+            }
+            if v["unread"].as_u64().unwrap_or(0) > 0 { o += &format!("{} notes are not on this computer yet: what they say is not here\n", s(v, "unread")); }
+        }
         "routes" => {
             o += &format!("{}\n", s(v, "path"));
             for (k, title) in [("routed", "sent here"), ("mentions", "mentions"), ("embeds", "shown in")] {

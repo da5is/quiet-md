@@ -31,6 +31,19 @@ impl Session {
         let cards = |l: &[Card]| l.iter().map(card).collect::<Vec<_>>();
         Ok(json!({ "path": name(&t.path), "vault": t.vault.display().to_string(), "routed": cards(&t.topic.routed), "mentions": cards(&t.topic.mentions), "embeds": cards(&t.topic.embeds), "unread": t.unread, "whole": t.whole }))
     }
+
+    /// Where the vault's notes name the page without a link, and each line as linking it would make it. Nothing is written.
+    pub(crate) fn mentions(&mut self, a: &Value) -> R<Value> {
+        let i = self.doc_arg(a)?;
+        let Some(id) = self.docs[i].id.clone() else { return Err(fail("not_found", format!("{} is not written yet", self.docs[i].path))) };
+        let store = self.lib_of(&id)?;
+        let m = store.links_job(&id).and_then(|j| j.unlinked()).ok_or_else(|| fail("no_vault", "a page's name is looked for only in an Obsidian vault (a folder with `.obsidian/`), and only a Markdown page's"))?;
+        let linked: Vec<_> = m.places.iter().map(|p| store.preview_link(&id, p)).collect();
+        let name = |p: &str, id: &str| self.entry_by_id(id).map_or_else(|| p.to_string(), |e| self.label(e));
+        let places: Vec<Value> = m.places.iter().zip(&linked).map(|(p, l)| json!({ "source": name(&p.source, &p.id), "date": p.date.map(|d| d.to_string()), "line": p.spot.line, "text": p.spot.text, "words": &p.spot.text[p.spot.at.clone()],
+            "linked": l.as_ref().map(|l| &l.after), "role": l.as_ref().map(|l| match l.role { Role::Heading { .. } => "heading", Role::Item => "item", _ => "mention" }) })).collect();
+        Ok(json!({ "path": name(&m.path, &id), "name": m.name, "places": places, "unread": m.unread }))
+    }
 }
 
 /// `quiet lint PAGE [--check | --diff | --apply] [--levels]`: one note, never a folder of them.

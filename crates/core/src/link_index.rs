@@ -7,6 +7,10 @@
 //! not change mean, so resolving is a step of its own (`settle`), over the links that ask for one
 //! of the names that did. The result is the same as an index made afresh.
 
+pub mod graph;
+pub mod layout;
+pub mod unlinked;
+
 use crate::sections::{Role, Route};
 use crate::vault::{Day, DayFormat};
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,6 +288,12 @@ impl LinkIndex {
 
     /// Page `path`'s links, in its order, and what each means.
     pub fn links(&self, path: &str) -> impl Iterator<Item = (&Route, &Resolved)> { self.pages.get(path).into_iter().flat_map(|p| p.routes.iter().zip(&p.means)) }
+
+    /// The pages with `name` somewhere in their words, letter case aside: where to look for it. No conflict copies.
+    pub fn naming<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a str> {
+        let name = name.trim().to_lowercase();
+        self.pages.iter().filter(move |(path, p)| !name.is_empty() && !self.copies.get(*path).is_some_and(|c| c.sure) && p.body.to_lowercase().contains(&name)).map(|(p, _)| p.as_str())
+    }
 
     /// Pages named as a conflict copy of another, those that are none too (`Copy::sure`).
     pub fn copies(&self) -> &BTreeMap<String, Copy> { &self.copies }

@@ -121,3 +121,18 @@ fn lint_shows_before_it_writes() {
     assert!(quiet(&home, &["--library", lib, "lint", "topics/Alpha.md", "--apply"]).status.success());
     assert_eq!(std::fs::metadata(dir.join("topics/Alpha.md")).unwrap().len(), 0);
 }
+
+/// Where notes name a page without linking to it, and what a link there would make of the line; no file changes.
+#[test]
+fn mentions_are_shown_and_nothing_is_linked() {
+    let (dir, home) = vault();
+    let lib = dir.to_str().unwrap();
+    std::fs::write(dir.join("pages/Loose.md"), "# Loose ends\n\nAsk ALPHA about it, not [[Alpha]] or `Alpha`.\n\n- alpha again\n").unwrap();
+    let before = all(&dir);
+    let o = quiet(&home, &["--library", lib, "mentions", "Alpha", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&text(&o)).unwrap();
+    let at: Vec<_> = v["places"].as_array().unwrap().iter().filter(|p| p["source"].as_str().unwrap().contains("Loose")).map(|p| (p["line"].as_u64().unwrap(), p["linked"].as_str().unwrap().to_string(), p["role"].as_str().unwrap().to_string())).collect();
+    assert_eq!(at, [(3, "Ask [[Alpha|ALPHA]] about it, not [[Alpha]] or `Alpha`.".into(), "mention".into()), (5, "- [[Alpha|alpha]] again".to_string(), "item".to_string())]);
+    assert!(text(&quiet(&home, &["--library", lib, "mentions", "topics/Alpha.md"])).contains("(linked, it sends the item)"));
+    assert!(before == all(&dir));
+}
