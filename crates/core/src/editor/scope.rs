@@ -320,8 +320,9 @@ impl Core {
         let mut whole = out.first()?.whole().into_owned();
         let head = |c: &Core| c.within.as_ref().map(|w| w.head);
         for (i, c) in out.iter().enumerate() {
-            // (one in another goes with it)
-            if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { j < i } else { o.scope_holds(c) }) { continue }
+            // (one in another goes with it; of two of one section, the one that is longer by a heading typed in it)
+            let long = |c: &Core| c.scope_all().len();
+            if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { (long(o), i) > (long(c), j) } else { o.scope_holds(c) }) { continue }
             let (Some(w), Some(filed)) = (&c.within, c.scope_filed()) else { continue };
             let mut up = vec![];
             let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
@@ -347,6 +348,9 @@ impl Core {
 
     /// Whether `o` is an editor of something in this scope.
     pub fn scope_holds(&self, o: &Core) -> bool { o.within.as_ref().is_some_and(|w| ids(&self.scope_all()).contains(&w.head)) }
+
+    /// Whether all that is in the scope of `o`, an editor of the same page, is in this one too.
+    pub fn scope_has_all(&self, o: &Core) -> bool { self.in_step() && o.in_step() && ids(&o.scope_all()).is_subset(&ids(&self.scope_all())) }
 
     /// The scope's blocks as they are written, a section's without its heading: what there is to keep of it when it is lost.
     pub fn scope_blocks(&self) -> Vec<Block> { self.standing() }

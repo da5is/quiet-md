@@ -148,7 +148,12 @@ impl World<'_> {
         // (and what is written in those sections since: a merge may put that in a conflict's record)
         let there = self.store.with(Some(&id), |s| s.load(&id)).unwrap();
         let mut typed = typed;
-        self.cx.update(|cx| for e in editors(&id, None) { let c = &e.read(cx).core; if c.scope_typed() && let Some(Ok(p)) = c.scope_filed().map(|f| f.place(&there)) { typed.extend(marks(&doc_text(&fdl_core::model::Document { blocks: p.blocks(&there).unwrap().to_vec(), ..Default::default() }))); } });
+        self.cx.update(|cx| for e in editors(&id, None) { let c = &e.read(cx).core; if c.scope_typed() && let Some(Ok(p)) = c.scope_filed().map(|f| f.place(&there)) { 
+            let own = marks(&doc_text(&fdl_core::model::Document { blocks: p.blocks(&there).unwrap().to_vec(), ..Default::default() }));
+            // (an item with no word of its own is known by the heading above it)
+            if own.is_empty() { typed.extend(c.scope_filed().unwrap().key.crumbs.last().map(|h| marks(h)).unwrap_or_default()); }
+            typed.extend(own);
+        } });
         self.counts.saves += 1;
         // (what is typed in the tab too is merged then, wherever it is)
         let with_tab = TAB_OWN.get() && self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap();

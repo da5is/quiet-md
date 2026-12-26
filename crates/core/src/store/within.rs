@@ -251,7 +251,9 @@ fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope])
         for &u in &p.up { list = &mut list[u as usize].children; }
         list.splice(p.from as usize..p.to as usize, now);
     }
-    if alike(&own.blocks, &whole.blocks) && own.props == whole.props { return None }
+    // (as they are written: a blank line more is no edit)
+    let said = |d: &Document| crate::markdown::write_file(&Document { blocks: d.blocks.clone(), ..Default::default() }, "", None);
+    if own.props == whole.props && (alike(&own.blocks, &whole.blocks) || said(&own) == said(whole)) { return None }
     let bare = |d: &Document| Document { title: there.title.clone(), icon: there.icon.clone(), cover: there.cover.clone(), ..d.clone() };
     Some(match merge3(&bare(&own), &bare(whole), there) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) })
 }

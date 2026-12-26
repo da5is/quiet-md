@@ -235,10 +235,14 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         let whole = all.first().map(|e| e.read(cx).core.whole().into_owned());
         let saved = store.with(Some(id), |s| s.save_scopes(id, &scopes, whole.as_ref()))?;
         let mut not = saved.not;
+        if std::env::var_os("DBGX").is_some() { println!("DBG scopes {:?}\n    not {:?} meta {} merged {:?} outside {outside}", scopes.iter().map(|s| (s.filed.key.text.clone(), s.base.is_some(), s.now.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>())).collect::<Vec<_>>(), not.iter().map(|n| n.as_ref().map(|n| n.0.clone())).collect::<Vec<_>>(), saved.meta.is_some(), saved.merged.iter().map(|m| m.is_some()).collect::<Vec<_>>()); }
         let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
         // First those that are not in the file: what they are inside of is as it was still.
         let out: Vec<Out> = views.iter().zip(&not).filter_map(|(e, n)| { let (why, base) = n.clone()?; Some((e.clone(), why, base)) }).collect();
         let any = left.is_some() || !out.is_empty();
+        // One not to be found any more whose words are in the file all the same, as part of another that was saved: its heading was taken into the text.
+        let (there, out): (Vec<Out>, Vec<Out>) = out.into_iter().partition(|(e, ..)| saved.meta.is_some() && views.iter().zip(&not).any(|(o, n)| n.is_none() && o.read(cx).core.scope_has_all(&e.read(cx).core)));
+        for (e, why, _) in there { if let crate::store::NotWithin::Lost(found) = why { e.update(cx, |e, cx| { e.core.scope_kept(); e.core.lose_scope(found, None); e.follow_lost(cx); cx.notify(); }); } }
         set_out(id, out, left, stamp, &all, cx);
         let Some(meta) = saved.meta else { if any { continue } return end(refused, None) };
         let (mut back, mut ours) = (vec![], vec![]);
