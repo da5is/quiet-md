@@ -918,6 +918,20 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// 整理: only where a vault is open. The rules are the vault's Linter's, each to be left out here.
+    fn lint_group(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = crate::prefs::prefs();
+        let vault = self.store.top_dirs().iter().find_map(|d| fdl_core::library_paths::vault_of(d))?;
+        let mut rows = vec![row(tr("按 Ctrl+S 时整理改过的地方", "Lint what was edited on Ctrl+S").replace("Ctrl+S", &crate::shortcuts::hint("editor::Save", "⌘S")),
+            desc(tr("只动打开后改过的段落和它们旁边的空行，按仓库里 Linter 插件的规则；自动保存从不整理。整篇笔记用「整理这篇笔记」，先看改动。", "Only blocks edited since the note was opened, and the blank lines beside them, by the rules of the vault’s Linter plugin. Autosave never lints. For a whole note, Lint This Note shows the changes first.")),
+            switch("pref-lint", p.lint_on_save).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.lint_on_save = !p.lint_on_save, cx)))).into_any_element()];
+        for r in fdl_core::lint::Rules::of(&vault).on() {
+            let on = !p.lint_off.iter().any(|o| o == r.id());
+            rows.push(row(crate::editor::lint::rule_name(r), None, switch(r.id(), on).on_click(cx.listener(move |w, _, _, cx| w.set_pref(|p| if on { p.lint_off.push(r.id().into()) } else { p.lint_off.retain(|o| o != r.id()) }, cx)))).into_any_element());
+        }
+        Some(group("group-lint", Some(tr("整理（Obsidian 仓库）", "Lint (Obsidian vault)")), rows))
+    }
+
     /// 编辑: how typing behaves, what ⌘N makes, quick notes and the snapshots kept (split off 通用,
     /// 2026-12-04).
     fn editing_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -967,6 +981,7 @@ impl SettingsView {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
+            .children(self.lint_group(cx))
             .child(group("group-code", Some(tr("代码块", "Code blocks")), vec![
                 // @zhijunio on X, 2026-12-12.
                 row(tr("代码块自动换行", "Wrap code blocks"), desc(tr("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "New and pasted code blocks show long lines wrapped, as do those in Markdown files. Each block can still change it from its menu.")),

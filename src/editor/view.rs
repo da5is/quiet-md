@@ -455,6 +455,7 @@ pub struct Editor {
     pub(super) days_for: Option<String>,
     /// Files put in this page, when it is a vault's (attach.rs).
     pub(super) attach: super::attach::AttachUi,
+    pub(super) lint: super::lint::LintUi,
     /// A page not on disk yet (`Workspace::make_draft`).
     pub draft: Option<Draft>,
     /// Its vault shows no name above a note's text (`VaultProfile::inline_title`).
@@ -897,6 +898,7 @@ impl Editor {
             days: None,
             days_for: None,
             attach: Default::default(),
+            lint: Default::default(),
             draft: None,
             title_off: false,
             filed: None,
@@ -1139,6 +1141,7 @@ impl Editor {
         let reveal = intent == ScrollIntent::RevealCaret;
         // (a section on a topic page: what would have reached out of it was taken back)
         self.core.settle();
+        self.sync_spelling(cx);
         if self.core.take_refused() { cx.emit(EditorEvent::Refused); }
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
@@ -3224,6 +3227,7 @@ impl Editor {
         }
         self.core.break_coalescing();
         cx.emit(EditorEvent::Save);
+        self.lint_edited(window, cx);
     }
 
     fn on_add_comment(&mut self, _: &k::AddComment, window: &mut Window, cx: &mut Context<Self>) {
@@ -3470,6 +3474,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_copy))
             .on_action(guard(cx, Self::on_copy_markdown))
             .on_action(guard(cx, Self::on_space_cjk))
+            .on_action(guard(cx, |e, _: &k::LintNote, w, cx| e.lint_note(w, cx)))
             .on_action(guard(cx, |e, _: &k::FormatJson, w, cx| e.format_json(JsonFormat::Pretty, w, cx)))
             .on_action(guard(cx, |e, _: &k::CompactJson, w, cx| e.format_json(JsonFormat::Compact, w, cx)))
             .on_action(guard(cx, Self::on_cut))
@@ -4554,7 +4559,7 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
     f: F,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |e, a: &A, w, cx| {
-        if e.cd.dialog.is_none() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+        if e.cd.dialog.is_none() && !e.lint_asks() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
             e.restore_multi_ime();
             f(e, a, w, cx)
         } else {

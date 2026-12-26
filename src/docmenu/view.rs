@@ -30,6 +30,8 @@ pub(crate) struct Shown {
     pub(crate) takes_children: bool,
     /// an `.html` or a `.base` is read, never written
     pub(crate) read_only_file: bool,
+    /// a page of an Obsidian vault (整理这篇笔记)
+    pub(crate) vaulted: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,
 }
@@ -42,7 +44,7 @@ pub(crate) enum Act {
     Sub(Option<DocSub>),
     Read(bool), FocusSwitch, Refs(bool), Mark, OnTop(bool), Find, Move(String), Pin(String), Lock(String),
     Child(String), Window(String), Copy(String), Template(String), UploadPictures, CopyMd, CopyPath { id: String, rel: bool },
-    Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Info, PageComment,
+    Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Lint, Info, PageComment,
     Comments, Delete(String), Shortcuts, Settings, Width(PageWidth),
 }
 pub(crate) type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -65,7 +67,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let sub_bounds = m.sub_bounds.clone();
     let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
     let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(page, Page::Doc) && matches!(i, Item::View)) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
+    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(page, Page::Doc) && matches!(i, Item::View)) && !((read_only_file || reading) && matches!(i, Item::UploadPictures)) && !(matches!(i, Item::Lint) && (!m.vaulted || read_only_file || reading))).collect();
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
@@ -174,6 +176,9 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
             Item::Print => menu_item("dm-print", "printer", crate::l10n::text("打印"), false, false)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Print(print_id))).into_any_element(),
+            Item::Lint => menu_item("dm-lint", "text-search", crate::l10n::tr("整理这篇笔记", "Lint This Note"), false, false)
+                .on_hover(hover_sub(stay))
+                .on_click(ask(to, Act::Lint)).into_any_element(),
             Item::IndentAll => menu_item("dm-indent-all", "indent-increase", crate::l10n::text("全文首行缩进"), false, false)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::IndentAll)).into_any_element(),

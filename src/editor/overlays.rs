@@ -454,6 +454,7 @@ impl Editor {
         out.extend(self.button_layers(window, cx));
         out.extend(self.reminder_layers(window, cx));
         out.extend(self.countdown_overlays(window, cx));
+        out.extend(self.lint_overlay(window, cx));
         out.extend(self.touch_layers(window, cx));
         out
     }

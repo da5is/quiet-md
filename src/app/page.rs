@@ -316,6 +316,7 @@ impl Workspace {
             refs_shown: !entry.is_some_and(|e| e.meta.refs_hidden),
             read_only_file: entry.is_some_and(|e| e.meta.read_only_file()),
             takes_children: self.takes_children(&id),
+            vaulted: page == Page::Doc && self.store.with(Some(&id), |s| Ok(s.in_vault(&id))).unwrap_or(false),
             reading: self.reading(),
             on_top: self.on_top,
             focus: self.focus_mode.switch(),
@@ -387,6 +388,10 @@ impl Workspace {
             Act::IndentAll => {
                 self.close_doc_menu(cx);
                 if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.indent_all_paragraphs(window, cx)); }
+            }
+            Act::Lint => {
+                self.close_doc_menu(cx);
+                if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.lint_note(window, cx)); }
             }
             Act::Info => self.open_doc_info(window, cx),
             Act::PageComment => {

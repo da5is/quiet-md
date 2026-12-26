@@ -27,6 +27,7 @@ pub mod image;
 pub mod keymap;
 mod link;
 pub(crate) mod linked;
+pub(crate) mod lint;
 pub mod links;
 pub mod menus;
 pub(crate) mod overlays;

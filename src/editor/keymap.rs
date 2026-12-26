@@ -48,6 +48,7 @@ actions!(
         Copy,
         CopyMarkdown,
         SpaceCjk,
+        LintNote,
         FormatJson,
         CompactJson,
         Cut,
