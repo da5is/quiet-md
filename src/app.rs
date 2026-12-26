@@ -779,7 +779,7 @@ impl Workspace {
                     && let Err(error) = this.store.recover_later(&ed.read(cx).core.doc) {
                     crate::logging::write(&format!("Could not preserve unsaved document: {error:#}"));
                 }
-                if !this.store.file_task_busy() && let Err(e) = crate::editor::linked::save_open(cx) { crate::logging::write(&format!("Could not preserve a page edited inside another: {e:#}")); }
+                if !this.store.file_task_busy() && let Err(e) = crate::editor::linked::save_quitting(cx) { crate::logging::write(&format!("Could not preserve a page edited inside another: {e:#}")); }
                 // What was written last is what was last seen of it, as when the page is left (#488); a 数据表 behind too.
                 if !this.unsaved && let Some(id) = &this.current { this.store.forget_loaded(id); }
                 for (id, _) in this.parked_pages_open() { this.store.table_left(&id); }

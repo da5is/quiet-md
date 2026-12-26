@@ -163,7 +163,7 @@ This approach copies the entire document at each history step. A historical benc
 - Children of text, heading and list blocks get separate rows (`flattens`). Containers draw children within the container row.
 - `sync_items` uses `hash_block` as the row key. It compares keys with the previous frame and uses `splice` on the interval between the unchanged prefix and suffix. Only changed rows need new height measurements.
 - `hash_block` hashes text length. The list remeasures visible rows each frame. A same-length change such as applying ⌘B to a paragraph may leave an offscreen cached height temporarily stale. Hashing the text itself added about 3 ms per keystroke for a million-character document. See the measurements in the comments in `render.rs`.
-- A section edited where a topic page shows it is an `Editor` whose `Core` is within that scope (`editor/scope.rs` in core; obsidian-vault.md 5.2): `core.doc` is only its blocks, `Core::whole` the page. What saves or mirrors a page shown inside another takes `whole`, never `doc`.
+- A section edited where a topic page shows it is an `Editor` whose `Core` is within that scope (`editor/scope.rs` in core; obsidian-vault.md 5.2): `core.doc` is only its blocks, `Core::whole` the page. What mirrors a page shown inside another takes `whole`, never `doc`, and only from a view that is `Core::in_step`; a save takes just the scope (`Core::scope_save`, `Store::save_scopes`) and puts it in the file's own page.
 - In an Obsidian vault the page's list goes on into what is sent to it (`Item::Topic`, `editor/topic.rs`; docs/design/obsidian-vault.md 5.1), after the page's own rows and apart from its document. Each section there is drawn by an `Editor` holding only its blocks, laid out whole instead of as a list (`Editor::flow`).
 - The scrollbar uses the vendored GPUI method `ListState::estimated_scroll_metrics` to estimate unmeasured rows from average row height. See vendor/PATCHES.md.
 
@@ -201,6 +201,7 @@ This approach copies the entire document at each history step. A historical benc
 | `template.rs` | 模板: the templates folder's names in each language (`is_folder_name`) and the placeholders a copy fills (`{{date}}`, `{{time}}`, `{{weekday}}`, `{{title}}`, `{{date:FMT}}`, 日期/时间/星期/标题), keeping a placeholder's style; `Store::from_template` / `templates` / `save_as_template` copy with them |
 | `editor/core.rs` | Editing engine |
 | `editor/scope.rs` | A `Core` of one section or list item of a page: what it can reach, the page around it, following other views of it |
+| `sections/filed.rs` | What finds that scope in its page's file, where it ends there, and what a save of it takes |
 | `editor/table_ops.rs` | Table operations and cell selection (`CellSel`) |
 | `editor/vim.rs` | Vim 编辑模式's state machine: modes, motions, operators, text objects, counts, register, `.` repeat and Flash targets, editing only through `Core` |
 | `editor/fuzz_tests.rs` | Random edit fuzzer |

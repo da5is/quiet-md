@@ -144,6 +144,8 @@ impl Editor {
         // Another view of the page may be in this window, which can't be asked while it is handling this.
         let (me, window) = (cx.weak_entity(), window.window_handle());
         cx.defer(move |cx| {
+            // (what is typed in another card of it, left by this press, is saved, or is that card's alone: a `%%` open there hides the headings below)
+            linked::settle(&source, cx);
             let peer = linked::peer(&source, cx);
             let _ = window.update(cx, |_, window, cx| me.update(cx, |e, cx| if e.begin_edit(key, &card, &source, peer, window, cx) { e.enter_card(key, what, window, cx) }));
         });

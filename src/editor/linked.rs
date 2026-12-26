@@ -46,6 +46,8 @@ thread_local! {
     static OF: std::cell::RefCell<std::collections::HashMap<String, (String, String)>> = Default::default();
     /// `save_open` is at it.
     static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `save_quitting` is at it: a window is being updated, and can't be asked.
+    static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The pages edited in one since it was last saved, those above among them.
     static CHANGED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
@@ -65,8 +67,8 @@ fn wholes(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { showing(id, cx).into_
 /// The views' sections of page `id` that are the page the others have too (`Core::in_step`), and typed in since they were saved.
 fn typed(id: &str, cx: &App) -> Vec<Entity<Editor>> { editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.in_step() && c.scope_typed() }).collect() }
 
-fn behind(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().map(|h| (h.behind)(id, cx)).unwrap_or_default() }
-fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().map(|h| (h.showing)(id, cx)).unwrap_or_default() }
+fn behind(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().filter(|_| !QUITTING.get()).map(|h| (h.behind)(id, cx)).unwrap_or_default() }
+fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().filter(|_| !QUITTING.get()).map(|h| (h.showing)(id, cx)).unwrap_or_default() }
 
 fn store(cx: &App) -> Option<SharedStore> { cx.has_global::<SharedStore>().then(|| cx.global::<SharedStore>().clone()) }
 
@@ -428,10 +430,16 @@ fn save_any(id: &str, cx: &mut App) {
     match of.iter().find(|e| !e.read(cx).core.is_within()) { Some(e) => { save(id, e, cx); } None => if typed(id, cx).is_empty() { saved_now(id); } }
 }
 
+/// What is typed in page `id`'s sections is in its file, or in no page but its own.
+pub(crate) fn settle(id: &str, cx: &mut App) { if !typed(id, cx).is_empty() { save_any(id, cx); } }
+
 fn saved_now(id: &str) -> bool { let u = UNSAVED.with(|u| u.borrow_mut().remove(id)).is_some(); CHANGED.with(|c| c.borrow_mut().remove(id)) || u }
 
 /// Page `id`'s file is not there any more, nor under another name.
 fn gone(id: &str, store: &SharedStore) -> bool { store.file_path(id).is_none_or(|p| matches!(p.try_exists(), Ok(false))) }
+
+/// `save_open` as the app quits, called from within a window's own update. The windows have saved their pages by then.
+pub(crate) fn save_quitting(cx: &mut App) -> anyhow::Result<()> { QUITTING.set(true); let r = save_open(cx); QUITTING.set(false); r }
 
 /// The app is quitting, or a window closing: every page edited in such a view is written now, not a moment later, and
 /// one that can't be is a recovery copy. An error when one can be neither: only its editor has the text.

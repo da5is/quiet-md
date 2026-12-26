@@ -630,5 +630,37 @@ fn a_section_deleted_outside_stays_deleted_with_a_tab_open(cx: &mut TestAppConte
         SHOWN.with(|s| *s.borrow_mut() = Default::default());
     }
 }
+/// A comment opened in one card and the caret put in the next at once: that one opens, though the comment hides its heading while it is in the page.
+#[gpui::test]
+fn a_card_below_an_open_comment_is_edited(cx: &mut TestAppContext) {
+    let page = "## [[T]] a\n\none\n\n## [[T]] b\n\ntwo\n\n%% note %%\n";
+    let mut v = Shown::note("below", page, cx);
+    let (_, a) = v.begin("n: T a");
+    v.typed(&a, "one", " %");
+    v.cx.update(|window, cx| a.update(cx, |e, cx| { e.core.backspace(); e.core.backspace(); e.core.enter(); e.core.insert_text("%% open"); e.changed(window, cx); }));
+    let (_, b) = v.begin("n: T b");
+    v.typed(&b, "two", " typed");
+    v.saved();
+    assert_eq!(v.file("n.md"), page.replace("two", "two typed"));
+    assert_eq!(v.text(&a), "one\n%% open");
+    v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+}
+
+/// The app quits a moment after a letter, from within a window's own update, when that window can't be asked what it shows: saved all the same.
+#[gpui::test]
+fn quitting_asks_no_window(cx: &mut TestAppContext) {
+    let page = "## [[T]] a\n\none\n\n## Other\n\nelse\n";
+    let mut v = Shown::note("quitting", page, cx);
+    let (_, a) = v.begin("n: T a");
+    static BUSY: linked::Host = linked::Host {
+        showing: |_, _| panic!("a window is being updated"), behind: |_, _| panic!("a window is being updated"),
+        mirror: |_, _, _| {}, merged: |_, _, _| {}, bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+    };
+    linked::TEST_HOST.set(Some(&BUSY));
+    v.typed(&a, "one", " typed");
+    v.cx.update(|_, cx| linked::save_quitting(cx).unwrap());
+    linked::TEST_HOST.set(None);
+    assert_eq!(v.file("n.md"), page.replace("one", "one typed"));
+}
 impl Shown { fn copies(&self) -> Vec<String> { let mut v = vec![]; self.store.each(|s| v.extend(fdl_core::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| fdl_core::vfs::read_to_string(e.path()).unwrap()))); v } }
 impl Shown { fn quietly(&mut self, f: impl FnOnce(&mut Editor)) { let e = self.editor.clone(); self.cx.update(|_, cx| e.update(cx, |e, _| f(e))); self.settle(); } }
