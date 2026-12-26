@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0, 1 and 2 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1), read-only. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 to 3 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -222,7 +222,7 @@ It replaces the linking-lines list, for vault pages only (`src/editor/topic.rs`)
 - **Live.** The index is asked again when the library moved since the last time: a save or rename here, or a listing after an outside change, in whichever window. One question at a time; an answer is dropped when the library has moved past it. The row at the top of the view stays where it is, and folds, the row the keys are on and the text selected in a card stay with their cards, which are known by note, heading and number rather than by content.
 - **Keys.** See docs/design/FOCUS.md.
 
-**How a card is drawn.** A section is read and cut out of its page on another thread (`Store::sections_job`), and shown by an `Editor` of its own holding just those blocks, read-only and drawn at its whole height (`topic::Flow`). It is the page's renderer, not a second one, so code, tables, lists, pictures and links look and work as in the source. This differs from the first plan, which made an editor only on a click: a read-only one costs little (a frame that makes one stays under 8 ms) and the renderer needs one anyway. The editors of the last 24 cards and the sections of the last 160 are kept, besides those in view.
+**How a card is drawn.** A section is read and cut out of its page on another thread (`Store::sections_job`), and shown by an `Editor` of its own holding just those blocks, read-only until it is edited (5.2) and drawn at its whole height (`topic::Flow`). It is the page's renderer, not a second one, so code, tables, lists, pictures and links look and work as in the source. This differs from the first plan, which made an editor only on a click: a read-only one costs little (a frame that makes one stays under 8 ms) and the renderer needs one anyway. The editors of the last 24 cards and the sections of the last 160 are kept, besides those in view.
 
 An embedded page inside a card shows as a card, as it does inside any embedded page. Exporting and printing leave the pane out for now.
 
@@ -230,18 +230,44 @@ An embedded page inside a card shows as a card, as it does inside any embedded p
 
 ### 5.2 Editing the source, never a copy
 
-A clicked card opens `linked::open(source)` with a new `Editor::scope: Option<ScopeKey>`, in place of its read-only editor (`topic::Live::editor`), drawn the same way (`Editor::flow`). The editor holds the **whole** source document and shows only the scope's rows. Saving therefore goes through the normal page save: outside changes are merged, and lines outside the scope keep their bytes.
+A card pressed becomes an editor of that section (`linked::open_scope`, `src/editor/topic/edit.rs`), drawn in the place of the read-only one and the same way (`Editor::flow`), the caret where the press was.
 
-What the scope must guarantee:
+**The scope.** It is enforced in core, not in the view (`editor/scope.rs`, `Core::within`). The `Core` has the whole page, shared with the other cards of it, but its `doc` holds only the scope's blocks. The caret, Select All, find, drag and drop, block selection, Vim and every edit work on `doc`, so a neighbour can't be joined with, moved or deleted: it isn't there. The page's title isn't there either. `Core::whole` puts the blocks back in their place in the page, which is what other views and the save get. This is stronger than the first plan, a filter over the whole document that each operation would have to respect.
 
-- The caret, Select All, find, drag and block selection stay inside it. Backspace at its start and Delete at its end do not join a neighbour.
-- The heading that sets the scope is shown but locked. Changing its links or level changes routing, so that is done in the source page.
-- Typing a heading that would end the scope splits it. The card keeps showing the new part until it loses focus, then follows the rules.
-- After an outside change the scope is found again by `ScopeKey`. If it is missing or no longer unique, the card turns read-only and offers to open the source. It never guesses.
-- Two cards from one source, and a tab showing it, share one live document through `linked::mirror`.
-- Undo applies to the source document.
-- **A refused edit keeps its text.** If the source moved, was deleted or cannot be written, nothing is put elsewhere and the card stays open with what was typed, ready to copy.
-- A change with no visible result in the card says where it went.
+**The file.** Blocks that did not change were already written back as they are, but not in every case: where the result would not read back, more of the file was written anew. A save from a card writes only the lines of what changed (`markdown::write_narrow`). The result is then compared with the file: a byte changed outside the scope's lines, and it is not written (`Store::save_within`). The blank lines between a heading and its text belong to the scope, those after its last line do not. A page being edited in a tab as well is saved without that last comparison, as other parts of it may really have changed.
+
+**What can be typed.**
+
+| Where | Rule |
+|---|---|
+| A section's heading | Locked whole, words too: they are what finds the section again, and what `[[Note#Heading]]` elsewhere names. A small lock stands beside it while the card is edited. A press on it says why, with a button that opens the note there |
+| A list item's own line | Its words can be changed. Its links can't, nor how they show, nor can another be added; it stays an item of its kind (a bullet can become a task). An edit that would do any of this is taken back whole, and the card says why |
+| Under an item | Anything. Enter at the end of the item's own line starts a line under it. What would put something beside the item, or take a line out from under it, does nothing |
+| What a card leaves out ("Show 21 more") | Not edited, so Select All and Delete never touch text that isn't shown. "Show more" adds it |
+| An empty line at the scope's end | Where the caret waits, not text: it is not written |
+
+**A heading typed** that ends the section splits it. The card keeps showing both parts until the caret leaves, then each is listed by the rules.
+
+**The list stays put.** While the caret is in a card, that card keeps its place, name and filters, even when an edit removed the reason it is there. The other cards go on following the library. When the caret leaves, the card is saved and listed anew. Its editor and its undo history stay for the last 8 cards left.
+
+**One live document.** Cards of one page, the page in a tab and other windows follow each other letter by letter (`linked::mirror`, `Core::follow`). A change outside the scope leaves the card's caret, menus and history alone.
+
+**Undo** in a card goes back to where the card was opened and only ever changes the scope: a step holds nothing else. It stops earlier when a step back would have a block twice or lose one, because another view moved it into or out of the section, a split was settled, or another program rewrote every block of it. A tab showing the page has the card's edits as steps of its own.
+
+**Saving.** 800 ms after the last letter, at most 5 seconds after the first; at once with Ctrl+S, when the caret leaves, and for a task ticked in a card nobody edits. A change outside is merged as in any save, with the conflict and shrink bars in the card. Quitting, or closing the tab or window, saves every card, those scrolled away too. What can't be saved is a recovery copy (3.1); if that fails as well, the app or window stays open.
+
+**When the section can't be found.** Before anything is written the scope is looked for in the file as it is now, by `sections::find`. Missing or not unique: nothing is written, the card turns read-only, keeps what was typed and says so, with "Copy text", "Open in its note" and "Dismiss". Dismissing it, or quitting, leaves a recovery copy. A save refused for another reason (a locked file, one cut short) keeps the card editable, says why, and is tried again every few seconds.
+
+**Keys.** Enter on a card edits it, Space opens its note, Esc in a card goes back to the card. Ctrl+F in a card searches that section. PageUp and PageDown go to its first and last line. The page scrolls to keep the caret in view; a card scrolled away keeps the keyboard, and typing brings it back.
+
+**Known limits.**
+
+- A card's embedded pages show as cards, and comments can't be seen there (as in 5.1).
+- Undo doesn't cross a card that was let go of (more than 8 cards back, or the page left).
+- A few combinations can't be written without touching the lines beside them, for example a paragraph that would run into a numbered list outside. Of random edits 0.1% of the saves were refused for that. The text then stays in the card with the reason, and the next edit usually resolves it.
+- Two sections of one page edited at once, one of them deleted outside in that moment, and the other split by a heading typed: the second is saved as a merge, which can bring back the first one's text in the file.
+
+**Cost.** In a page of a million characters: a letter and its frame in a card 0.7 ms, 1.5 ms with a second card of the page following; opening the card 65 ms; the first save up to 300 ms, later ones about 60 ms, as for any page edited inside another. `quick` profile, a two-core Linux machine (`a_card_of_a_long_page` prints them).
 
 ## 6. Other behaviour
 
@@ -326,7 +352,7 @@ Each phase is its own change and can be used without the later ones.
 | 0. Safety | Remove history with its replacements (3.1), `VaultProfile`, F2 to F5, F9 to F11, fixtures | Opening, browsing and closing the fixture vault changes no byte and adds no file; no code path writes history; every conflict test keeps both texts |
 | 1. Index | `sections.rs`, `link_index.rs`, `quiet routes <page>` and `quiet vault check` (read-only) | All routing fixtures pass; the output matches Obsidian on a copy of the vault |
 | 2. Topic pages | Pane, dates, filters, grouping, ambiguous links | Empty topics show every section once and stay zero bytes |
-| 3. In-place editing | `Editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
+| 3. In-place editing | `editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
 | 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
 | 5. Lint | Rules, diff, route check | Linting twice equals linting once; routes never change |
 | 6. The rest | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
@@ -364,7 +390,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Routing | A table of source, target, role and exact lines, one row per rule in 4.1 (`sections/tests.rs`: every link of every fixture page; rules 8 and 9 in `link_index/tests.rs`); the order of links in a heading makes no difference; scopes agree with the parser on `#` in fences |
 | Index | An incremental update equals a full rebuild after random edits, renames, additions and deletions; a name with one answer has the answer a click has |
 | Vault untouched | A hash of every file and the file list, before and after open, browse, search and close |
-| Scoped edits | Fuzz: random edits in a scope, then bytes outside it are equal. Add the scope to `step` in `fuzz_tests.rs` |
+| Scoped edits | Fuzz (`editor/scope/tests.rs`): the editor's random edits (`step`) in a random scope of random pages, saved now and then; every byte outside its lines is equal, the caret never leaves, undo and redo hold. Three scopes and the page itself edited in turn stay one page. Through the library (`store/within/tests.rs`): CRLF without a last newline, a nested item, first and last sections, no blank line before a heading, twins, changes outside in the same and another section, a rename and a deletion |
 | Concurrent edits | The file is changed before the save, during the merge, and just before the rename; the same block and another block; the source is deleted or renamed. No text is lost: each version is in the file, a conflict record or a recovery copy. Also: the write after a save's look, a failure after the swap, a pick racing a write, a leftover backup, a conversion, and records after a rename (`store/vault_tests.rs`). In a sync: during the fetch, at the last look, in the swap, and an unreadable file (`remote/engine/tests.rs`). Quitting with a page edited inside another (`editor/linked.rs`) |
 | Broken reads | A note emptied, cut to half, locked, or not downloaded, while open, while edited and while closed: never saved over, and the text can be recovered. An ordinary section deletion does not set off the guard, but leaves a copy. An older version put back; a note read or written by the command line; an emptied file accepted once, then emptied again |
 | Vault identity | A vault renamed, a new one at its old path, a link left there: each has its own metadata and trash. A folder removed and added again keeps its records and copies (`top_folders.rs`). The case-only rename on Windows needs a check by hand |
@@ -375,7 +401,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Lint | Idempotent; empty topics stay empty; routes equal before and after; untouched blocks byte-equal |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
 | Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |
-| Interface | The pane over the fixture vault (`src/editor/topic/tests.rs`): every section once, the filters, a change outside and one here, the place kept, stale answers dropped, the topic file at zero bytes; its order, groups, filters and folds in `topic_list/tests.rs`. A card edit: phase 3 |
+| Interface | The pane over the fixture vault (`src/editor/topic/tests.rs`): every section once, the filters, a change outside and one here, the place kept, stale answers dropped, the topic file at zero bytes; its order, groups, filters and folds in `topic_list/tests.rs`. A card edited: its file, its place in the list, a task ticked, a split, two cards of one page, the section gone, quitting and scrolling away |
 
 Run `scripts/check.sh --dev` while working and `scripts/check.sh` before a push. CI builds Windows only, so OneDrive attributes and watcher behaviour need the full CI job as well as a check by hand.
 
