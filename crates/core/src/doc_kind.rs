@@ -66,6 +66,11 @@ pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
 const FILES: [&str; 66] = ["docx", "doc", "docm", "dotx", "rtf", "odt", "pages", "xlsx", "xls", "xlsm", "xlsb", "ods", "numbers", "csv", "tsv", "pptx", "ppt", "pptm", "ppsx", "odp", "key", "pdf", "html", "htm", "mht", "mhtml", "txt", "log",
     "json", "xml", "yaml", "yml", "epub", "msg", "eml", "ics", "vcf", "zip", "7z", "rar", "tar", "gz", "svg", "tif", "tiff", "heic", "avif", "ico", "psd", "ai", "drawio", "vsdx", "one", "mp3", "m4a", "wav", "ogg", "flac", "aac", "mp4", "mov", "m4v", "mkv", "webm", "avi", "sqlite"];
 
+/// A file by whose name no list of documents or pictures has it (`library_files::others_in`).
+pub fn names_other_file(name: &str) -> bool {
+    kind_of_name(name).is_none() && name.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && FILES.iter().any(|f| f.eq_ignore_ascii_case(e)))
+}
+
 /// The file `![[name]]` or `[[name]]` names, when its extension says it is one no page is (`FILES`, a picture).
 pub fn names_file(name: &str) -> bool {
     let ext = name.trim().rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();

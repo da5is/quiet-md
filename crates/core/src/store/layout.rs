@@ -121,8 +121,9 @@ pub(super) fn scan(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocKind, bool)
 
 /// Observe each input before reading it, so a change during the walk invalidates the next poll.
 pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, observe: &mut impl FnMut(&Path)) -> Scan {
-    /// Whether something under `rel` is listed, and whether a picture is under it.
-    fn walk(root: &Path, rel: &str, rules: &mut Vec<crate::shown::Ignore>, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, out: &mut Scan, observe: &mut impl FnMut(&Path)) -> (bool, bool) {
+    /// Whether something under `rel` is listed, and whether a picture is under it. In an Obsidian vault (`vault`) a
+    /// folder of Word, PDF and other files shows too: its page lists them (`library_files::others_in`).
+    fn walk(root: &Path, rel: &str, vault: bool, rules: &mut Vec<crate::shown::Ignore>, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, out: &mut Scan, observe: &mut impl FnMut(&Path)) -> (bool, bool) {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
         observe(&dir);
         let Ok(rd) = crate::vfs::read_dir(&dir) else { out.partial = true; return (false, false) };
@@ -137,6 +138,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
         // a repository's own `.git` folder, or a worktree's `.git` file
         let git = entries.iter().any(|(n, k)| n == ".git" && (k.fs_is_dir() || k.fs_is_file()));
         let ignore = entries.iter().any(|(n, k)| n == ".gitignore" && k.fs_is_file());
+        let vault = vault || entries.iter().any(|(n, k)| n == crate::library_paths::OBSIDIAN && k.fs_is_dir());
         if git && let Some(x) = crate::shown::exclude_of(&dir.join(".git")) { observe(&x); }
         if ignore { observe(&dir.join(".gitignore")); }
         let pushed = crate::shown::Ignore::read(&dir, rel, git, ignore);
@@ -157,7 +159,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             let child = join_rel(rel, &name);
             if kind.fs_is_dir() {
                 if crate::shown::skips_folder(&dir.join(&name), &name, base_name(rel), &names) || crate::shown::ignored(rules, &child, true) { out.skipped.push(child); continue; }
-                match walk(root, &child, rules, ours, out, observe) {
+                match walk(root, &child, vault, rules, ours, out, observe) {
                     (true, _) => { out.dirs.push(child); shows = true; }
                     (false, p) => { pictured |= p; out.empty.push(child); }
                 }
@@ -172,6 +174,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             } else if kind.fs_is_file() && let Some(of) = crate::recovery::leftover(&name) {
                 if matches!(crate::doc_kind::DocKind::of_name(of), Some((DocKind::Doc | DocKind::Board, _))) { out.leftovers.push(child); }
             } else if kind.fs_is_file() && crate::shown::is_picture(&name) && !crate::shown::ignored(rules, &child, false) { pics.push(child); }
+            else if vault && kind.fs_is_file() && !name.starts_with('~') && crate::doc_kind::names_other_file(&name) && !crate::shown::ignored(rules, &child, false) { shows = true; }
         }
         rules.truncate(rules.len() - n_rules);
         pictured |= !pics.is_empty();
@@ -183,7 +186,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
         (shows || (!rel.is_empty() && names.iter().all(|n| n.starts_with('.') && !n.ends_with(".icloud"))), pictured)
     }
     let mut out = Scan::default();
-    walk(root, "", &mut vec![], ours, &mut out, observe);
+    walk(root, "", crate::library_paths::vault_of(root).is_some(), &mut vec![], ours, &mut out, observe);
     out
 }
 

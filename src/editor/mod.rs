@@ -20,6 +20,7 @@ pub mod emoji;
 mod embed;
 mod emoji_picker;
 mod file;
+pub(crate) use file::{format_size, type_icon};
 mod find;
 mod gap;
 mod grid;

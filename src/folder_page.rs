@@ -13,6 +13,7 @@ mod pictures;
 mod masonry_page;
 pub(crate) mod menus;
 pub(crate) mod cards;
+mod files;
 use crate::l10n::display_title;
 use crate::model::BlockKind;
 use crate::search::doc_icon;
@@ -536,6 +537,8 @@ pub struct FolderPage {
     pub(crate) list_hover: Option<SharedString>,
     /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
     pub(crate) masonry: Rc<crate::masonry::Masonry>,
+    /// The Word, Excel and other files of the folder shown (`files`).
+    files: RefCell<files::Files>,
 }
 
 pub(crate) struct Level { pub(crate) key: (u64, u64), pub(crate) parent: Option<String>, pub(crate) order: Order, pub(crate) entries: Rc<Vec<Entry>> }
@@ -573,6 +576,7 @@ impl Default for FolderPage {
             level: Default::default(),
             list_hover: None,
             masonry: Default::default(),
+            files: Default::default(),
         }
     }
 }
