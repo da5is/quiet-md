@@ -221,6 +221,8 @@ pub(super) enum Item {
     Below,
     /// Row n of what is sent to the page (topic.rs), after all of the page's own.
     Topic(usize),
+    /// Row n of the older daily notes (days.rs), after those.
+    Day(usize),
 }
 
 /// What to bring into view once the frame is laid out.
@@ -1510,7 +1512,7 @@ impl Editor {
         // The space below the last block changes with 打字机模式 and the page's height.
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
         // What is sent to the page comes after its own rows, which are listed without it.
-        self.items.truncate(self.items.len() - std::mem::take(&mut self.items_topic));
+        self.items.truncate(self.items.len() - std::mem::take(&mut self.items_topic) - self.items_days);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
         // Snapshot before rendering any row: the list lends its state mutably during layout.
@@ -1529,10 +1531,11 @@ impl Editor {
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
-        (self.core.generation, seed, keys[0], links, &nonces, self.topic_generation()).hash(&mut fh);
+        (self.core.generation, seed, keys[0], links, &nonces, self.topic_generation(), self.days_generation(), self.below_h.to_bits()).hash(&mut fh);
         let frame_key = fh.finish();
         if self.items_key == Some(frame_key) {
             self.list_topic_rows();
+            self.list_day_rows();
             self.settle_cat_items(None);
             return;
         }
@@ -1578,6 +1581,7 @@ impl Editor {
 
         let own = keys.len();
         keys.extend(self.topic_row_keys(seed));
+        keys.extend(self.day_row_keys(seed));
         let kept = self.topic_top();
         let old = &self.item_keys;
         let pre = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
@@ -1590,6 +1594,7 @@ impl Editor {
             // (the list would otherwise snap to its first line).
             let top = self.list.logical_scroll_top();
             self.list.splice(range.clone(), count);
+            self.day_rows_spliced();
             if range.contains(&top.item_ix) {
                 self.list.scroll_to(match count {
                     0 => ListOffset { item_ix: pre, offset_in_item: px(0.) },
@@ -1607,6 +1612,7 @@ impl Editor {
         self.items = items;
         self.item_keys = keys;
         self.list_topic_rows();
+        self.list_day_rows();
         self.settle_cat_items(spliced);
     }
 
@@ -1626,6 +1632,7 @@ impl Editor {
     pub(super) fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         if let Item::Topic(n) = item { return self.topic_row(n, window, cx) }
+        if let Item::Day(n) = item { return self.day_row(n, window, cx) }
         self.tables.row_at(ix);
         if let Item::Block { path, .. } = &item {
             let mut list = self.core.doc.blocks.as_slice();
@@ -1785,10 +1792,10 @@ impl Editor {
                 .w_full()
                 .children(self.page_comments(window, cx))
                 .children(self.refs_list(window, cx).filter(|_| !self.embedded && self.topic.is_none()))
-                .child(div().h(px(if self.topic.is_some() { super::topic::GAP } else { self.below_h })).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
+                .child(div().h(px(if self.topic.is_some() || self.day_rows() > 0 { super::topic::GAP } else { self.below_h })).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
-            Item::Topic(_) => div().into_any_element(),
+            Item::Topic(_) | Item::Day(_) => div().into_any_element(),
         };
         let targets = r.targets.into_inner();
         self.handle_targets.extend(targets);
@@ -1936,7 +1943,7 @@ impl Editor {
             if let Some(r) = range && let Some(b) = l.rects_for(r).into_iter().next() { return Some(b) }
         }
         // or in a section shown under it
-        self.topic_probe(needle, cx)
+        self.topic_probe(needle, cx).or_else(|| self.day_probe(needle, cx))
     }
 
     /// devtools `sel`: the caret's unit (in document order), offset, x and y on the page, the
@@ -2231,9 +2238,11 @@ impl Editor {
         self.which_key.2 = active;
         self.touch_frame(focused, window, cx);
         self.sync_topic(window, cx);
+        self.sync_days(window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.hold_topic_row(cx);
+        self.hold_day_row(cx);
         self.sync_lit(window);
         let generation = self.core.generation;
         // Typing keeps the units (the blocks are the same), and the formula numbers unless a formula's block was typed in.
@@ -2252,6 +2261,7 @@ impl Editor {
 
         let flow = self.flow.is_some().then(|| self.flow_column(window, cx));
         let topic_layer = self.topic_layer(window, cx);
+        let day_bar = self.day_bar(cx);
         let entity = cx.entity();
         let focus = self.focus.clone();
         let dragging = self.dragging;
@@ -2540,6 +2550,7 @@ impl Editor {
             .children(comments)
             .when(whole, |d| d.child(self.page_scrollbar()))
             .children(topic_layer)
+            .children(day_bar)
             .children(file_line)
             .children(catalogue)
             .children(overlays)

@@ -718,7 +718,7 @@ mod doc_assets;
 mod vault_links;
 mod topics;
 mod capture;
-pub use capture::{Attachments, BadName, DayPage, Made, merge_draft, page_for_link, there};
+pub use capture::{Attachments, BadName, DayPage, DayRead, DaysJob, Made, make_new, merge_draft, page_for_link, there};
 mod within;
 pub use within::{NotWithin, Within};
 pub mod vault_check;

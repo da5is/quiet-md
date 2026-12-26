@@ -556,7 +556,7 @@ impl Editor {
     pub(super) fn topic_top(&self) -> Option<(Vec<u64>, Pixels)> {
         let p = self.topic.as_ref()?;
         let top = self.list.logical_scroll_top();
-        let n = top.item_ix.checked_sub(self.item_keys.len().checked_sub(p.drawn.len())?)?;
+        let n = top.item_ix.checked_sub(self.item_keys.len().checked_sub(p.drawn.len() + self.items_days)?)?;
         (n < p.drawn.len()).then(|| (p.drawn[n..].to_vec(), top.offset_in_item))
     }
     /// Where that row is now, or the first after it that is still there.

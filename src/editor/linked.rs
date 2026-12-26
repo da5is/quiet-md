@@ -58,8 +58,10 @@ fn store(cx: &App) -> Option<SharedStore> { cx.has_global::<SharedStore>().then(
 
 /// Document `id` in an editor of its own, shown inside another view: its live state and save
 /// baseline when it is open elsewhere already.
-pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Editor>> {
-    let peer = peer(id, cx);
+pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Editor>> { let peer = peer(id, cx); open_beside(id, peer, window, cx) }
+
+/// `open`, `peer` another view of the page, asked while no window is being updated (`peer`).
+pub(crate) fn open_beside(id: &str, peer: Option<Entity<Editor>>, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Editor>> {
     let doc = store(cx).ok_or_else(|| anyhow::anyhow!("no library"))?.load_for_edit(id, peer.is_some())?;
     let editor = made(id, doc, window, cx);
     if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }

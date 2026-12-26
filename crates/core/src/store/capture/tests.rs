@@ -228,3 +228,31 @@ fn new_notes_go_to_the_vaults_folder() {
     v.write(".obsidian/app.json", "{}");
     assert_eq!(s.new_note_path(Some(&id)), Some(vec![]));
 }
+
+/// Notes only online are there, are listed among the days, and are neither fetched to be shown nor taken for missing.
+#[test]
+fn an_online_only_note_is_there() {
+    let v = Vault::new("online", APP, &[("dailynotes/2026-01/2026-01-05.md", "# 2026-01-05\n\nhere\n"), ("dailynotes/2026-01/2026-01-06.md", "# 2026-01-06\n")]);
+    let mut s = v.open();
+    let far = v.0.join("dailynotes/2026-01/2026-01-06.md");
+    crate::vfs::set_dataless(&far, true);
+    assert_eq!((there(&far), there(&v.0.join("dailynotes/2026-01/2026-01-07.md"))), (Some(far.clone()), None));
+    assert_eq!(s.make_page(&far, &draft("mine")).unwrap(), Made::There(far.clone()));
+    let days = s.daily_notes(None);
+    let read = s.days_job(days.iter().map(|d| d.id.clone()).chain(["gone".into()]).collect()).run();
+    assert!(matches!(&read[..], [DayRead::Page(p), DayRead::Online, DayRead::Unread] if p.blocks.len() == 2), "{read:?}");
+    crate::vfs::set_dataless(&far, false);
+}
+
+/// Cut and pasted, or copied to another page, a file's card is its words again.
+#[test]
+fn a_files_card_goes_through_the_clipboard() {
+    let v = Vault::new("clip", APP, &[("A.md", "![[x.docx]]\n")]);
+    let mut s = v.open();
+    let id = v.id(&mut s, "A.md");
+    let doc = s.load(&id).unwrap();
+    assert!(doc.blocks[0].file_embed().is_some());
+    let mut back = crate::docxml::parse(&crate::docxml::serialize(&doc)).unwrap();
+    crate::markdown::wiki_file_embeds(&mut back.blocks);
+    assert_eq!(back.blocks[0].file_embed(), Some("x.docx"));
+}

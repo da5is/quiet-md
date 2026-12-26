@@ -236,6 +236,8 @@ pub struct Editor {
     pub(super) items_key: Option<u64>,
     /// How many of `items`, the last ones, are `topic`'s.
     pub(super) items_topic: usize,
+    /// And so many after them are the older daily notes' (days.rs).
+    pub(super) items_days: usize,
     /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
     /// listed at: typing then hashes only the rows it typed in (`sync_items`).
     pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
@@ -448,6 +450,9 @@ pub struct Editor {
     pub embedded: bool,
     /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
     pub(super) flow: Option<super::topic::Flow>,
+    /// The older daily notes under today's (days.rs), and the page that was asked for.
+    pub(super) days: Option<Box<super::days::Days>>,
+    pub(super) days_for: Option<String>,
     /// Files put in this page, when it is a vault's (attach.rs).
     pub(super) attach: super::attach::AttachUi,
     /// A page not on disk yet (`Workspace::make_draft`).
@@ -744,6 +749,7 @@ impl Editor {
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
             items_topic: 0,
+            items_days: 0,
             item_keys: vec![],
             items_key: None,
             items_base: (None, vec![]),
@@ -888,6 +894,8 @@ impl Editor {
             embeds: Default::default(),
             embedded: false,
             flow: None,
+            days: None,
+            days_for: None,
             attach: Default::default(),
             draft: None,
             title_off: false,
@@ -1075,7 +1083,9 @@ impl Editor {
         let sel = self.core.sel;
         let generation = self.core.generation;
         let board_at = self.open_board_at();
+        let untitled = self.core.untitled;
         self.core = core.clone();
+        self.core.untitled = untitled;
         self.core.extra.clear();
         self.core.sel = sel;
         self.core.block_sel = None;

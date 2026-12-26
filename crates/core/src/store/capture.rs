@@ -188,6 +188,23 @@ impl Attachments {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayPage { pub day: Day, pub id: String }
 
+/// A day's note read to be looked at.
+#[derive(Clone, Debug)]
+pub enum DayRead { Page(Section), /// Online only: not fetched for this.
+    Online, /// Its file can't be read just now, or is gone.
+    Unread }
+
+/// Notes read whole on another thread, to be shown: nothing is written, and none becomes a page being edited.
+pub struct DaysJob { store: Store, ids: Vec<String> }
+impl DaysJob {
+    pub fn run(self) -> Vec<DayRead> {
+        self.ids.iter().map(|id| {
+            if self.store.cloud_only(id).is_some() { return DayRead::Online }
+            self.store.load(id).map_or(DayRead::Unread, |doc| DayRead::Page(self.store.shown_apart(id, Document { blocks: doc.blocks, ..Default::default() })))
+        }).collect()
+    }
+}
+
 impl Store {
     /// The settings of the vault page `near` is in, else the one this library is (in); None: neither is in one.
     pub fn vault(&self, near: Option<&str>) -> Option<VaultProfile> {
@@ -212,6 +229,9 @@ impl Store {
         all.dedup_by_key(|d| d.day);
         all
     }
+
+    /// Pages `ids`, to read on another thread.
+    pub fn days_job(&self, ids: Vec<String>) -> DaysJob { DaysJob { store: self.only(ids.iter().map(String::as_str)), ids } }
 
     /// The day page `id` is the daily note of, in its vault.
     pub fn day_of(&self, id: &str) -> Option<Day> {

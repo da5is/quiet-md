@@ -14,6 +14,7 @@ use std::sync::RwLock;
 static FEISHU: AtomicBool = AtomicBool::new(false);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static SMOOTH_CARET: AtomicBool = AtomicBool::new(false);
+static DAY_STREAM: AtomicBool = AtomicBool::new(true);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static DOC_PROPS: AtomicBool = AtomicBool::new(false);
@@ -37,6 +38,9 @@ pub(crate) fn set_base(feishu: bool) { FEISHU.store(feishu, Ordering::Relaxed); 
 /// 外观 › 动画 is 丰富: folding, the selection and hover animate too (else they answer at once).
 pub fn motion_high() -> bool { MOTION_HIGH.load(Ordering::Relaxed) }
 /// 编辑 › 平滑光标 is on, and the system doesn't ask for less motion.
+pub fn day_stream() -> bool { DAY_STREAM.load(Ordering::Relaxed) }
+#[cfg(test)]
+pub fn set_day_stream(on: bool) { DAY_STREAM.store(on, Ordering::Relaxed); }
 pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && !crate::reduce_motion::on() }
 /// 打字机模式 is on (typewriter.rs).
 pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
@@ -361,6 +365,8 @@ pub struct Preferences {
     pub image_align: String,
     /// 编辑 › 平滑光标 (#672): the caret slides to its new place (editor/caret_glide.rs).
     pub smooth_caret: bool,
+    /// 今天的日记下面接着显示更早的日记 (`editor::days`), in an Obsidian vault.
+    pub day_stream: bool,
     /// 编辑 › 页码 (#689): printed pages and exported PDFs carry their number at the bottom.
     pub page_numbers: bool,
     /// 编辑 › 代码块自动换行 (@zhijunio on X): a new or pasted code block wraps its long lines, and a
@@ -461,7 +467,7 @@ pub fn migrate_ask_due() -> bool { unix_now().saturating_sub(prefs().migrate_lat
 impl Default for Preferences {
     fn default() -> Self {
         let lang = crate::l10n::system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: false, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: true, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: false, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: true, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, day_stream: true, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -565,6 +571,7 @@ pub(crate) fn apply(p: Preferences) {
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     SMOOTH_CARET.store(p.smooth_caret, Ordering::Relaxed);
+    DAY_STREAM.store(p.day_stream, Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     fdl_core::model::set_code_wrap(p.code_wrap);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);

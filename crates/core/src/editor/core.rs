@@ -801,6 +801,8 @@ pub struct Core {
     /// A Markdown file: shortcuts for what only DocxXML keeps (heading
     /// auto-numbering) leave the typed text as it is.
     pub markdown: bool,
+    /// Shown without its title (a day under another's note): the caret has none to go to.
+    pub untitled: bool,
     /// 设置 › 编辑's typing options the view keeps here (`Typing`).
     pub typing: Typing,
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
@@ -917,6 +919,7 @@ impl Core {
             notice: None,
             backspace_to_title: false,
             markdown: false,
+            untitled: false,
             typing: Typing::default(),
             typed_in_equation: None,
             group: EditGroup(None),
@@ -1025,7 +1028,7 @@ impl Core {
     pub fn units(&self) -> Vec<Unit> {
         let mut us = units(&self.doc);
         // (a section of a page has no title to go to)
-        if self.within.is_some() { us.remove(0); }
+        if self.within.is_some() || self.untitled && us.len() > 1 { us.remove(0); }
         us
     }
 
@@ -1065,7 +1068,7 @@ impl Core {
         let mut w = 2;
         loop {
             let (a, b) = (k.saturating_sub(w), (k + w + 1).min(n));
-            let mut out = if a == 0 && self.within.is_none() { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
+            let mut out = if a == 0 && self.within.is_none() && !self.untitled { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
             units_walk(&blocks[a..k], None, &mut out, folded_over(&blocks[..a]));
             let before = out.len();
             out.extend_from_slice(&here);
@@ -1578,7 +1581,7 @@ impl Core {
         let us = std::cell::OnceCell::new();
         let us = || us.get_or_init(|| self.units());
         let fix = |core: &Core, p: Pos| -> Pos {
-            match core.text_of(p.block).filter(|_| p.block != TITLE || core.within.is_none()) {
+            match core.text_of(p.block).filter(|_| p.block != TITLE || core.within.is_none() && !(core.untitled && us().iter().any(|u| u.id != TITLE))) {
                 Some(t) => {
                     let mut o = p.offset.min(t.len());
                     while !t.text.is_char_boundary(o) {

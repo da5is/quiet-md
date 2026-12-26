@@ -289,12 +289,18 @@ impl Workspace {
         let Some(d) = self.daily() else {
             return self.show_toast_kind(ToastKind::Info, tr("没有用到日记的 Obsidian 仓库", "No Obsidian vault with daily notes is open"), cx)
         };
+        if self.on_today(cx) && let Some(ed) = self.editor.clone() && ed.update(cx, |e, cx| e.stream_home(window, cx)) { return }
         self.open_day(d, Day::today(), window, cx);
     }
 
     /// The daily note before (`back`) or after the one in front, or before today: of those that are there.
     pub(crate) fn step_day(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.still_loading(cx) { return }
+        // The days under today's note: the caret goes to the next one there, in this page.
+        if self.view == View::Doc && let Some(ed) = self.editor.clone().filter(|e| e.read(cx).has_stream()) {
+            if !ed.update(cx, |e, cx| e.step_stream(back, window, cx)) { self.no_day(back, cx); }
+            return
+        }
         let Some(d) = self.daily() else { return self.open_today(window, cx) };
         let at = match (&self.current, &self.editor) {
             _ if self.view != View::Doc => None,

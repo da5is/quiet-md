@@ -2,6 +2,7 @@ mod agent_note;
 pub(crate) mod attach;
 mod board;
 mod datatable;
+pub(crate) mod days;
 mod button;
 mod caption;
 pub use caption::code_name;

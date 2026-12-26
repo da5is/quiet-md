@@ -2121,6 +2121,8 @@ impl Editor {
 
     /// `file_drag_move` at `p`, `inside` the page.
     pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
+        // (over a section or a day under the page: that one's to take)
+        let inside = inside && !self.under_page(p);
         let slot = if inside && let [path] = paths && super::html_preview::html_path(path) {
             self.block_bounds.borrow().iter().find_map(|(&id, bounds)| {
                 (bounds.contains(&p) && matches!(self.core.kind_of(id), Some(BlockKind::Html(s)) if s.source.is_empty())).then_some(id)
