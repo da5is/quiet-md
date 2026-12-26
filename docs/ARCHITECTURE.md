@@ -42,7 +42,7 @@ Code is arranged in layers, and a module uses only the layers below it (and its 
 | Core: the board engine | `board` |
 | Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `vault` (what an Obsidian vault's settings say, and the day a daily note is of), `sections` (what a page's links do in a vault: which send a section or a list item to another page), `paste`, `diff`, `merge` (three-way merge of documents)… |
 | Core: engines, side by side | `editor` (with `editor::find`), `table` |
-| Core: the library on disk | `store` (with its parts in `store/`), `search` (the library's search: terms, filters, hits), `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `link_index` (which page of a vault each link means, and what is sent to a page; `store/vault_links.rs` keeps it up to date, `Store::topic` asks it), `merge_file`, `conflict_record`, `recovery` (copies of a text about to be replaced), `zip_export`, `siyuan`, `clip_html`… |
+| Core: the library on disk | `store` (with its parts in `store/`), `search` (the library's search: terms, filters, hits), `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `link_index` (which page of a vault each link means, and what is sent to a page; `store/vault_links.rs` keeps it up to date, `Store::topic` asks it, `Store::links_job` on another thread), `topic_list` (how a topic page lists that: order, groups, filters, folds), `merge_file`, `conflict_record`, `recovery` (copies of a text about to be replaced), `zip_export`, `siyuan`, `clip_html`… |
 | Core: sync and git export | `remote`, `sync_base`, `git_export`, `mirror`… |
 | Core: the door | `api`: what the CLI and the web build use, by use case (`api::library`, `doc`, `session`, `table`, `board`, `convert`, `sync`, `render`, `util`). It names each item it lets through, never a whole module of the core, and nothing outside the core reaches past it: `crates/cli/tests/api_only.rs` checks both, for the CLI and `crates/web-sync`. |
 | App: the bottom | `l10n` (the language and its strings), `prefs` (preferences), `shell` (the window's commands and shared words), `platform`, `assets`, `urls` (what a link is and how it opens), `pictures` (decoding images), `clipboard`, `bidi`, `agent_context`, `local_files`… |
@@ -163,6 +163,7 @@ This approach copies the entire document at each history step. A historical benc
 - Children of text, heading and list blocks get separate rows (`flattens`). Containers draw children within the container row.
 - `sync_items` uses `hash_block` as the row key. It compares keys with the previous frame and uses `splice` on the interval between the unchanged prefix and suffix. Only changed rows need new height measurements.
 - `hash_block` hashes text length. The list remeasures visible rows each frame. A same-length change such as applying ⌘B to a paragraph may leave an offscreen cached height temporarily stale. Hashing the text itself added about 3 ms per keystroke for a million-character document. See the measurements in the comments in `render.rs`.
+- In an Obsidian vault the page's list goes on into what is sent to it (`Item::Topic`, `editor/topic.rs`; docs/design/obsidian-vault.md 5.1), after the page's own rows and apart from its document. Each section there is drawn by an `Editor` holding only its blocks, laid out whole instead of as a list (`Editor::flow`).
 - The scrollbar uses the vendored GPUI method `ListState::estimated_scroll_metrics` to estimate unmeasured rows from average row height. See vendor/PATCHES.md.
 
 ## Memory and caches
@@ -274,6 +275,7 @@ Whiteboard and other modules in core:
 | `image.rs` / `file.rs` / `cover.rs` | Images, video and files, icons and covers |
 | `math.rs` | Formula layout from katex-rs HTML |
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |
+| `topic.rs` (with `topic/rows.rs`) | An Obsidian vault's pages: the sections and list items sent to the page as cards under its text, its mentions and its own links, in place of the references list |
 | `button.rs` / `countdown.rs` / `reminder.rs` / `subpages.rs` | Buttons, countdowns, date reminders and subpage lists |
 | `emoji.rs` / `emoji_picker.rs` | Emoji data and picker |
 | `proof.rs` | 拼写和语法检查 in the page: paragraphs checked as they are drawn, in background batches, the one typed in once typing pauses; the wavy lines and the right-click menu's corrections, 学习拼写 and 忽略 |

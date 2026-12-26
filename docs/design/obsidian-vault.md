@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0 and 1 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0, 1 and 2 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1), read-only. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -19,7 +19,7 @@ Open an existing Obsidian vault in place and work the way its owner does: dated 
 | Writer | `markdown.rs` `write_file_with`, `preserve` | Untouched blocks keep their exact source lines; only edited blocks are written again. `compat_obsidian.rs` tests this byte for byte |
 | Link resolution | `markdown.rs:1370` `resolve_wiki`, `:1462` `link_files` | Looks up by file name across the vault, shortest path first. A click on an ambiguous name already asks (`Confirm::ChooseLink`) |
 | Link index | `model.rs` `Document::doc_links`, cached in `Store::parsed` | One entry per (target, block). **`@` mentions only** |
-| Backlinks | `app.rs:2368` `sync_links`, `editor/links.rs:418` `refs_list` | A list of linking lines at the end of the page. A click opens the source; no editing there |
+| Backlinks | `app.rs:2368` `sync_links`, `editor/links.rs:418` `refs_list` | A list of linking lines at the end of the page. A click opens the source; no editing there. A vault's pages have 5.1 instead |
 | Editing another page in place | `editor/linked.rs`, `editor/embed.rs` | A whole second `Editor` on the same live document, mirrored to every window showing it |
 | Save | `app.rs:1940` `schedule_save`, `store/save_job.rs`, `store.rs:3771` `save_editor_since` | 500 ms after an edit: read the file again, three-way merge if it changed, write a temporary file, rename it over the original; a text that would be lost is copied first (3.1) |
 | Outside changes | `disk_watch.rs`, `disk_poll.rs` | The Windows folder watcher says when to look again |
@@ -149,23 +149,37 @@ pub fn find(doc: &Document, key: &ScopeKey) -> Found;
 
 // crates/core/src/link_index.rs: library layer
 pub enum Resolved { One(String), Ambiguous(Vec<String>), Missing }
-pub struct Card { source: String, date: Option<Day>, route: Route, ambiguous: Vec<String>, with: Vec<String> }
+pub struct Card { source: String, date: Option<Day>, route: Route, ambiguous: Vec<String>, chosen: Vec<String>, with: Vec<String> }
 pub struct Topic { routed: Vec<Card>, mentions: Vec<Card>, embeds: Vec<Card> }
 
 // crates/core/src/store/vault_links.rs: what the app and the CLI ask
-pub struct PageLinks { vault: PathBuf, path: String, topic: Topic, ids: HashMap<String, String>, unread: usize, whole: bool }
+pub struct PageLinks { vault: PathBuf, path: String, day: Option<Day>, topic: Topic, out: Vec<(Route, Resolved)>, ids: HashMap<String, String>, unread: usize, whole: bool }
 impl Store {
     pub fn topic(&mut self, id: &str) -> Option<PageLinks>;       // None: no page of a vault
     pub fn links_out(&mut self, id: &str) -> Vec<(Route, Resolved)>;
+    pub fn links_job(&self, id: &str) -> Option<LinksJob>;        // `topic`, to run on another thread
 }
+
+// crates/core/src/store/topics.rs: a topic page's own data, and its sections
+impl Store {
+    pub fn topic_view(&self, id: &str) -> View;                   // and set_topic_view
+    pub fn choose_link(&self, source: &str, target: &str, to: Option<&str>) -> Result<()>;
+    pub fn sections_job(&self, wants: Vec<Want>) -> SectionsJob;  // pages read, sections cut out
+}
+
+// crates/core/src/topic_list.rs: order, groups, filters, the year shown, folds; pure functions
+pub fn layout(cards: &[Card], view: &View, …) -> Layout;
+pub fn keeps(filters: &[Filter], card: &Card, text: &str) -> bool;
+pub fn fold(blocks: &mut Vec<Block>, opened: &HashSet<u64>) -> Vec<More>;
 ```
 
 - `Store::parsed` keeps each page's routes with its existing time and size stamp, for pages in a vault only (`PARSED_CACHE` 15). Only changed files are read again. The index itself is made from them in memory, when first asked.
 - `topic` is as of the last `list`, but takes in what this library saved, renamed or removed since. The vault's file names are looked at by `list`, off the window's thread.
+- **Asked on another thread.** `links_job` takes what the library has read (1 ms for 5,000 notes) and shares the index, which stays with the library. A job made before the state the index is at answers from the newer one and never puts it back.
 - **Finding a scope again.** The same words under the same headings, once then and once now, are that scope whatever it holds. Among several, it is the one whose content did not change; if several are the same in that too, the one with its number, when none came or went. Under other headings it is accepted only with its content unchanged. Anything else is `Missing` or `NotUnique`.
 - Resolution is a separate step (`settle`), because adding or renaming a file can change what an unchanged link means. Only links asking for a name that came or went are looked at again. A fuzz test compares every table with an index made afresh.
 - **What a name means** agrees with a click. A bare name means every file of that name, one beside the page too. With a folder in it, every file whose path ends so; of several, the one that is that path from the vault's top, unless another lies beside the page. A name only a folder starting with `.` has is taken from there. A page's front matter `aliases` are not names: Obsidian does not follow `[[alias]]` either, though a click in Quiet does. `quiet vault check` lists such a link as having no file.
-- **An ambiguous link is not routed by a guess.** It appears under each candidate, marked ambiguous, until one is chosen. The choice will be kept in app data (phase 2). Writing the longer path into the note is a separate, previewed edit. An ambiguous scope never hides a sure one inside it.
+- **An ambiguous link is not routed by a guess.** It appears under each candidate, marked ambiguous, until one is chosen. The choice holds for that name in that page, is kept in app data by the pages' ids (`topics.json`, beside Quiet's other files about the vault), and gives way when the page chosen no longer has the name. Every reader of the index follows it, `quiet routes` too. Writing the longer path into the note is a separate, previewed edit. An ambiguous scope never hides a sure one inside it.
 - `with` holds the other pages linked from inside the same scope, for grouping. Not the topics of headings above it: `crumbs` has those.
 - The order is newest daily note first, then other pages by path, each page's scopes in its own order.
 - A note still online only is a file links can mean, but what it says is unknown until it is downloaded. `unread` counts them.
@@ -192,23 +206,31 @@ Any other candidate is shown as an ordinary note, and `quiet vault check` lists 
 
 ### 5.1 The pane
 
-It replaces the linking-lines list in `Item::Below`, for vault pages only.
+It replaces the linking-lines list, for vault pages only (`src/editor/topic.rs`). It is made of rows of the page's own list that come after the page's text (`render::Item::Topic`), so it scrolls with the page and only what is near the view is read and drawn. It is no part of the document and cannot be saved into it: an empty topic file stays at zero bytes.
 
-- One card per (source, scope), newest first or by strength. The date comes from the daily-note path pattern, never from the file's modified time.
-- Groups by source or by co-mentioned topic (at most 8), nested lists folded past 6 children, reference counts, and a 12-month window with "Show older". Cards from one source stay together in document order.
-- **Breadcrumbs** show the headings above a card, drawn as text rather than Markdown source. A click opens the source at that place. Neighbouring cards with the same trail show it once.
-- **Filters** by page, date note or words, each either "only" or "not". One function answers both, so a card is always on exactly one side. The header says "12 of 312". The filter is remembered per topic in app data, never in the note.
-- The pane folds, and its header keeps the count, so folding never hides that something is there.
-- Mentions sit in a second, collapsed group.
-- An empty topic file stays empty. The pane is not part of its document and cannot be saved into it.
-- Cards are drawn read-only and only when near the viewport. An editor is made when one is clicked. A card uses the page's own renderer, never a second one, so code, tables and embeds look as they do in the source.
-- The list is asked for again after a save, not on each key. An index built while a file changed is thrown away, not shown.
+- **Tabs.** Backlinks (what is sent here), Links (the page's own `[[links]]`, from the index; a name several notes have asks which on a click), and Subdocuments where there are any. The first one with something in it shows. The pane folds to this line, which keeps the counts; the fold is remembered.
+- **Cards.** One per (source, scope). Those of one source stay together in document order, under its name and day, and fold with a count. The day comes from the daily-note path pattern, never from the file's modified time.
+- **Order.** Newest day first, then pages with no day by path; or by strength: headings before list items, then by how many other topics the section names, then the newest. A source goes by its best card. (Roam Backlinks' own formula has not been read.)
+- **Groups.** By note, or by another topic the sections name: at most 8 headings, the last one for the rest. A card that names several goes under the one most sections name, so it still shows once.
+- **A year.** Cards more than 12 months old wait behind "Show 40 older", placed where they will come in. When nothing is within a year of today, the year ends with the newest card.
+- **Breadcrumbs.** The headings above a card, as text. A click opens the source at that place. Neighbouring cards under the same headings show them once, and a heading that only repeats the note's name is left out.
+- **Filters** by page or topic, daily note, or words of the section, its headings and its note's name; each "only" or "not". `topic_list::keeps` answers all of them, so a card is always on exactly one side. Several filters all have to hold. The header says "12 of 312", older ones counted. Filters, order and groups are remembered per topic in app data, never in the note.
+- **Folds.** A list item shows 6 of the items under it and a section its first 40 blocks, with what is left out counted. What the source keeps folded shows unfolded here.
+- **Mentions** sit in a second, collapsed group with their line; embeds of the page are among them, marked. Filters apply to them, by words only as far as that line.
+- **Ambiguous links** are marked on the card, with a menu of the notes they may mean. Choosing another page sends the card there, and a toast says where, with Undo.
+- **An empty topic** starts with an empty line to write in, the pane right under it. With nothing sent to it, one quiet line says so. A page with text of its own, or a daily note, says nothing.
+- **Live.** The index is asked again when the library moved since the last time: a save or rename here, or a listing after an outside change, in whichever window. One question at a time; an answer is dropped when the library has moved past it. The row at the top of the view stays where it is, and folds, the row the keys are on and the text selected in a card stay with their cards, which are known by note, heading and number rather than by content.
+- **Keys.** See docs/design/FOCUS.md.
 
-Relevance ranking needs a definition: Roam Backlinks' own formula has not been read. Until it is, "strength" means headings, then list items, then mentions; then the number of shared topics; then date.
+**How a card is drawn.** A section is read and cut out of its page on another thread (`Store::sections_job`), and shown by an `Editor` of its own holding just those blocks, read-only and drawn at its whole height (`topic::Flow`). It is the page's renderer, not a second one, so code, tables, lists, pictures and links look and work as in the source. This differs from the first plan, which made an editor only on a click: a read-only one costs little (a frame that makes one stays under 8 ms) and the renderer needs one anyway. The editors of the last 24 cards and the sections of the last 160 are kept, besides those in view.
+
+An embedded page inside a card shows as a card, as it does inside any embedded page. Exporting and printing leave the pane out for now.
+
+**Cost.** 330 cards with lists, tables and code, `quick` profile, a two-core Linux machine with software rendering: a frame while scrolling takes 1.8 ms at the median, 2.4 ms at the 99th percentile and 7.9 ms at most. Reading all of them for a filter's words takes about 30 ms, off the window's thread. (`three_hundred_cards` prints the like.)
 
 ### 5.2 Editing the source, never a copy
 
-A clicked card opens `linked::open(source)` with a new `Editor::scope: Option<ScopeKey>`. The editor holds the **whole** source document and shows only the scope's rows. Saving therefore goes through the normal page save: outside changes are merged, and lines outside the scope keep their bytes.
+A clicked card opens `linked::open(source)` with a new `Editor::scope: Option<ScopeKey>`, in place of its read-only editor (`topic::Live::editor`), drawn the same way (`Editor::flow`). The editor holds the **whole** source document and shows only the scope's rows. Saving therefore goes through the normal page save: outside changes are merged, and lines outside the scope keep their bytes.
 
 What the scope must guarantee:
 
@@ -237,7 +259,7 @@ A `VaultProfile` reads `.obsidian/app.json` and `daily-notes.json` and never wri
 | Inline title hidden | Setting exists | Turn it on in vault mode |
 | Show docx, xlsx, pptx | Not listed; html is | List them; they open in their own app |
 | Search, tags, file list | Done | Apply the exclusions |
-| Outgoing links | Quiet mentions only | Read them from the index |
+| Outgoing links | Read from the index (5.1) | Done |
 | Graph, command palette | None | New, phase 6 |
 | Properties, slash commands, outline and other plugins that are off | On or available | Hidden in vault mode |
 
@@ -353,7 +375,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Lint | Idempotent; empty topics stay empty; routes equal before and after; untouched blocks byte-equal |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
 | Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |
-| Interface | `tools/harness` scripts for the pane, a card edit and the ambiguity prompt, light and dark |
+| Interface | The pane over the fixture vault (`src/editor/topic/tests.rs`): every section once, the filters, a change outside and one here, the place kept, stale answers dropped, the topic file at zero bytes; its order, groups, filters and folds in `topic_list/tests.rs`. A card edit: phase 3 |
 
 Run `scripts/check.sh --dev` while working and `scripts/check.sh` before a push. CI builds Windows only, so OneDrive attributes and watcher behaviour need the full CI job as well as a check by hand.
 
