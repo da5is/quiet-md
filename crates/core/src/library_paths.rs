@@ -54,6 +54,9 @@ pub fn apart(root: &Path) -> Option<PathBuf> {
     find_apart(root)
 }
 
+/// `quiet_dir` as the disk has it now, whatever this run found on opening a library there before.
+pub(crate) fn kept_at(root: &Path) -> PathBuf { find_apart(root).unwrap_or_else(|| root.join(INTERNAL)) }
+
 /// The library's marker, `format.json`.
 pub fn format_file(root: &Path) -> PathBuf { quiet_dir(root).join("format.json") }
 

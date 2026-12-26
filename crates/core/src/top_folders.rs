@@ -228,6 +228,7 @@ impl TopFolders {
             }
             Err(e) => (None, Some(e.to_string())),
         };
+        if let Some(s) = &store { note_key(s, &key); }
         self.folders.push(TopFolder { key: key.clone(), path, store, error });
         // Ids another top-level folder has too (a folder copied whole, a file at the same path in both).
         // Opened together at launch, which keeps them goes by the libraries alone, as on every device.
@@ -258,8 +259,11 @@ impl TopFolders {
     /// Open folder `dir` as a new top-level folder at the end; its key.
     pub fn add(&mut self, dir: &Path) -> std::result::Result<String, AddError> {
         let dir = self.check(dir)?;
-        let key = new_key();
-        let store = Store::open_top_folder_as(&dir, &key).map_err(|e| AddError::Other(e.to_string()))?;
+        let (known, copied) = known_key(&dir);
+        let key = known.filter(|k| self.folder(k).is_none()).unwrap_or_else(new_key);
+        let mut store = Store::open_top_folder_as(&dir, &key).map_err(|e| AddError::Other(e.to_string()))?;
+        // (as `push` does for a copy of one that is open: a library of its own, so the first keeps its key)
+        if copied && let Err(e) = store.renew_library_id() { store.warnings.push(format!("{e}")); }
         self.push(key.clone(), dir, Ok(store), true);
         self.save().map_err(|e| AddError::Other(e.to_string()))?;
         Ok(key)
@@ -362,7 +366,9 @@ impl TopFolders {
     }
 
     /// Off the sidebar; the folder and its `.quiet/` stay as they are.
+    /// What this computer keeps about it stays too, under its key, which it has again when it is added again (`known_key`).
     pub fn remove(&mut self, key: &str) -> Result<()> {
+        if let Some(s) = self.folder(key).and_then(|r| r.store.as_ref()) { note_key(s, key); }
         self.folders.retain(|r| r.key != key);
         self.seen.remove(key);
         self.owner.retain(|_, k| k.as_ref() != key);
@@ -641,6 +647,44 @@ impl TopFolders {
 }
 
 fn new_key() -> String { uuid::Uuid::new_v4().to_string() }
+
+/// The key a folder had here: what this computer keeps about it (conflict records, recovery copies, what was last seen
+/// of its pages) goes by it, and is the only way back to a text that was replaced. In this computer's data, a file
+/// for each library by its own id: a `.quiet/` may be synced, and another computer's keys are its own.
+#[derive(Serialize, Deserialize)]
+struct KnownKey { key: String, path: PathBuf, #[serde(default)] id: Option<crate::file_ids::FileId> }
+
+fn known_file(root: &Path, library: &str) -> Option<PathBuf> {
+    // (the id is the library's to say: a name of a file only when it is one of Quiet's)
+    uuid::Uuid::try_parse(library).ok().map(|u| crate::app_dirs::kept_about(root).join("folder-keys").join(format!("{}.json", u.hyphenated())))
+}
+
+fn dir_id(dir: &Path) -> Option<crate::file_ids::FileId> { crate::file_ids::of(dir, &crate::vfs::metadata(dir).ok()?) }
+
+fn note_key(s: &Store, key: &str) {
+    let dir = canonical(s.top_dir());
+    let Some(file) = known_file(&dir, &s.library_id()) else { return };
+    let Ok(bytes) = serde_json::to_vec_pretty(&KnownKey { key: key.into(), id: dir_id(&dir), path: dir }) else { return };
+    if crate::vfs::read(&file).is_ok_and(|b| b == bytes) { return }
+    if let Some(d) = file.parent() { let _ = crate::vfs::create_dir_all(d); }
+    let _ = crate::disk::write_atomic(&file, &bytes);
+}
+
+/// The key folder `dir` (canonical) had when it was open here before: its library is the one, and it is where that was,
+/// or the same folder on the disk, or that is gone from there (moved to another disk). And whether it is a copy made
+/// of that one, which is there still: another folder.
+fn known_key(dir: &Path) -> (Option<String>, bool) {
+    let known = || -> Option<(String, KnownKey)> {
+        let library = Store::library_id_at(dir)?;
+        let k = serde_json::from_slice(&crate::vfs::read(known_file(dir, &library)?).ok()?).ok()?;
+        Some((library, k))
+    };
+    let Some((library, k)) = known() else { return (None, false) };
+    if k.path == dir || k.id.zip(dir_id(dir)).is_some_and(|(a, b)| a.same_file(&b)) || Store::library_id_at(&k.path).is_none_or(|l| l != library) {
+        return (uuid::Uuid::try_parse(&k.key).ok().map(|_| k.key), false)
+    }
+    (None, true)
+}
 
 /// A disk's top or the home folder (`dir` canonical): never a top-level folder, from the
 /// sidebar or the command line.
@@ -1145,6 +1189,53 @@ mod tests {
         assert_eq!(merged.conflicts, 0);
         // A clean editor through O takes in the merge.
         assert!(tops.store(&ko).unwrap().refresh_external(&po).unwrap().is_some());
+    }
+
+    /// A folder removed and added again has what this computer keeps about it: its conflict records, its recovery
+    /// copies, what was last seen of its pages. A vault or not, also moved meanwhile; another folder never has it.
+    #[test]
+    fn a_folder_added_again_has_what_was_kept_of_it() {
+        for vault in [true, false] {
+            let base = tdir("again");
+            let (a, moved, new) = (base.join("Notes"), base.join("Moved"), base.join("Notes"));
+            crate::vfs::create_dir_all(if vault { a.join(".obsidian") } else { a.clone() }).unwrap();
+            crate::vfs::write(a.join("note.md"), "one\n\ntwo\n").unwrap();
+            let mut tops = TopFolders { fixed: true, ..Default::default() };
+            let k = tops.add(&a).unwrap();
+            let id = id_at(&mut tops, &k, "note.md").unwrap();
+            let s = tops.store(&k).unwrap();
+            let mut d = s.load_for_edit(&id, false).unwrap();
+            crate::vfs::write(a.join("note.md"), "one, outside\n\ntwo\n").unwrap();
+            d.blocks[0].text = RichText::plain("one, here");
+            s.save_editor(&id, &d).unwrap();
+            crate::vfs::write(a.join("note.md"), "one\n").unwrap();
+            s.refresh_external(&id).unwrap();
+            s.forget_loaded(&id);
+            let kept = |tops: &mut TopFolders, k: &str| (crate::conflict_record::read_all(&crate::app_dirs::local_data_dir(), k).len(), crate::vfs::read_dir(tops.store(k).unwrap().copies_folder()).into_iter().flatten().count());
+            assert_eq!(kept(&mut tops, &k), (1, 1), "{vault}");
+            tops.remove(&k).unwrap();
+            let again = tops.add(&a).unwrap();
+            assert_eq!(kept(&mut tops, &again), (1, 1), "{vault}");
+            // moved while it was off the sidebar
+            tops.remove(&again).unwrap();
+            crate::vfs::rename(&a, &moved).unwrap();
+            let there = tops.add(&moved).unwrap();
+            assert_eq!(kept(&mut tops, &there), (1, 1), "{vault}: moved");
+            // a new folder where it was; a copy of it whole, beside it and with it gone from the sidebar
+            crate::vfs::create_dir_all(if vault { new.join(".obsidian") } else { new.clone() }).unwrap();
+            let other = tops.add(&new).unwrap();
+            assert!(other != there && kept(&mut tops, &other) == (0, 0), "{vault}: a new folder");
+            if !vault {
+                let copy = base.join("Copy");
+                crate::vfs::create_dir_all(copy.join(".quiet")).unwrap();
+                for f in ["note.md", ".quiet/format.json"] { crate::vfs::copy(moved.join(f), copy.join(f)).unwrap(); }
+                tops.remove(&there).unwrap();
+                let copied = tops.add(&copy).unwrap();
+                assert!(copied != there && kept(&mut tops, &copied) == (0, 0), "a copy is another folder");
+                let there = tops.add(&moved).unwrap();
+                assert_eq!(kept(&mut tops, &there), (1, 1), "and the first has its own still");
+            }
+        }
     }
 
     #[test]

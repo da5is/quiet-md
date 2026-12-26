@@ -1548,6 +1548,9 @@ impl Store {
     /// The library's own id (`format.json`); empty in the old flat layout.
     pub fn library_id(&self) -> String { reread::<FormatMarker>(&self.internal().join("format.json")).map(|m| m.id).unwrap_or_default() }
 
+    /// `library_id` of the folder at `root`, not opened yet; None when it isn't a library.
+    pub(crate) fn library_id_at(root: &Path) -> Option<String> { reread::<FormatMarker>(&crate::library_paths::kept_at(root).join("format.json")).map(|m| m.id) }
+
     /// A new library id: this folder was copied whole from another top-level folder.
     pub fn renew_library_id(&self) -> Result<()> {
         if self.flat { return Ok(()); }
