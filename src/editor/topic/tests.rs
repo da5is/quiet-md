@@ -616,7 +616,7 @@ fn a_section_deleted_outside_stays_deleted_with_a_tab_open(cx: &mut TestAppConte
         let theirs = page.replace("## [[T]] a\n\none\n\n", "");
         std::fs::write(v.dir.join("n.md"), &theirs).unwrap();
         if tab_first { v.cx.update(|_, cx| {
-            linked::before_saving(&id, &[tab.clone()], cx);
+            linked::before_saving(&id, std::slice::from_ref(&tab), cx);
             let doc = tab.read(cx).core.doc.clone();
             v.store.with(Some(&id), |s| s.save_editor(&id, &doc)).unwrap();
             linked::page_saved(&id, true, cx);

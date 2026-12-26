@@ -163,7 +163,7 @@ impl Store {
         // (the view of all of it may have one where another is by now)
         if let Some((i, _)) = at.iter().find(|(i, p)| at.iter().any(|(j, q)| j != i && { let (p, q) = (span(&of[*i], p), span(&of[*j], q)); starts_in(&p, &q) || starts_in(&q, &p) } && (of[*i].base.is_some(), *i) > (of[*j].base.is_some(), *j))) { return Err((Some(*i), NotWithin::Reaches)) }
         // From the page's end, so that the places before stay where they are.
-        at.sort_by(|a, b| order(&b.1).cmp(&order(&a.1)));
+        at.sort_by_key(|x| std::cmp::Reverse(order(&x.1)));
         let (mut doc, mut regions, mut now, mut merged) = (onto.clone(), found, vec![], vec![None; of.len()]);
         for (i, p) in &at {
             let (s, theirs, from_here) = (&of[*i], p.blocks(onto).unwrap_or_default(), regions.len());
@@ -240,10 +240,11 @@ fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope])
     let mut own = was.clone();
     // (those not in its page left out)
     let mut typed: Vec<(usize, Place)> = (0..of.len()).filter(|&i| of[i].base.is_none()).filter_map(|i| Some((i, of[i].filed.place(was).ok()?))).collect();
-    typed.sort_by(|a, b| order(&b.1).cmp(&order(&a.1)));
+    typed.sort_by_key(|x| std::cmp::Reverse(order(&x.1)));
+    let spans: Vec<(usize, Place)> = typed.iter().map(|(i, p)| (*i, span(&of[*i], p))).collect();
     let all: Vec<usize> = typed.iter().map(|t| t.0).collect();
-    for (i, p) in &typed {
-        if { let at = |i: usize, p: &Place| span(&of[i], p); typed.iter().any(|(j, o)| j != i && starts_in(&at(*j, o), &at(*i, p)) && (!starts_in(&at(*i, p), &at(*j, o)) || j < i)) } { continue }
+    for (i, p) in &spans {
+        if spans.iter().any(|(j, o)| j != i && starts_in(o, p) && (!starts_in(p, o) || j < i)) { continue }
         let Ok((p, now)) = all_of(was, of, *i, &all) else { continue };
         let mut list = &mut own.blocks;
         for &u in &p.up { list = &mut list[u as usize].children; }

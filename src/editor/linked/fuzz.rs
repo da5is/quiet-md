@@ -201,7 +201,7 @@ impl World<'_> {
         let id = self.id.clone();
         let store = self.store.clone();
         let failed = self.cx.update(|cx| {
-            before_saving(&id, &[t.clone()], cx);
+            before_saving(&id, std::slice::from_ref(&t), cx);
             let doc = t.read(cx).core.doc.clone();
             let r = store.with(Some(&id), |s| s.save_editor(&id, &doc));
             if let Err(e) = &r { return Some(format!("{e:#}")) }
