@@ -81,7 +81,7 @@ impl Editor {
     }
 
     fn lint_job(&self, whole: bool, cx: &App) -> Option<fdl_core::store::LintJob> {
-        let off = crate::prefs::lint_off();
+        let off: Vec<Rule> = crate::prefs::lint_off().iter().filter_map(|r| Rule::named(r)).collect();
         store(cx)?.with(Some(&self.doc_id), |s| Ok(if s.saving(&self.doc_id) { None } else { s.lint_job(&self.doc_id, whole, &off) })).ok().flatten()
     }
 

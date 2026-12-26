@@ -16,7 +16,7 @@ static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static SMOOTH_CARET: AtomicBool = AtomicBool::new(false);
 static DAY_STREAM: AtomicBool = AtomicBool::new(true);
 static LINT_ON_SAVE: AtomicBool = AtomicBool::new(true);
-static LINT_OFF: RwLock<Vec<fdl_core::lint::Rule>> = RwLock::new(vec![]);
+static LINT_OFF: RwLock<Vec<String>> = RwLock::new(vec![]);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static DOC_PROPS: AtomicBool = AtomicBool::new(false);
@@ -44,7 +44,7 @@ pub fn motion_high() -> bool { MOTION_HIGH.load(Ordering::Relaxed) }
 pub fn lint_on_save() -> bool { LINT_ON_SAVE.load(Ordering::Relaxed) }
 #[cfg(test)]
 pub fn set_lint_on_save(on: bool) { LINT_ON_SAVE.store(on, Ordering::Relaxed); }
-pub fn lint_off() -> Vec<fdl_core::lint::Rule> { LINT_OFF.read().unwrap_or_else(|e| e.into_inner()).clone() }
+pub fn lint_off() -> Vec<String> { LINT_OFF.read().unwrap_or_else(|e| e.into_inner()).clone() }
 pub fn day_stream() -> bool { DAY_STREAM.load(Ordering::Relaxed) }
 #[cfg(test)]
 pub fn set_day_stream(on: bool) { DAY_STREAM.store(on, Ordering::Relaxed); }
@@ -583,7 +583,7 @@ pub(crate) fn apply(p: Preferences) {
     SMOOTH_CARET.store(p.smooth_caret, Ordering::Relaxed);
     DAY_STREAM.store(p.day_stream, Ordering::Relaxed);
     LINT_ON_SAVE.store(p.lint_on_save, Ordering::Relaxed);
-    *LINT_OFF.write().unwrap_or_else(|e| e.into_inner()) = p.lint_off.iter().filter_map(|r| fdl_core::lint::Rule::named(r)).collect();
+    *LINT_OFF.write().unwrap_or_else(|e| e.into_inner()) = p.lint_off.clone();
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     fdl_core::model::set_code_wrap(p.code_wrap);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
