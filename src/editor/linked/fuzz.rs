@@ -40,6 +40,13 @@ fn marks(t: &str) -> BTreeSet<String> {
     // (two may have come to stand right beside each other)
     ["kw", "ty", "ou"].iter().flat_map(|k| t.match_indices(k)).filter_map(|(i, _)| { let n = t[i + 2..].bytes().take_while(u8::is_ascii_digit).count(); (n > 0 && t[i + 2 + n..].starts_with('z')).then(|| t[i..i + 3 + n].to_string()) }).collect()
 }
+/// What a save was of, and what came of it, where a word is followed (`FDL_FUZZ_TRACE`).
+pub(super) fn told(scopes: &[fdl_core::sections::filed::Scope], not: &[Option<(crate::store::NotWithin, Option<Vec<fdl_core::model::Block>>)>], wrote: bool, outside: bool) {
+    if std::env::var_os("FDL_FUZZ_TRACE").is_none() { return }
+    let t = |b: &[fdl_core::model::Block]| { let mut o = String::new(); fdl_core::model::each_block(b, &mut |b| { o.push_str(&b.text.text); o.push_str(" | ") }); o };
+    println!("  save, wrote {wrote}, changed outside {outside}");
+    for (s, n) in scopes.iter().zip(not) { println!("    {}: {}\n      was {}\n      base {:?}, not {:?}", s.filed.key.text, t(&s.now), t(&s.filed.was), s.base.as_ref().map(|b| t(b)), n.as_ref().map(|n| &n.0)); }
+}
 /// The file from heading to heading.
 fn chunks(t: &str) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -49,13 +56,15 @@ fn chunks(t: &str) -> Vec<String> {
 fn doc_text(d: &fdl_core::model::Document) -> String { let mut t = String::new(); d.for_each_block(|b| { t.push_str(&b.text.text); t.push('\n') }); t.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 #[derive(Default, Debug)]
-struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
+struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, guarded: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
 
 struct World<'a> {
     cx: &'a mut gpui::TestAppContext, window: gpui::WindowHandle<Nothing>, _dir: vfs::TestDir, file: std::path::PathBuf, store: SharedStore, id: String,
     cards: Vec<(Entity<Editor>, bool)>, rng: Rng, n: u32,
     /// The words taken out on purpose, by whoever could see them.
     gone: BTreeSet<String>, all: BTreeSet<String>,
+    /// Those a person took out here: put back outside as they were read, they are still taken out by the next save.
+    cut: BTreeSet<String>,
     /// What the other program took out of the file, to put back.
     bin: Vec<(String, String)>,
     log: Vec<String>, counts: &'a mut Counts,
@@ -91,7 +100,7 @@ impl World<'_> {
     fn seen(&mut self, before: &str, after: &str) {
         let (a, b) = (marks(before), marks(after));
         for w in a.difference(&b) { self.gone.insert(w.clone()); }
-        for w in b.difference(&a) { self.gone.remove(w); }
+        for w in b.difference(&a).filter(|w| !self.cut.contains(*w)) { self.gone.remove(w); }
     }
     fn settle(&mut self) { self.cx.update(|_| ()); self.cx.run_until_parked(); }
 
@@ -135,7 +144,9 @@ impl World<'_> {
         };
         core.settle();
         let after = doc_text(&core.doc);
+        for w in marks(&after) { self.cut.remove(&w); }
         self.seen(&before, &after);
+        for w in marks(&before).difference(&marks(&after)) { self.cut.insert(w.clone()); }
         if !marks(&after).contains(&w) { self.gone.insert(w); }
         self.cx.update(|cx| e.update(cx, |e, _| e.core = core));
         format!("{what} {:?}", after.chars().take(60).collect::<String>())
@@ -151,7 +162,11 @@ impl World<'_> {
         self.cx.update(|cx| for e in editors(&id, None) { let c = &e.read(cx).core; if c.scope_typed() && let Some(Ok(p)) = c.scope_filed().map(|f| f.place(&there)) { 
             let own = marks(&doc_text(&fdl_core::model::Document { blocks: p.blocks(&there).unwrap().to_vec(), ..Default::default() }));
             // (an item with no word of its own is known by the heading above it)
-            if own.is_empty() { typed.extend(c.scope_filed().unwrap().key.crumbs.last().map(|h| marks(h)).unwrap_or_default()); }
+            if own.is_empty() {
+                let top = p.up.first().copied().unwrap_or(p.from) as usize;
+                let from = there.blocks[..top].iter().rposition(|b| matches!(b.kind, crate::model::BlockKind::Heading { .. })).unwrap_or(0);
+                typed.extend(there.blocks[from..].iter().map(|b| marks(&b.text.text)).find(|m| !m.is_empty()).unwrap_or_default());
+            }
             typed.extend(own);
         } });
         self.counts.saves += 1;
@@ -342,6 +357,8 @@ impl World<'_> {
         // (a page behind with no card of it is looked at when it comes to the front)
         if self.cards.is_empty() { TAB.with(|t| if let Some(t) = t.borrow_mut().as_mut() { t.front = true }); }
         for _ in 0..3 { self.look()?; self.save_tab(); }
+        // (cut down outside to little of what it was, it is held back until it is said that it is to be so)
+        if self.store.shrunk(&self.id).is_some() { self.counts.guarded += 1; self.store.with(Some(&self.id), |s| { s.accept_file(&self.id); Ok(()) }).unwrap(); self.look()?; self.save_tab(); }
         self.look()?;
         let id = self.id.clone();
         let file = self.text();
@@ -407,7 +424,7 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     UNSAVED.with(|c| c.borrow_mut().clear());
     TEST_HOST.set(Some(&TABS));
     let window = cx.add_window(|_, _| Nothing);
-    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), bin: vec![], log: vec![], counts, cx };
+    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx };
     let page = w.page();
     vfs::write(&w.file, &page).unwrap();
     w.gone = w.all.difference(&marks(&page)).cloned().collect();

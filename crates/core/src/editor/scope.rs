@@ -61,6 +61,9 @@ fn alike(a: &[Block], b: &[Block]) -> bool { a.len() == b.len() && a.iter().zip(
 fn list<'a>(doc: &'a Document, up: &[u32]) -> Option<&'a Vec<Block>> { let mut at = &doc.blocks; for &i in up { at = &at.get(i as usize)?.children; } Some(at) }
 fn list_mut<'a>(doc: &'a mut Document, up: &[u32]) -> Option<&'a mut Vec<Block>> { let mut at = &mut doc.blocks; for &i in up { at = &mut at.get_mut(i as usize)?.children; } Some(at) }
 
+/// What is in the heading at `i`, a list item with others under it once, comes under it: so the file has it, and it is the section's.
+fn take_under(doc: &mut Document, i: usize) { if let Some(h) = doc.blocks.get_mut(i) { let kids = std::mem::take(&mut h.children); doc.blocks.splice(i + 1..i + 1, kids); } }
+
 /// Where block `id` is.
 fn find_id(blocks: &[Block], id: BlockId, up: &mut Vec<u32>) -> Option<u32> {
     if let Some(i) = blocks.iter().position(|b| b.id == id) { return Some(i as u32) }
@@ -92,8 +95,10 @@ fn same_line(a: &BlockKind, b: &BlockKind) -> bool {
 impl Core {
     /// An editor of the scope `key` names in `whole`, the last `hidden` blocks of the section (or children of
     /// the item) left out of it. Err: it is not to be told which that is, or is not there.
-    pub fn within(whole: Document, key: &ScopeKey, hidden: usize) -> Result<Core, Found> {
+    pub fn within(mut whole: Document, key: &ScopeKey, hidden: usize) -> Result<Core, Found> {
         let at = match sections::find(&whole, key) { Found::One(at) => at, e => return Err(e) };
+        if key.part != Part::Item { take_under(&mut whole, at.from as usize); }
+        let Found::One(at) = sections::find(&whole, key) else { return Err(Found::NotUnique) };
         let mut core = Core::new(Document::default());
         let head = at.blocks(&whole).and_then(|b| b.first()).map(|b| b.id).ok_or(Found::Missing)?;
         core.within = Some(Box::new(Within { whole: Arc::new(Document::default()), part: key.part, head, at: Place::default(), hidden, blanks: 0, shut: HashSet::new(), good: None, pushed: false, refused: false, lost: None, typed: false, filed: None, apart: None }));
@@ -265,8 +270,8 @@ impl Core {
         self.filed();
     }
 
-    /// Whether `o` is an editor of something in this scope.
-    pub fn scope_holds(&self, o: &Core) -> bool { o.within.as_ref().is_some_and(|w| ids(&self.scope_all()).contains(&w.head)) }
+    /// Whether `o` is an editor of something in this scope, or of the same.
+    pub fn scope_holds(&self, o: &Core) -> bool { self.within.as_ref().zip(o.within.as_ref()).is_some_and(|(a, b)| a.head == b.head || ids(&self.scope_all()).contains(&b.head)) }
 
     /// Whether all that is in the scope of `o`, an editor of the same page, is in this one too.
     pub fn scope_has_all(&self, o: &Core) -> bool { self.in_step() && o.in_step() && ids(&o.scope_all()).is_subset(&ids(&self.scope_all())) }
@@ -327,8 +332,9 @@ impl Core {
     /// history here alone. `typed`: one more letter, a step with those before it. False: it is not to be
     /// told where the scope is now; the blocks stay as they are, and nothing is to be written from them (`scope_lost`).
     /// (An editor of the whole page takes it as one step of its own.)
-    pub fn follow(&mut self, whole: Arc<Document>, typed: Option<EditKind>) -> bool {
+    pub fn follow(&mut self, mut whole: Arc<Document>, typed: Option<EditKind>) -> bool {
         self.settle();
+        if let Some(w) = self.within.as_ref().filter(|w| w.part != Part::Item) && let Some(i) = whole.blocks.iter().position(|b| b.id == w.head && !b.children.is_empty()) { take_under(Arc::make_mut(&mut whole), i); }
         if self.within.is_none() {
             if self.doc == *whole { return true }
             self.checkpoint(typed.unwrap_or(EditKind::Other));

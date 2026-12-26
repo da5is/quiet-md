@@ -240,6 +240,8 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         let had = if whole.is_some() && scopes.iter().any(|s| s.base.is_some()) { store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() } else { None };
         let saved = store.with(Some(id), |s| s.save_scopes(id, &scopes, whole.as_ref()))?;
         let mut not = saved.not;
+        #[cfg(test)]
+        fuzz::told(&scopes, &not, saved.meta.is_some(), outside);
         let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
         // First those that are not in the file: what they are inside of is as it was still.
         let out: Vec<Out> = views.iter().zip(&not).filter_map(|(e, n)| { let (why, base) = n.clone()?; Some((e.clone(), why, base)) }).collect();
@@ -249,6 +251,15 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         for (e, why, _) in there { if let crate::store::NotWithin::Lost(found) = why { e.update(cx, |e, cx| { e.core.scope_kept(); e.core.lose_scope(found, None); e.follow_lost(cx); cx.notify(); }); } }
         set_out(id, out, left, stamp, &all, cx);
         let Some(meta) = saved.meta else { if any { continue } return end(refused, None) };
+        // One whose view is gone, that was not in the others' page: they take it as it is in the file now.
+        if let Some(c) = gone.filter(|c| !c.in_step() && !outside) {
+            let mut core = c.clone();
+            let page = live_page(id, &all, cx);
+            if page.is_none_or(|p| core.follow(p, None)) {
+                match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b), None => core.filed() }
+                give(id, core.whole_shared(), &all, cx);
+            }
+        }
         let mut ours = vec![];
         // (those not in the others' page after the rest, each given to them before the next is one of them)
         let mut done: Vec<(usize, bool)> = (0..views.len()).filter(|&i| not[i].is_none()).map(|i| (i, !views[i].read(cx).core.in_step())).collect();
@@ -463,12 +474,6 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
         else if core.scope_lost().is_some() { keep(id, &core.whole(), cx) }
         else {
             let done = write_sections(id, Some(core), &store, cx);
-            // (the others follow, as after any save)
-            if done.is_ok() && !core.in_step() {
-                let all = wholes(id, cx);
-                let mut core = core.clone();
-                if let Some(page) = live_page(id, &all, cx) && core.follow(page, None) { give(id, core.whole_shared(), &all, cx); }
-            }
             page_saved(id, false, cx);
             if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
                 if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }

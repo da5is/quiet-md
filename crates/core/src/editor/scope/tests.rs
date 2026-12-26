@@ -179,7 +179,9 @@ fn run_views(seed: u64, steps: usize) {
         for j in (0..views.len()).filter(|j| *j != k) {
             if views[j].scope_lost().is_some() { continue }
             let kind = views[k].last_kind();
-            if views[j].follow(now.clone(), kind) && *views[j].whole() != whole { panic!("views seed {seed}, step {n}: view {j} has another page\nlast steps:\n  {}\n{}\n----\n{}\n---- before\n{}", tail(), crate::docxml::serialize(&whole), crate::docxml::serialize(&views[j].whole()), crate::docxml::serialize(&before)) }
+            // (what is in a view's own heading comes under it there, as the file has it)
+            let flat = |d: &Document| { let mut d = d.clone(); while let Some(i) = d.blocks.iter().position(|b| matches!(b.kind, BlockKind::Heading { .. }) && !b.children.is_empty()) { take_under(&mut d, i); } d };
+            if views[j].follow(now.clone(), kind) && *views[j].whole() != whole && flat(&views[j].whole()) != flat(&whole) { panic!("views seed {seed}, step {n}: view {j} has another page\nlast steps:\n  {}\n{}\n----\n{}\n---- before\n{}", tail(), crate::docxml::serialize(&whole), crate::docxml::serialize(&views[j].whole()), crate::docxml::serialize(&before)) }
         }
     }
 }
