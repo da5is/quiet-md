@@ -473,7 +473,7 @@ fn a_smaller_cut_is_taken_in_with_a_copy_of_what_it_lost() {
         v.write("Note.md", t);
         assert!(s.refresh_external(&id).unwrap().is_some());
         assert_eq!(copies(&s), [one]);
-        assert!(s.take_copy(&id).is_some() && s.take_copy(&id).is_none(), "told once");
+        assert!(s.take_copies(&id).len() == 1 && s.take_copies(&id).is_empty(), "told once");
     }
     // written on, or a paragraph reworded: nothing is lost, and no copy made
     let (v, s, id, _) = open_note("not-cut", "one\n\ntwo words here\n");
@@ -876,4 +876,174 @@ fn an_online_only_note_is_indexed_once_it_is_here() {
     drop(s);
     let mut s = v.open();
     assert_eq!((s.topic(&alpha).unwrap().topic.routed.len(), reads()), (2, was + 1));
+}
+
+// ------------------------------------------------------------ what the second review of it found
+
+/// `path` as last written `days` ago.
+fn aged(path: &Path, days: u64) { std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400)).unwrap() }
+
+/// Text taken out in another program that saves every couple of seconds, the page open in both: one copy, of the
+/// text before, not one a save. A good deal gone at once, or what was saved here last, is a copy whenever it is.
+#[test]
+fn a_run_of_small_losses_outside_leaves_one_copy() {
+    let (v, mut s, id, _) = open_note("backspace", "one\n\nsome words typed in the other program, one after another\n");
+    let full = v.read("Note.md");
+    let mut text = full.trim_end().to_string();
+    let (mut told, mut backspace) = (0, |s: &mut Store, v: &Vault| { text.truncate(text.len() - 2); v.write("Note.md", &format!("{text}\n")); assert!(s.refresh_external(&id).unwrap().is_some()); s.take_copies(&id).len() });
+    for _ in 0..20 { told += backspace(&mut s, &v); }
+    assert_eq!((copies(&s), told), (vec![full.clone()], 1));
+    // a while later: one more
+    s.runs.borrow_mut().values_mut().for_each(|r| r.at -= guard::RUN);
+    let before = v.read("Note.md");
+    for _ in 0..3 { backspace(&mut s, &v); }
+    assert!(copies(&s).len() == 2 && copies(&s).contains(&before));
+    // much of it at once, in the middle of a run
+    let long = format!("{}\n{}", v.read("Note.md"), (0..12).map(|i| format!("\na line of the page, number {i}\n")).collect::<String>());
+    v.write("Note.md", &long);
+    assert!(s.refresh_external(&id).unwrap().is_some());
+    v.write("Note.md", &long[..long.len() / 2]);
+    assert!(s.refresh_external(&id).unwrap().is_some());
+    assert!(copies(&s).contains(&long));
+    // and what was saved here last, however little goes
+    let doc = s.load_for_edit(&id, true).unwrap();
+    s.save_editor(&id, &typed(&doc, 0, "one, said here")).unwrap();
+    let ours = v.read("Note.md");
+    v.write("Note.md", &ours.replace("one, said here", "one, said"));
+    assert!(s.refresh_external(&id).unwrap().is_some());
+    assert!(copies(&s).contains(&ours));
+    // closed and opened again: what went meanwhile was no part of a run seen here
+    let ours = v.read("Note.md");
+    s.forget_loaded(&id);
+    v.write("Note.md", &ours.replace("one, said", "one"));
+    s.load_for_edit(&id, false).unwrap();
+    assert!(copies(&s).contains(&ours));
+}
+
+/// The copies take so much of the disk and no more, the oldest going first; the newest stay whatever their size.
+#[test]
+fn recovery_copies_are_kept_within_a_size() {
+    let d = crate::vfs::TestDir::new("fdl-copies-cap");
+    crate::vfs::create_dir_all(&d).unwrap();
+    let made = |t: u64, n: usize| crate::vfs::write(d.join(format!("{t}-Note.md")), "x".repeat(n)).unwrap();
+    for t in 0..30 { made(1_000 + t, 100); }
+    let left = |max: u64, newest: usize| { crate::recovery::trim(&d, max, newest); let mut v: Vec<u64> = crate::vfs::read_dir(&d).unwrap().flatten().filter_map(|e| e.file_name().to_str()?.split_once('-')?.0.parse().ok()).collect(); v.sort(); v };
+    assert_eq!(left(3_000, 5).len(), 30);
+    assert_eq!(left(1_000, 5), (1_020..1_030).collect::<Vec<_>>());
+    assert_eq!(left(10, 5), (1_025..1_030).collect::<Vec<_>>(), "the newest stay");
+}
+
+/// A page left unsaved long ago is a copy from the day it is found: not pruned in the opening that tells of it.
+#[test]
+fn an_unsaved_page_found_late_is_dated_now() {
+    let (v, s, _, doc) = open_note("quit-late", "one\n");
+    s.recover_later(&doc).unwrap();
+    let left = crate::vfs::read_dir(s.recovery_dir()).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "xml")).unwrap();
+    aged(&left, 100);
+    drop(s);
+    let s = v.open();
+    assert!(s.warnings.len() == 1 && s.warnings[0].starts_with("上次退出时未保存的文档，副本在 "), "{:?}", s.warnings);
+    assert!(copies(&s).len() == 1 && copies(&s)[0].contains("one"), "told of, and gone");
+    assert!(PathBuf::from(s.warnings[0].strip_prefix("上次退出时未保存的文档，副本在 ").unwrap()).is_file() && !left.exists());
+    drop(s);
+    let s = v.open();
+    assert!(copies(&s).len() == 1 && s.warnings.is_empty());
+}
+
+/// Every copy made of a page before anything could tell of it is told of; an older version put back over the last
+/// save here too, though it lost nothing. What nothing told of before quitting is told of the next time.
+#[test]
+fn no_copy_goes_untold() {
+    let (v, mut s, id, doc) = open_note("told", "one\n\ntwo\n\nthree\n");
+    v.write("Note.md", "one\n\ntwo\n");
+    assert!(s.refresh_external(&id).unwrap().is_some());
+    s.keep_unsaved(&id, &typed(&doc, 0, "typed, and not saved")).unwrap();
+    assert_eq!(s.take_copies(&id).len(), 2);
+    assert!(s.take_copies(&id).is_empty(), "once");
+    // three paragraphs were taken out here; an older version with them is put back while the page is closed
+    let longer = "one\n\ntwo\n\nthree, from before\n";
+    let doc = s.load_for_edit(&id, false).unwrap();
+    s.save_editor(&id, &typed(&doc, 0, "one")).unwrap();
+    s.save_editor(&id, &typed(&doc, 1, "two")).unwrap();
+    s.wrote(&id, "one\n\ntwo\n");
+    s.forget_loaded(&id);
+    v.write("Note.md", longer);
+    s.load_for_edit(&id, false).unwrap();
+    assert_eq!(s.take_copies(&id).len(), 1, "what was saved here last is replaced: told");
+    // quitting
+    s.keep_unsaved(&id, &typed(&doc, 0, "typed as it quit")).unwrap();
+    s.tell_later();
+    drop(s);
+    let s = v.open();
+    assert!(s.warnings.len() == 1 && s.warnings[0].contains("副本在 "), "{:?}", s.warnings);
+    drop(s);
+    assert!(v.open().warnings.is_empty(), "once");
+}
+
+/// A page edited inside another whose save is refused as the app goes: in a copy, or an error when not even that can be.
+#[test]
+fn a_page_that_cant_be_saved_on_quitting_is_kept() {
+    let long = long_note();
+    let (v, mut s, id, doc) = open_note("quit-refused", &long);
+    let mine = typed(&doc, 3, "typed here");
+    assert!(s.save_or_keep(&id, &mine).unwrap().is_some());
+    v.write("Note.md", "paragraph 0\n");
+    assert!(s.save_or_keep(&id, &typed(&doc, 4, "typed here, and refused")).unwrap().is_none());
+    assert_eq!(v.read("Note.md"), "paragraph 0\n");
+    assert!(copies(&s).iter().any(|c| c.contains("typed here, and refused")), "{:?}", copies(&s));
+    let dir = s.copies_dir();
+    let n = copies(&s).len();
+    s.save_or_keep(&id, &typed(&doc, 4, "typed here, and refused")).unwrap();
+    assert_eq!(copies(&s).len(), n, "the same text once");
+    crate::vfs::remove_dir_all(&dir).unwrap();
+    crate::vfs::write(&dir, "in the way").unwrap();
+    assert!(s.save_or_keep(&id, &typed(&doc, 4, "typed again")).is_err());
+    crate::vfs::remove_file(&dir).unwrap();
+}
+
+/// A 数据表 let go of without another page opened (its tab or window closed, the app quit) is as it was left.
+#[test]
+fn a_table_let_go_of_is_remembered_as_it_was_left() {
+    if !crate::table::sqlite::available() { return }
+    let v = Vault::new("table-closed");
+    let mut s = v.open();
+    let id = s.create_table_in("Books", &crate::table::Base::blank_named(0, "Books", "Title"), None).unwrap();
+    let path = v.0.join("Books.sqlite");
+    let old = crate::vfs::read(&path).unwrap();
+    s.table_opened(&id).unwrap();
+    crate::vfs::write(&path, [&old[..], &[0; 512]].concat()).unwrap();   // (stands for an edit)
+    let saved = crate::vfs::read(&path).unwrap();
+    s.forget_loaded(&id);
+    crate::vfs::write(&path, &old).unwrap();
+    s.table_opened(&id).unwrap();
+    let kept: Vec<_> = crate::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| crate::vfs::read(e.path()).unwrap()).collect();
+    assert_eq!(kept, [saved]);
+}
+
+/// What was last seen of a page opened every day and never changed isn't the oldest there is.
+#[test]
+fn a_page_seen_again_is_seen_today() {
+    let (_v, s, id, _) = open_note("seen", "one\n");
+    let p = s.seen_file(&id).unwrap();
+    aged(&p, 200);
+    s.forget_loaded(&id);
+    s.load_for_edit(&id, false).unwrap();
+    assert!(std::fs::metadata(&p).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 3600);
+}
+
+/// A backup whose note is gone: a copy, once it is no write on its way; nothing that isn't exactly Quiet's name is touched.
+#[test]
+fn a_backup_whose_note_is_gone_is_a_copy_too() {
+    let v = Vault::new("leftover-gone");
+    let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (old, fresh) = (format!("notes/Gone.md.{a}.tmp"), format!("notes/New.md.{b}.tmp"));
+    let others = [format!("notes/Gone.md.{}.tmp", b.simple()), format!("notes/Gone.docx.{b}.tmp"), "notes/Gone.md.tmp".to_string(), format!("notes/Gone.md.{b}.tmp.bak")];
+    v.write("notes/Note.md", "a note\n");
+    for (p, t) in std::iter::once((&old, "what is left of it\n")).chain(others.iter().map(|o| (o, "theirs"))) { v.write(p, t); aged(&v.0.join(p), 1); }
+    v.write(&fresh, "being written");
+    let s = v.open();
+    assert_eq!(copies(&s), ["what is left of it\n"]);
+    assert!(!v.0.join(&old).exists() && s.warnings.len() == 1 && s.warnings[0].starts_with("上次保存时留下的内容，副本在 "), "{:?}", s.warnings);
+    assert_eq!(v.read(&fresh), "being written");
+    for o in &others { assert_eq!(v.read(o), "theirs", "{o}"); }
 }

@@ -73,7 +73,7 @@ pub(super) fn rebase_link(from: &str, to: &str, href: &str, moved: &dyn Fn(&str)
 /// What a scan found: the folders and documents, relative to the library.
 #[derive(Default)]
 pub(super) struct Scan {
-    /// What a save of Quiet's that never finished left beside a document (`recovery::leftover`).
+    /// What a save of Quiet's that never finished left beside a document (`recovery::leftover`), which may be gone.
     pub leftovers: Vec<String>,
     /// Folders with something listed in them (at any depth), after their contents.
     pub dirs: Vec<String>,
@@ -170,7 +170,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
                 if crate::shown::ignored(rules, &child, false) || path.fs_exists() && !ours(&child, &path, k, md) { out.left.push(child); }
                 else { out.docs.push(child); shows = true; }
             } else if kind.fs_is_file() && let Some(of) = crate::recovery::leftover(&name) {
-                if matches!(crate::doc_kind::DocKind::of_name(of), Some((DocKind::Doc | DocKind::Board, _))) && names.iter().any(|n| n == of) { out.leftovers.push(child); }
+                if matches!(crate::doc_kind::DocKind::of_name(of), Some((DocKind::Doc | DocKind::Board, _))) { out.leftovers.push(child); }
             } else if kind.fs_is_file() && crate::shown::is_picture(&name) && !crate::shown::ignored(rules, &child, false) { pics.push(child); }
         }
         rules.truncate(rules.len() - n_rules);

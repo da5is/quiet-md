@@ -406,8 +406,10 @@ pub struct Store {
     /// texts (`text_hash`) the person said are right all the same.
     shrunk: std::cell::RefCell<HashMap<String, guard::HeldBack>>,
     shrunk_ok: std::cell::RefCell<HashMap<String, u64>>,
-    /// The recovery copy last made of a page whose file lost some of its text (`take_copy`).
-    aside: std::cell::RefCell<HashMap<String, PathBuf>>,
+    /// The recovery copies made of a page nothing told of yet (`take_copies`).
+    aside: std::cell::RefCell<HashMap<String, Vec<PathBuf>>>,
+    /// Pages changed outside a moment ago, by when their text was last copied (`keep_replaced_text`).
+    runs: std::cell::RefCell<HashMap<String, guard::Run>>,
     /// The first `list` has seen to what unfinished saves left (`take_leftovers`).
     swept: std::cell::Cell<bool>,
     /// Opened by a tool beside the app (`open_for_tools`).
@@ -1679,7 +1681,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -1710,8 +1712,12 @@ impl Store {
                 if path.extension().is_none_or(|x| x != "xml") { continue; }
                 // A vault gets no page nobody made: the copy waits in this computer's data, said once.
                 if crate::library_paths::apart(&store.top_dir).is_some() {
-                    let to = store.copies_dir().join(entry.file_name());
-                    if crate::vfs::create_dir_all(store.copies_dir()).and_then(|_| crate::vfs::rename(&path, &to)).is_ok() { store.warnings.push(format!("上次退出时未保存的文档，副本在 {}", to.display())); }
+                    // (a copy of today, however long ago the app quit: it goes when a copy made now would)
+                    let kept = crate::vfs::read(&path).map_err(anyhow::Error::from).and_then(|b| crate::recovery::keep(&store.copies_dir(), &entry.file_name().to_string_lossy(), &b));
+                    store.warnings.push(match kept {
+                        Ok(to) => { let _ = crate::vfs::remove_file(&path); format!("上次退出时未保存的文档，副本在 {}", to.display()) }
+                        Err(e) => format!("恢复副本仍保留在 {}：{e}", path.display()),
+                    });
                     continue
                 }
                 let restored = (|| -> Result<()> {
@@ -1727,7 +1733,7 @@ impl Store {
                 });
             }
         }
-        if recover { store.prune_copies(); }
+        if recover { store.prune_copies(); store.tell_now(); }
         Ok(store)
     }
 
@@ -3738,7 +3744,10 @@ impl Store {
     /// Release a closed editor's conflict-detection baseline, after its last window saved. What
     /// this library wrote last is what was last seen of it (`wrote`): whatever later takes its place on disk (a
     /// sync service putting an older copy back, another program) leaves it in a recovery copy (#488).
+    /// A 数据表 has no save here: its file is what was last seen of it, as it is now (`table_left`).
     pub fn forget_loaded(&self, id: &str) {
+        self.table_left(id);
+        self.runs.borrow_mut().remove(id);
         self.loaded.borrow_mut().remove(id);
         // One held back is asked about again when the page is opened next; what was seen of it is kept as it was.
         self.shrunk.borrow_mut().remove(id);
@@ -3750,7 +3759,7 @@ impl Store {
     pub fn keep_unsaved(&self, id: &str, doc: &Document) -> Result<()> {
         let disk = crate::vfs::read_to_string(self.path(id)).ok();
         let text = self.serialize_doc(id, doc, disk.as_deref());
-        if disk.as_deref() != Some(text.as_str()) { let copy = self.keep_copy(id, &text)?; self.aside.borrow_mut().insert(id.to_string(), copy); }
+        if disk.as_deref() != Some(text.as_str()) { let (copy, _) = crate::recovery::keep_once(&self.copies_dir(), &self.copy_name(id), text.as_bytes())?; self.tell(id, copy); }
         Ok(())
     }
 
@@ -8839,7 +8848,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

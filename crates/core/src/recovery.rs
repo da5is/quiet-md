@@ -47,6 +47,18 @@ pub(crate) fn keep_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(PathBuf
     Ok((keep(dir, name, bytes)?, true))
 }
 
+/// The oldest copies in `dir` gone until the rest take no more than `max` bytes; the `newest` stay, however big.
+pub(crate) fn trim(dir: &Path, max: u64, newest: usize) {
+    let at = |p: &Path| p.file_name()?.to_str()?.split_once('-')?.0.parse::<u64>().ok();
+    let mut all: Vec<(u64, PathBuf, u64)> = crate::vfs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((at(&e.path())?, e.path(), e.metadata().ok()?.len()))).collect();
+    all.sort_by(|a, b| b.cmp(a));
+    let mut size = 0u64;
+    for (i, (_, p, n)) in all.into_iter().enumerate() {
+        size += n;
+        if i >= newest && size > max { let _ = crate::vfs::remove_file(p); }
+    }
+}
+
 /// The file `name` was written for, when it is one a write of Quiet's left beside it (`disk::write_over`,
 /// `write_atomic`): `<file name>.<uuid>.tmp`, the uuid just as it writes one. None for any other name.
 pub(crate) fn leftover(name: &str) -> Option<&str> {

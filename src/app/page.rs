@@ -147,9 +147,10 @@ impl Workspace {
         self.show_toast_with(t, cx);
     }
 
-    /// `show_copy` of the one a change to page `id`'s file just asked for (`Store::take_copy`), if any.
+    /// `show_copy` of each made of page `id`'s text that nothing told of yet (`Store::take_copies`): asked after every
+    /// opening, save and change made outside.
     pub(crate) fn show_copy_of(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Ok(Some(c)) = self.store.with(Some(id), |s| Ok(s.take_copy(id))) { self.show_copy(&c, cx); }
+        for c in self.store.with(Some(id), |s| Ok(s.take_copies(id))).unwrap_or_default() { self.show_copy(&c, cx); }
     }
 
     /// A pick on a conflict that couldn't be written: the bar stays, and why.

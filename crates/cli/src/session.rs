@@ -1225,7 +1225,7 @@ impl Session {
             (d.disk, d.dirty, d.orig) = (disk, false, d.doc.clone());
             let mut r = json!({ "path": d.path, "action": "saved", "rev_before": before, "rev": d.rev });
             // The save took text out: where it was kept first.
-            if let Some(p) = store.take_copy(&id) { r["text_before"] = json!(p.display().to_string()); }
+            if let Some(p) = store.take_copies(&id).pop() { r["text_before"] = json!(p.display().to_string()); }
             report.push(r);
         }
         report.extend(self.save_tables()?);
