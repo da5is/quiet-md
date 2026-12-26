@@ -1126,8 +1126,8 @@ impl Session {
     }
 
     /// What each top-level folder's documents use of its assets.
-    /// The recovery copies of top-level folder `top`, if any: what they show is in use (`Store::unused_assets_at`'s `outside`).
-    fn copies(&mut self, top: &str) -> R<Vec<PathBuf>> { Ok(Some(self.lib(top)?.copies_folder()).filter(|p| p.is_dir()).into_iter().collect()) }
+    /// The recovery copies and conflict records of top-level folder `top`: what they show is in use (`Store::unused_assets_at`'s `outside`).
+    fn copies(&mut self, top: &str) -> R<Vec<PathBuf>> { Ok(self.lib(top)?.kept_texts()) }
 
     fn live_assets(&mut self) -> R<Vec<(String, Vec<String>)>> {
         let mut live: Vec<(String, Vec<String>)> = self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), vec![])).collect();

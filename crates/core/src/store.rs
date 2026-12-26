@@ -1174,7 +1174,7 @@ impl Store {
     /// copies; the 回收站 — restoring a page must not bring back a missing picture; every 数据表 — a library
     /// file, one embedded in a page (`.assets/<id>.sqlite`) — through SQLite, since its text may sit anywhere in the file;
     /// `outside`, the 本机文件 and 本机文件夹, since a picture pasted into them
-    /// is copied here too, and the recovery copies (`copies_folder`); and `live`, the references open editors hold that
+    /// is copied here too, and the recovery copies and conflict records (`kept_texts`); and `live`, the references open editors hold that
     /// the disk does not: unsaved text, and the undo and redo snapshots.
     /// A name is matched as a name, with the ways it is written down undone
     /// first (Markdown percent-encodes a space, DocxXML escapes `&`). Whatever
@@ -1225,8 +1225,10 @@ impl Store {
         let mut others: Vec<PathBuf> = if flat { vec![] } else { dirs.drain(..).filter(|d| library(d)).collect() };
         if !flat { others.extend(root.ancestors().skip(1).filter(|d| library(d)).map(Path::to_path_buf)); }
         for lib in &others { walk(&quiet_dir(lib).join("trash"), &mut pages)?; }
+        let mut texts: Vec<String> = vec![];
         for p in &outside {
-            if p.fs_is_dir() { scan(p, &mut pages, &mut dirs)? }
+            if crate::conflict_record::is_dir(p) { texts.extend(crate::conflict_record::texts(p)?) }
+            else if p.fs_is_dir() { scan(p, &mut pages, &mut dirs)? }
             else if p.fs_is_file() { pages.push(p.clone()) }
             // A 本机文件 deleted where it was is gone; with its folder gone too it may be on a disk not attached.
             else if !p.parent().is_some_and(|d| d.fs_is_dir()) { anyhow::bail!("{} cannot be reached", p.display()) }
@@ -1296,10 +1298,20 @@ impl Store {
         // is on disk is tried first; only when a name is not there is the
         // decoded copy made, once per page. Bytes that are not UTF-8 (a stray
         // `.DS_Store`) are replaced, which cannot hide a name that is.
+        let mut mark = |text: &str| {
+            let mut loose: Option<String> = None;
+            for name in &needles {
+                if used.contains(name) || text.contains(name.as_str()) { used.insert(name.clone()); continue }
+                let loose = loose.get_or_insert_with(|| decoded(text));
+                if loose.contains(name.as_str()) { used.insert(name.clone()); }
+            }
+            needles.iter().all(|name| used.contains(name))
+        };
+        let mut all = needles.is_empty() || texts.iter().any(|t| mark(t));
         pages.sort();
         pages.dedup();
         for page in &pages {
-            if needles.iter().all(|name| used.contains(name)) { break }
+            if all { break }
             if !page.fs_is_file() {
                 if crate::disk::placeholder(page).is_some_and(|p| p.fs_exists()) { anyhow::bail!("{} is not downloaded from iCloud", page.display()) }
                 continue
@@ -1307,12 +1319,7 @@ impl Store {
             if page.to_string_lossy().ends_with(".icloud") { anyhow::bail!("{} is not downloaded from iCloud", page.display()) }
             let bytes = crate::vfs::read(page).with_context(|| format!("reading {}", page.display()))?;
             let text = if bytes.starts_with(b"SQLite format 3\0") { table_text(page)? } else { String::from_utf8_lossy(&bytes).into_owned() };
-            let mut loose: Option<String> = None;
-            for name in &needles {
-                if used.contains(name) || text.contains(name.as_str()) { used.insert(name.clone()); continue }
-                let loose = loose.get_or_insert_with(|| decoded(&text));
-                if loose.contains(name.as_str()) { used.insert(name.clone()); }
-            }
+            all = mark(&text);
         }
         sizes.retain(|(name, _)| !used.contains(&key(name)));
         sizes.sort();

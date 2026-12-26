@@ -173,6 +173,22 @@ pub(crate) fn read_all(app_data: &Path, root_key: &str) -> Vec<(PathBuf, Conflic
     files(dir(app_data, root_key)).flat_map(files).filter_map(|p| { let c = serde_json::from_slice(&crate::vfs::read(&p).ok()?).ok()?; Some((p, c)) }).collect()
 }
 
+/// Whether `dir` is where one top-level folder's records are.
+pub(crate) fn is_dir(dir: &Path) -> bool { dir.ends_with("conflicts") && dir.starts_with(crate::app_dirs::local_data_dir().join("roots")) }
+
+/// What the records in `dir` ([`dir`]) keep of either side, a text each. One that can't be read is an error.
+pub(crate) fn texts(dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut out = vec![];
+    for d in crate::vfs::read_dir(dir)?.flatten() {
+        for f in crate::vfs::read_dir(d.path())?.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "json")) {
+            let c: Conflict = serde_json::from_slice(&crate::vfs::read(f.path())?).map_err(|e| anyhow::anyhow!("{}: {e}", f.path().display()))?;
+            out.push(String::from_utf8_lossy(&c.theirs).into_owned());
+            out.extend(c.regions.into_iter().flat_map(|r| [r.ours, r.theirs]));
+        }
+    }
+    Ok(out)
+}
+
 mod b64 {
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};

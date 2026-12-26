@@ -1047,3 +1047,22 @@ fn a_backup_whose_note_is_gone_is_a_copy_too() {
     assert_eq!(v.read(&fresh), "being written");
     for o in &others { assert_eq!(v.read(o), "theirs", "{o}"); }
 }
+
+/// A picture only the other side of a conflict shows is in use: picking that side must bring it back.
+#[test]
+fn a_picture_only_a_conflict_shows_is_in_use() {
+    let v = Vault::new("record-picture");
+    v.write("Note.md", "one\n");
+    let s = v.open();
+    let assets = crate::library_paths::assets_in(&v.0);
+    crate::vfs::create_dir_all(&assets).unwrap();
+    for n in ["shown.png", "stray.png"] { crate::vfs::write(assets.join(n), "png").unwrap(); }
+    let unused = |s: &Store| Store::unused_assets_at(v.0.to_path_buf(), vec![], s.kept_texts()).unwrap().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(unused(&s), ["shown.png", "stray.png"]);
+    let file = guard::keep_conflict_at(s.key(), "Note.md", b"one\n", b"one\n\n![](.assets/shown.png)\n", &[], "").unwrap();
+    assert_eq!(unused(&s), ["stray.png"]);
+    // one that can't be read: nothing is offered
+    crate::vfs::write(&file, "torn").unwrap();
+    assert!(Store::unused_assets_at(v.0.to_path_buf(), vec![], s.kept_texts()).is_err());
+    crate::vfs::remove_dir_all(crate::conflict_record::dir(&local_data_dir(), s.key())).unwrap();
+}

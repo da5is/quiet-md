@@ -583,7 +583,7 @@ impl SharedStore {
     pub fn update_meta(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Result<()> { self.on_res(id, |s| s.update_meta(id, f)) }
     pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_catalogue(id, pinned)) }
     /// The recovery copies of every open top-level folder, where there are any: the pictures they show are in use.
-    pub fn copies_folders(&self) -> Vec<std::path::PathBuf> { let mut v = vec![]; self.each(|s| v.push(s.copies_folder())); v.retain(|p| p.fs_is_dir()); v }
+    pub fn kept_texts(&self) -> Vec<std::path::PathBuf> { let mut v = vec![]; self.each(|s| v.extend(s.kept_texts())); v }
     /// 应用级 settings: this computer's, the same whatever top-level folder is in front.
     pub fn settings(&self) -> Settings { Store::app_settings() }
     pub fn save_settings(&self, s: &Settings) -> Result<()> { Store::save_app_settings(s) }

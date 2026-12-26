@@ -116,7 +116,7 @@ impl Workspace {
         for ws in Self::other_workspaces(cx) {
             if let Some(e) = &ws.read(cx).editor { live.extend(e.read(cx).core.asset_refs()); }
         }
-        let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).chain(self.store.copies_folders()).collect();
+        let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).chain(self.store.kept_texts()).collect();
         (live, outside)
     }
 
