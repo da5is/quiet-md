@@ -47,7 +47,10 @@ impl SectionsJob {
             let Ok(doc) = self.store.load(&w.page) else { return vec![None; w.keys.len()] };
             w.keys.iter().map(|k| {
                 let Found::One(at) = crate::sections::find(&doc, k) else { return None };
-                let part = Document { blocks: at.blocks(&doc)?.to_vec(), ..Default::default() };
+                let mut part = Document { blocks: at.blocks(&doc)?.to_vec(), ..Default::default() };
+                // What its page keeps folded shows here, and the comments' marks stay there with the comments.
+                part.for_each_block_mut(|b| b.folded = false);
+                crate::comments::strip(&mut part, |_| true);
                 let mut embeds = HashMap::new();
                 part.for_each_block(|b| if matches!(b.kind, BlockKind::Embed { .. }) && let Some(EmbedTarget::Wiki(n)) = b.embed_target() {
                     embeds.entry(n.to_string()).or_insert_with(|| self.store.page_meant(&w.page, n));

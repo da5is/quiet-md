@@ -104,7 +104,7 @@ pub enum Row {
     Source { first: usize, cards: usize },
     /// `trail`: the headings above it show; not when the card before it is under the same.
     Card { card: usize, trail: bool },
-    /// Cards further back than a year, which show when asked for.
+    /// Cards further back than a year, which show here when asked for.
     Older(usize),
 }
 
@@ -124,7 +124,7 @@ fn since(days: impl Iterator<Item = Day>, today: Day) -> Day {
 }
 
 /// The list of `cards` (`Topic::routed`, or its mentions: newest first, each page's in its order).
-/// Each card that passes is in it once, but for the older ones, which a last row counts until
+/// Each card that passes is in it once, but for the older ones, which a row counts until
 /// `older`. `text` gives what a card's section says, in lower case; `folded` the sources folded.
 /// Cards of one page stay together, in the page's order (under each topic, by topic).
 pub fn layout<'t>(cards: &[Card], view: &View, text: &dyn Fn(usize) -> &'t str, today: Day, older: bool, folded: &dyn Fn(&str) -> bool) -> Layout {
@@ -152,7 +152,12 @@ pub fn layout<'t>(cards: &[Card], view: &View, text: &dyn Fn(usize) -> &'t str, 
             }
         }
     }
-    if !past.is_empty() { out.rows.push(Row::Older(past.len())); }
+    if !past.is_empty() {
+        // Where they come in: newest first they go before the pages with no day, else anywhere, so last.
+        let undated = |r: &Row| matches!(r, Row::Source { first, .. } if cards[*first].date.is_none());
+        let at = if view.order == Order::Newest && view.group == Group::Source { out.rows.iter().position(undated) } else { None };
+        out.rows.insert(at.unwrap_or(out.rows.len()), Row::Older(past.len()));
+    }
     out
 }
 

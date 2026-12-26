@@ -37,8 +37,9 @@ fn show(cards: &[Card], view: &View, older: bool) -> Vec<String> {
 fn newest_first_each_page_whole_with_a_year_shown() {
     let c = cards();
     // The date's own heading is not said again; two cards under one heading say it once.
-    assert_eq!(show(&c, &View::default(), false), ["2026-03-02 3", "- 0 [Tasks]", "- 1", "- 2", "2026-02-01 1", "- 3", "Ref 1", "- 5", "older 1"]);
+    assert_eq!(show(&c, &View::default(), false), ["2026-03-02 3", "- 0 [Tasks]", "- 1", "- 2", "2026-02-01 1", "- 3", "older 1", "Ref 1", "- 5"]);
     assert_eq!(show(&c, &View::default(), true), ["2026-03-02 3", "- 0 [Tasks]", "- 1", "- 2", "2026-02-01 1", "- 3", "2024-12-31 1", "- 4", "Ref 1", "- 5"]);
+    assert_eq!(show(&c, &View { order: Order::Strongest, ..Default::default() }, false).last().unwrap(), "older 1");
     // Nothing within the year: the year ends with the newest there is.
     let old = [card("a.md", Some("2023-06-01"), "h", "", &[], 0), card("b.md", Some("2022-07-01"), "h", "", &[], 1), card("c.md", Some("2022-05-01"), "h", "", &[], 2)];
     assert_eq!(show(&old, &View::default(), false), ["a 1", "- 0", "b 1", "- 1", "older 1"]);
