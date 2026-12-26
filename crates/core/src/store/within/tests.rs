@@ -466,3 +466,63 @@ fn merges_change_no_byte_outside() {
     println!("{} merges, {} refused", MERGES.load(Relaxed), REFUSED.load(Relaxed));
     assert!(fails.is_empty(), "{} fail: {}", fails.len(), report(&fails));
 }
+
+/// A heading typed that ends the section, saved, and then something written outside under it, at the end of what the card shows: the
+/// card's next save leaves that and what follows it.
+#[test]
+fn a_split_section_ends_where_the_next_one_starts() {
+    let text = "## [[Alpha]]\n\none\n\n## Other\n\nelse\n\n## Rest\n\nz\n";
+    let mut o = Open::new("splitend", text, "Alpha", 0);
+    o.at("one").enter();
+    o.core.insert_text("## ");
+    assert!(o.core.markdown_block_shortcut());
+    o.core.insert_text("New");
+    o.save().unwrap();
+    o.put(&o.file().replace("## New\n", "## New\n\ntheirs\n"));
+    let id = o.id.clone();
+    let now = o.s.refresh_external(&id).unwrap().unwrap();
+    assert!(o.core.follow(std::sync::Arc::new(now), None));
+    o.core.filed();
+    assert!(o.text().contains("theirs"));
+    o.at("one").insert_text(" typed");
+    o.save().unwrap();
+    assert_eq!(o.file(), text.replace("one\n", "one typed\n\n## New\n\ntheirs\n"));
+    // the one after it renamed outside: where it ends is not to be told, so nothing is written
+    let theirs = o.file().replace("## Other", "## Another");
+    o.put(&theirs);
+    o.at("typed").insert_text(" more");
+    assert!(o.save().is_err() && o.file() == theirs);
+}
+
+/// An item's or a section's card inside another one's, with a heading typed in the one inside that ends the one around it: both are written, once.
+#[test]
+fn a_section_split_inside_another_one() {
+    let text = "## [[Alpha]]\n\none\n\n### [[Alpha]] in it\n\ntwo\n\nthree\n\n## Other\n\nelse\n";
+    let mut o = Open::new("splitinside", text, "Alpha", 0);
+    let mut b = card(&o, "Alpha in it");
+    o.at("one").insert_text(" typed");
+    assert!(b.follow(o.core.whole_shared(), None));
+    typed(&mut b, "two", "");
+    b.enter();
+    b.insert_text("## ");
+    assert!(b.markdown_block_shortcut());
+    b.insert_text("New");
+    assert!(o.core.follow(b.whole_shared(), None));
+    typed(&mut b, "three", " typed");
+    assert!(o.core.follow(b.whole_shared(), None));
+    let id = o.id.clone();
+    let mut want = text.replace("one", "one typed").replace("two\n", "two\n\n## New\n").replace("three", "three typed");
+    // (then again, the file having both by now, in either order)
+    for turn in 0..3 {
+        let mut of = vec![o.core.scope_save().unwrap(), b.scope_save().unwrap()];
+        if turn == 2 { of.reverse(); }
+        let saved = o.s.save_scopes(&id, &of, None).unwrap();
+        assert!(saved.not.iter().all(Option::is_none), "{turn}");
+        assert_eq!(o.file(), want, "{turn}");
+        o.core.filed();
+        b.filed();
+        typed(&mut b, "typed", "!");
+        assert!(o.core.follow(b.whole_shared(), None));
+        want = want.replace("three typed", "three typed!");
+    }
+}
