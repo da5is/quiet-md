@@ -61,9 +61,9 @@
 | 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | `compat_obsidian` |
 | `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | `compat_obsidian` |
 | `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：库里的 Obsidian 库写成 `![[名字\|宽度]]`，库外的本机文件写成 `![](路径)` 或 `<img width>`（等价改写） | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
-| 粘贴/插入图片和附件的位置 | 往返 | 保存时复制到 `attachmentFolderPath`（`/` 或不设＝库根，`./`＝同目录，`./x`＝同目录下的 x，其他＝库内文件夹）。粘贴的图片命名为 `Pasted image YYYYMMDDHHMMSS`，带原名的保留原名，重名时加 ` 1`；`useMarkdownLinks` 为假时写 `![[…]]`，否则写 `![](…)`；路径按 `newLinkFormat`（默认 shortest） | 复制出的副本不再搬动，`.assets/` 里的原件由未用资源清理处理 | `markdown::Attach`、`Writer::attached`、`store.rs` `write_doc_against` | `markdown::tests::attachments_follow_the_vaults_settings`、`store::tests::pictures_in_an_obsidian_vault_go_where_the_vault_keeps_attachments`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written` |
+| 粘贴/插入图片和附件的位置 | 往返 | 保存时复制到 `attachmentFolderPath`（`/` 或不设＝库根，`./`＝同目录，`./x`＝同目录下的 x，其他＝库内文件夹）。命名为 `<笔记名>-<原文件名>`，粘贴的图片用时间代替文件名，重名时加 `-1`；直接粘贴、拖入、选择的文件马上复制（`src/editor/attach.rs`），其余保存时复制；`useMarkdownLinks` 为假时写 `![[…]]`，否则写 `![](…)`；路径按 `newLinkFormat`（默认 shortest） | 复制出的副本不再搬动，`.assets/` 里的原件由未用资源清理处理 | `markdown::Attach`、`Writer::attached`、`store.rs` `write_doc_against` | `markdown::tests::attachments_follow_the_vaults_settings`、`store::tests::pictures_in_an_obsidian_vault_go_where_the_vault_keeps_attachments`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written` |
 | `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开（用户定：不做嵌入渲染） | 不变；改名时跟着更新 | `markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
-| `![[doc.pdf#page=3]]` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
+| `![[doc.pdf#page=3]]`、`![[表.xlsx]]` | 往返 | 仓库里单独一行时是文件卡片，点一下用默认应用打开；在文字中间是链接；其他文件夹里是原文 | 不变 | — | `compat_obsidian` |
 
 ### 块
 

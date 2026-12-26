@@ -847,6 +847,7 @@ impl SettingsView {
                 }, cx)
             }).into_any_element()]
         };
+        let vault = self.store.top_dirs().iter().any(|d| fdl_core::library_paths::vault_of(d).is_some());
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
             // who you are here, signed in or not: comments go by it
@@ -854,11 +855,11 @@ impl SettingsView {
             // On the web a visit always opens on its folder's page and has no files opened alone.
             .child(group("group-general", Some(tr("基本", "Basics")), [
                 Some(row(tr("界面语言", "Interface language"), None, self.lang_select(p.lang(), cx)).into_any_element()),
-                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(tr("上次阅读的文档，或文档文件夹。Obsidian 仓库设为打开日记时，打开今天的日记。", "The document read last, or the documents folder. An Obsidian vault set to open its daily note opens today’s.")),
+                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(if vault { tr("上次阅读的文档，或文档文件夹。Obsidian 仓库设为打开日记时，打开今天的日记。", "The document read last, or the documents folder. An Obsidian vault set to open its daily note opens today’s.") } else { tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.") }),
                     segmented("pref-start", &[tr("上次文档", "Last document"), tr("文档文件夹", "Documents folder")], p.start_folder as usize,
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element()),
                 // (only a vault has daily notes)
-                self.store.top_dirs().iter().any(|d| fdl_core::library_paths::vault_of(d).is_some()).then(|| row(tr("在今天的日记下面接着显示更早的日记", "Show earlier days under today’s note"), desc(tr("Obsidian 仓库的日记连成一页往下看，点哪一天就在哪一天里写。", "An Obsidian vault’s daily notes read on in one page; click a day to write in it.")),
+                vault.then(|| row(tr("在今天的日记下面接着显示更早的日记", "Show earlier days under today’s note"), desc(tr("Obsidian 仓库的日记连成一页往下看，点哪一天就在哪一天里写。", "An Obsidian vault’s daily notes read on in one page; click a day to write in it.")),
                     switch("pref-day-stream", p.day_stream).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.day_stream = !p.day_stream, cx)))).into_any_element()),
                 Some(row(tr("点击文件夹名时展开", "Clicking a folder's name unfolds it"), desc(tr("关闭后，点文件夹名只打开文件夹页，点左侧箭头才展开或收起。", "Off, the name only opens the folder's page; its arrow unfolds and folds it.")),
                     switch("pref-folder-name-unfolds", p.folder_name_unfolds).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.folder_name_unfolds = !p.folder_name_unfolds, cx)))).into_any_element()),

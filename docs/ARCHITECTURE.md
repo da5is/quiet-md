@@ -164,7 +164,7 @@ This approach copies the entire document at each history step. A historical benc
 - `sync_items` uses `hash_block` as the row key. It compares keys with the previous frame and uses `splice` on the interval between the unchanged prefix and suffix. Only changed rows need new height measurements.
 - `hash_block` hashes text length. The list remeasures visible rows each frame. A same-length change such as applying ⌘B to a paragraph may leave an offscreen cached height temporarily stale. Hashing the text itself added about 3 ms per keystroke for a million-character document. See the measurements in the comments in `render.rs`.
 - A section edited where a topic page shows it is an `Editor` whose `Core` is within that scope (`editor/scope.rs` in core; obsidian-vault.md 5.2): `core.doc` is only its blocks, `Core::whole` the page. What saves or mirrors a page shown inside another takes `whole`, never `doc`.
-- In an Obsidian vault the page's list goes on into what is sent to it (`Item::Topic`, `editor/topic.rs`; docs/design/obsidian-vault.md 5.1), after the page's own rows and apart from its document. Each section there is drawn by an `Editor` holding only its blocks, laid out whole instead of as a list (`Editor::flow`).
+- In an Obsidian vault the page's list goes on into what is sent to it (`Item::Topic`, `editor/topic.rs`; docs/design/obsidian-vault.md 5.1), after the page's own rows and apart from its document. Each section there is drawn by an `Editor` holding only its blocks, laid out whole instead of as a list (`Editor::flow`). Under today's note the older days follow as `Item::Day` (`editor/days.rs`; 6.2), drawn the same way.
 - The scrollbar uses the vendored GPUI method `ListState::estimated_scroll_metrics` to estimate unmeasured rows from average row height. See vendor/PATCHES.md.
 
 ## Memory and caches
@@ -199,6 +199,7 @@ This approach copies the entire document at each history step. A historical benc
 | `palette.rs` | RGBA text, background and callout palettes independent of GPUI. `theme.rs` converts them to GPUI colors. |
 | `time.rs` | Date conversion, local timezone and current time |
 | `template.rs` | 模板: the templates folder's names in each language (`is_folder_name`) and the placeholders a copy fills (`{{date}}`, `{{time}}`, `{{weekday}}`, `{{title}}`, `{{date:FMT}}`, 日期/时间/星期/标题), keeping a placeholder's style; `Store::from_template` / `templates` / `save_as_template` copy with them |
+| `store/capture.rs` | What is written down in an Obsidian vault: the daily note, the page an unresolved link names and the files put in a page, each made with create-new; the daily notes there are, read on another thread |
 | `editor/core.rs` | Editing engine |
 | `editor/scope.rs` | A `Core` of one section or list item of a page: what it can reach, the page around it, following other views of it |
 | `editor/table_ops.rs` | Table operations and cell selection (`CellSel`) |
@@ -278,6 +279,8 @@ Whiteboard and other modules in core:
 | `math.rs` | Formula layout from katex-rs HTML |
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |
 | `topic.rs` (with `topic/rows.rs`, `topic/edit.rs`) | An Obsidian vault's pages: the sections and list items sent to the page as cards under its text, edited in place, its mentions and its own links, in place of the references list |
+| `days.rs` | The older daily notes under today's in a vault, one edited at a time |
+| `attach.rs` | Files put in a vault's page, and their cards |
 | `button.rs` / `countdown.rs` / `reminder.rs` / `subpages.rs` | Buttons, countdowns, date reminders and subpage lists |
 | `emoji.rs` / `emoji_picker.rs` | Emoji data and picker |
 | `proof.rs` | 拼写和语法检查 in the page: paragraphs checked as they are drawn, in background batches, the one typed in once typing pauses; the wavy lines and the right-click menu's corrections, 学习拼写 and 忽略 |

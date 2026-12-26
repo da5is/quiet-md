@@ -30,7 +30,7 @@ fn same_name(dir: &Path, name: &str) -> Option<PathBuf> {
 /// The file at `path`, by its name in any case, one only in the cloud too; what can't be looked at counts as there.
 pub fn there(path: &Path) -> Option<PathBuf> {
     match path.fs_symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => same_name(path.parent()?, &path.file_name()?.to_string_lossy()).or_else(|| crate::disk::placeholder(path).filter(|p| p.fs_exists()).map(|_| path.to_path_buf())),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidInput) => same_name(path.parent()?, &path.file_name()?.to_string_lossy()).or_else(|| crate::disk::placeholder(path).filter(|p| p.fs_exists()).map(|_| path.to_path_buf())),
         _ => Some(path.to_path_buf()),
     }
 }

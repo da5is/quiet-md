@@ -1238,7 +1238,7 @@ impl Workspace {
 
     /// What the page in front (`editor`) says is done to it, and asks.
     pub(crate) fn page_events(&self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
-        cx.subscribe_in(&editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
+        cx.subscribe_in(editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
             // a tab behind (tabs.rs): only what touches the library is the window's
             EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
             _ if this.editor.as_ref() != Some(ed) => {}
