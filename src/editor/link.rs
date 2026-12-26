@@ -655,6 +655,7 @@ impl Editor {
             } else if url.starts_with('#') {
             // `#heading`: a heading of this page, reached like the outline does.
                 match crate::markdown::find_heading(&self.core.doc, &url) {
+                    Some(id) if url.starts_with("#^") => self.scroll_to_block(id, cx),
                     Some(id) => self.go_to_heading(id, cx),
                     None => self.toast(crate::l10n::tr("找不到这个标题", "Heading not found"), cx),
                 }

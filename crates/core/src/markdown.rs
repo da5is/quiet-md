@@ -6,6 +6,7 @@ use crate::model::*;
 use std::path::{Path, PathBuf};
 use crate::paths::{file_url, found_source, percent_decode};
 
+pub mod marks;
 mod near;
 mod narrow;
 pub use narrow::{lines_at, only_within, write_edited, write_narrow};
@@ -1110,10 +1111,11 @@ pub fn heading_anchors(doc: &Document) -> Vec<(BlockId, String, String)> {
 }
 
 /// The heading `#anchor` (percent-encoded or not, `#` or not) points at: its
-/// slug, else its text as typed, letter case aside.
+/// slug, else its text as typed, letter case aside. `#^id`: the block of that id.
 pub fn find_heading(doc: &Document, anchor: &str) -> Option<BlockId> {
     let key = percent_decode(anchor.trim_start_matches('#')).trim().to_lowercase();
     if key.is_empty() { return None; }
+    if key.starts_with('^') { return marks::block_of_id(doc, &key) }
     let all = heading_anchors(doc);
     all.iter().find(|h| h.2 == key)
         .or_else(|| all.iter().find(|h| { let t = h.1.to_lowercase(); t == key || t.replace(' ', "-") == key }))
@@ -1362,12 +1364,11 @@ pub fn retarget_wiki(blocks: &mut [Block], to: &mut dyn FnMut(&str) -> Option<St
 }
 
 /// A `quiet-wiki:` link (`[[page#heading|alias]]` as read) split into the
-/// page and the heading: the last of nested `#a#b`, none for a `#^block`.
+/// page and the heading: the last of nested `#a#b`; a `#^block`'s id with its `^`.
 pub fn wiki_parts(raw: &str) -> (&str, &str) {
     let target = raw.split('|').next().unwrap_or(raw);
     let (name, anchor) = target.split_once('#').unwrap_or((target, ""));
-    let heading = anchor.rsplit('#').next().unwrap_or("").trim();
-    (name.trim(), if heading.starts_with('^') { "" } else { heading })
+    (name.trim(), anchor.rsplit('#').next().unwrap_or("").trim())
 }
 
 /// The vault `[[page]]` links in the file `from` are looked up in: the nearest
@@ -4362,7 +4363,7 @@ mod tests {
         assert_eq!(wiki_parts("Page|alias"), ("Page", ""));
         assert_eq!(wiki_parts("Page#Heading|alias"), ("Page", "Heading"));
         assert_eq!(wiki_parts("Page#Outer#Inner"), ("Page", "Inner"));
-        assert_eq!(wiki_parts("Page#^block1"), ("Page", ""));
+        assert_eq!(wiki_parts("Page#^block1"), ("Page", "^block1"));
         assert_eq!(wiki_parts("#Here"), ("", "Here"));
         assert_eq!(wiki_parts("a/b/Page "), ("a/b/Page", ""));
     }

@@ -331,7 +331,15 @@ pub struct TextSpec {
     pub ellipsis: bool,
     /// An `![[file.docx]]` among the words is in the link colour: a click opens the file (a page of a vault).
     pub files: bool,
+    /// Words a note marks in its Markdown, drawn so and left as they are typed (`==…==`, `%%…%%`, `^id`).
+    pub tones: Option<Rc<[(Range<usize>, Tone)]>>,
 }
+
+/// How marked words are drawn (`TextSpec::tones`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone { /// stepping back: what no reader is meant to see
+    Faint, /// as with a highlighter
+    Marked }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
 /// dropped at a soft break) takes no room.
@@ -367,6 +375,7 @@ impl TextSpec {
             caption_math: false,
             ellipsis: false,
             files: false,
+            tones: None,
         }
     }
 }
@@ -888,6 +897,7 @@ pub fn build_runs(
     let chinese_quotes = if !ascii && text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     // `#标签` in the link colour (a click searches for it); in page text, not code or a field
     let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).chain(spec.files.then(|| fdl_core::props::file_spans(&text.text)).into_iter().flatten().map(|(r, _)| r)).collect() };
+    let tones = spec.tones.as_deref().unwrap_or_default();
     // Both the text runs and their cuts advance in byte order. Keep the
     // first live token, including across cuts inside a string or comment.
     let mut tokens = highlight.map_or(&[][..], Vec::as_slice);
@@ -896,6 +906,7 @@ pub fn build_runs(
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
         for t in &tags { cuts.push(t.start.clamp(range.start, range.end)); cuts.push(t.end.clamp(range.start, range.end)); }
+        for (t, _) in tones { cuts.push(t.start.clamp(range.start, range.end)); cuts.push(t.end.clamp(range.start, range.end)); }
         if let Some(mr) = marked {
             cuts.push(mr.start.clamp(range.start, range.end));
             cuts.push(mr.end.clamp(range.start, range.end));
@@ -972,13 +983,15 @@ pub fn build_runs(
                 // iOS's Bold Text: the body a step heavier.
                 font.weight = if m.bold { bold_weight() } else if crate::platform::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             }
-            let background_color = mark_bg(spec, m);
+            let toned = |k: Tone| tones.iter().any(|(t, tone)| *tone == k && t.start <= a && b <= t.end);
+            let background_color = mark_bg(spec, m).or_else(|| if toned(Tone::Marked) { theme::bg_color("light-yellow") } else { None });
+            let faint = toned(Tone::Faint);
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
                     len,
                     font,
-                    color: match background_color { Some(b) => crate::theme::on_mark(color, b), None => color },
+                    color: { let ink = match background_color { Some(b) => crate::theme::on_mark(color, b), None => color }; if faint { ink.opacity(0.42) } else { ink } },
                     background_color,
                     underline,
                     // Painted by `RichTextElement::paint`, see `paint_strikes`.

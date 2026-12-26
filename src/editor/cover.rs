@@ -261,7 +261,7 @@ impl Editor {
     /// caret (a hidden row over a phone's title took the taps meant for the title).
     pub(super) fn header_entries(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = &self.core.doc;
-        let props = crate::prefs::doc_props();
+        let props = crate::prefs::doc_props() && !self.props_off();
         // 文档属性 on: 添加属性 or 移除属性 is always there
         let nothing_to_add = (self.markdown || (doc.icon.is_some() && doc.cover.is_some())) && !props;
         let info_hidden = self.info.hidden && crate::prefs::doc_info();

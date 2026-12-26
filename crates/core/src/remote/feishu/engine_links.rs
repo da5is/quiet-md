@@ -63,7 +63,8 @@ impl<'a> PageMap<'a> {
             let (name, anchor) = crate::markdown::wiki_parts(raw);
             let name = name.to_lowercase();
             let p = self.pages.iter().find(|p| stem(&p.path).to_lowercase() == name).or_else(|| self.pages.iter().find(|p| p.title.to_lowercase() == name))?;
-            return Some((p, anchor.to_string()));
+            // (a block's id, `^…`, is no heading)
+            return Some((p, if anchor.starts_with('^') { String::new() } else { anchor.to_string() }));
         }
         if href.contains("://") || href.starts_with("mailto:") || href.starts_with("quietmd:") { return None }
         let (name, anchor) = href.split_once('#').unwrap_or((href, ""));

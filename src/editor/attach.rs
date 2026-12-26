@@ -13,6 +13,7 @@ use crate::editor_ui::{TipExt, ui_text};
 use crate::l10n::tr;
 use crate::model::*;
 use crate::rich_text::file_kind::kind_of;
+use crate::rich_text::text::Tone;
 use crate::shell::OpenIn;
 use fdl_core::store::Attachments;
 use fdl_core::vault::VaultProfile;
@@ -36,10 +37,16 @@ pub(super) struct Meant { n: usize, size: Option<u64> }
 pub(super) struct AttachUi {
     /// The page `on` was asked for, and whether it is in a vault.
     of: Option<(String, bool)>,
+    /// The vault has Obsidian's outline, or its properties, turned off: not shown here either.
+    outline_off: bool,
+    props_off: bool,
     /// By name in `![[…]]`, as of this state of the library (`SharedStore::moved`).
     meant: std::cell::RefCell<std::collections::HashMap<String, Meant>>,
     seen: std::cell::Cell<Option<(u64, u64)>>,
+    /// The words its Markdown marks (`==…==`, `%%…%%`, `^id`), as of this state of the page.
+    tones: std::cell::RefCell<Option<(u64, Tones)>>,
 }
+type Tones = std::collections::HashMap<BlockId, std::rc::Rc<[(std::ops::Range<usize>, Tone)]>>;
 
 fn store(cx: &App) -> Option<crate::shared_store::SharedStore> { cx.try_global::<crate::shared_store::SharedStore>().cloned() }
 
@@ -50,6 +57,9 @@ impl Editor {
         let Some(s) = store(cx) else { return };
         if self.attach.of.as_ref().is_none_or(|o| o.0 != self.doc_id) {
             let on = self.markdown && match &self.draft { Some(_) => true, None => !self.doc_id.is_empty() && s.with(Some(&self.doc_id), |s| Ok(s.in_vault(&self.doc_id))).unwrap_or(false) };
+            // (asked of the vault's settings once a page, as whether it is in one)
+            let v = if on { match &self.draft { Some(d) => d.path.parent().and_then(VaultProfile::find), None => s.with(Some(&self.doc_id), |s| Ok(s.vault(Some(&self.doc_id)))).ok().flatten() } } else { None };
+            (self.attach.outline_off, self.attach.props_off) = v.map_or((false, false), |v| (!v.outline, !v.properties));
             self.attach.of = Some((self.doc_id.clone(), on));
         }
         if !self.in_vault() { return }
@@ -59,6 +69,21 @@ impl Editor {
 
     /// A Markdown page of an Obsidian vault, or one about to be.
     pub(super) fn in_vault(&self) -> bool { self.attach.of.as_ref().is_some_and(|o| o.1) }
+
+    /// How the marked words of block `id` are drawn; only in a vault, where Obsidian shows them so.
+    pub(super) fn tones_of(&self, id: BlockId) -> Option<std::rc::Rc<[(std::ops::Range<usize>, Tone)]>> {
+        use fdl_core::markdown::marks::{Mark, marks};
+        if !self.in_vault() { return None }
+        let mut t = self.attach.tones.borrow_mut();
+        if t.as_ref().is_none_or(|t| t.0 != self.core.generation) {
+            let all = marks(&self.core.doc).into_iter().map(|(id, l)| (id, l.into_iter().map(|(r, m)| (r, if m == Mark::Highlight { Tone::Marked } else { Tone::Faint })).collect())).collect();
+            *t = Some((self.core.generation, all));
+        }
+        t.as_ref()?.1.get(&id).cloned()
+    }
+
+    pub(super) fn outline_off(&self) -> bool { self.attach.outline_off }
+    pub(super) fn props_off(&self) -> bool { self.attach.props_off }
 
     /// Where files put in this page go; None: not a vault's page, whose files are as ever.
     pub(super) fn attachments(&self, cx: &App) -> Option<Attachments> {
@@ -202,5 +227,51 @@ impl R<'_> {
                 }))
                 .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| if !ev.modifiers().shift { cx.emit(EditorEvent::OpenRelative(url.clone(), OpenIn::Here)) })));
         div().w(px(width)).flex().child(chip).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use crate::shared_store::SharedStore;
+    use fdl_core::top_folders::TopFolders;
+
+    /// In a vault's page a highlight, a comment and a block's id are drawn so, the text as it is; elsewhere nothing
+    /// is. A link to the id goes to its block. A vault with its outline off shows none.
+    #[gpui::test]
+    fn marked_words_and_a_blocks_id(cx: &mut gpui::TestAppContext) {
+        let text = "# Garden\n\nThe ==north bed== first %%ask%%\n\nLast words ^end\n";
+        for vault in [true, false] {
+            let dir = fdl_core::vfs::TestDir::new("quiet-marked").canonical();
+            if vault { std::fs::create_dir_all(dir.join(".obsidian")).unwrap(); std::fs::write(dir.join(".obsidian/core-plugins.json"), r#"{"outline": false}"#).unwrap(); }
+            std::fs::write(dir.join("Garden.md"), text).unwrap();
+            let mut tops = TopFolders::transient();
+            tops.add(&dir).unwrap();
+            let mut store = SharedStore::with_top_folders(tops);
+            let id = store.list().iter().find(|e| e.meta.rel == "Garden.md").unwrap().id.clone();
+            cx.update(|cx| cx.set_global(store.clone()));
+            let (s, i) = (store.clone(), id.clone());
+            let (editor, mut cx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| {
+                let mut e = Editor::new(s.load_for_edit(&i, false).unwrap(), 0, None, window, cx);
+                (e.markdown, e.core.markdown, e.doc_id) = (true, true, i);
+                e
+            }));
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            cx.update(|_, cx| editor.update(cx, |e, cx| {
+                let block = |e: &Editor, t: &str| { let mut at = None; e.core.doc.for_each_block(|b| if b.text.text.starts_with(t) { at = Some(b.id) }); at.unwrap() };
+                let (bed, last) = (block(e, "The"), block(e, "Last"));
+                let tones = |e: &Editor, id| { let t = e.core.text_of(id).unwrap().text.clone(); e.tones_of(id).map(|l| l.iter().map(|(r, k)| (t[r.clone()].to_string(), *k)).collect::<Vec<_>>()).unwrap_or_default() };
+                if vault {
+                    assert_eq!(tones(e, bed), [("%%ask%%".to_string(), Tone::Faint), ("==north bed==".into(), Tone::Marked), ("==".into(), Tone::Faint), ("==".into(), Tone::Faint)]);
+                    assert_eq!(tones(e, last), [(" ^end".to_string(), Tone::Faint)]);
+                } else { assert!(tones(e, bed).is_empty() && tones(e, last).is_empty()); }
+                assert_eq!((e.outline_off(), e.props_off()), (vault, false));
+                e.link_ui.click = Some("#^end".into());
+                e.link_release(cx);
+                assert_eq!(e.core.sel.head.block, last);
+            }));
+            assert_eq!(std::fs::read_to_string(dir.join("Garden.md")).unwrap(), text);
+        }
     }
 }

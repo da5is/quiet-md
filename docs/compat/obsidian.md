@@ -13,9 +13,9 @@
 2. **整篇回退**（`write_file_with`）：拼接结果读回不一致时整篇按标准形式重写。2026-12-02 已改：先试完整转义；标准形式本身也读不回时保留没动的行（随机 3000 个文件里，回退的 2 例都属于这种）。剩：标准形式能读回、拼接却读不回时仍整篇重写，随机测试里没出现，待改成逐块回退。
 3. ~~粘贴图片进隐藏的 `.assets/`~~：2026-12-02 已修（#513）。库里的 Obsidian 库保存 Markdown 时，用到的库内图片和附件复制到 `attachmentFolderPath`，粘贴的图片命名为 `Pasted image <时间>`，链接按 `useMarkdownLinks`、`newLinkFormat` 写。剩：「导入 Markdown」新建的文件第一次写入时仍链到 `.assets/`，下次改到图片那一块才搬。
 4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。`.quiet/` 不再放进 Obsidian 库（2026-12-25），改在本机应用数据里。
-5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
+5. 笔记 / PDF 嵌入不渲染、块 ID 链接 2026-12-26 起跳转；改名更新 `![[…]]` 已修。
 6. 属性栏已有（2026-12-05）；还不认 `aliases` / `tags`，没有标签索引（front-matter.md 第二期）。
-7. `.canvas` 被忽略，`.base` 打开成它所选文件夹的表格；`==高亮==`、`%%注释%%` 显示成原文。
+7. `.canvas` 被忽略，`.base` 打开成它所选文件夹的表格；`==高亮==`、`%%注释%%` 在 Obsidian 库里画成高亮和淡色（2026-12-26），文字不变。
 
 ## 使用方式
 
@@ -56,7 +56,7 @@
 | `[[Note]]` | 往返 | 链接，点击打开；解析规则同 Obsidian（最短路径、跨根） | 不变 | `markdown::wiki_parts`、`resolve_wiki` | `wiki_links_read_as_links_and_write_back`、`wiki_links_resolve_like_obsidian` |
 | `[[Note\|别名]]` | 往返 | 显示别名 | 不变 | 同上 | 同上、`wiki_parts_split_page_heading_and_alias` |
 | `[[Note#标题]]`、`[[#标题]]` | 往返 | 链接；跳到标题 | 不变 | `heading_anchors`、`find_heading` | `heading_anchors_and_links` |
-| `[[Note#^块ID]]` | 往返（不跳转） | 链接，显示原文 `Note#^abc`，点击只打开笔记 | 不变 | `wiki_parts` | `compat_obsidian` |
+| `[[Note#^块ID]]` | 往返 | 链接，显示原文 `Note#^abc`，点击打开笔记并滚到那一块 | 不变 | `wiki_parts`、`marks::block_of_id` | `compat_obsidian`、`a_blocks_id_leads_to_it` |
 | `[[别名]]`（front matter `aliases`） | 缺失 | 解析不到 | — | `resolve_wiki` | — |
 | 改名/移动后更新 `[[…]]` 和 `![[…]]` | 往返 | 改名时重写引用它的文件；Obsidian 库 `alwaysUpdateLinks: false` 时不重写（同 Obsidian） | — | `store.rs` 移动段、`markdown::retarget_wiki`、`retarget_embeds` | `store::tests::moves_rewrite_wiki_links`、`store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | `compat_obsidian` |
@@ -93,9 +93,9 @@
 | 缩进代码块（4 空格） | 缺失 | 显示成带前导空格的段落 | 不变 | — | `compat_obsidian` |
 | 脚注 `[^1]` + `[^1]: …` | 往返 | 引用是上标，定义是普通段落 | 不变 | `paste::footnote_ref` / `footnote_def` | `footnotes_are_written_back_as_they_are` |
 | 行内脚注 `^[…]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 注释块 `%%⏎…⏎%%` | 保留 | **显示为可见文字** | 不变 | — | `compat_obsidian` |
+| 注释块 `%%⏎…⏎%%` | 往返 | 淡色文字（Obsidian 库里） | 不变 | `markdown/marks.rs` | `compat_obsidian`、`what_is_marked` |
 | HTML 块 `<div>`、`<details>`、`<!-- -->`、`<script>`；MDX 的 JSX 组件和 `import`/`export` 行 | 保留 | 一个 HTML（`import`/`export` 为 JavaScript）代码块，显示原文、可编辑 | 原样写回，不加围栏（`Code { raw }`）；改得不再像 HTML 才加围栏 | `paste::html_block_len`、`Writer::block` | `markdown::html_blocks::*` |
-| 块 ID 独占一行 `^list-id` | 保留 | 原文段落 | 不变 | — | `compat_obsidian` |
+| 块 ID 独占一行 `^list-id` | 往返 | 淡色原文，指上面那一块 | 不变 | `markdown/marks.rs` | `compat_obsidian`、`a_blocks_id_leads_to_it` |
 
 ### 行内
 
@@ -106,11 +106,11 @@
 | 行内公式 `$…$` | 往返 | 公式 | 不变 | `has_math` | `inline_equations_are_not_escaped` |
 | 单波浪线 `~x~` | 保留 | 原文（文件里不再读成下划线；粘贴飞书 Markdown 时仍是下划线） | 不变 | `paste::FileRules` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 需转义的字符 `my_var`、`2*3` | 往返 | — | 不变；只有读回会变的才转义（`2*3*4` → `2*3\*4`） | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 高亮 `==…==` | 保留 | **原文，不高亮** | 不变 | — | `compat_obsidian` |
+| 高亮 `==…==` | 往返 | 高亮，`==` 淡色（Obsidian 库里） | 不变 | `markdown/marks.rs` | `compat_obsidian`、`what_is_marked` |
 | 标签 `#tag`、`#a/b` | 保留 | **原文，无标签功能** | 不变 | — | `compat_obsidian` |
 | 带下划线的标签 `#my_tag` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 块 ID `段落 ^abc123` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
-| 行内注释 `%%…%%` | 保留 | 显示为可见文字 | 不变 | — | `compat_obsidian` |
+| 块 ID `段落 ^abc123` | 往返 | 淡色 | 不变 | `markdown/marks.rs` | `compat_obsidian`、`what_is_marked` |
+| 行内注释 `%%…%%` | 往返 | 淡色 | 不变 | `markdown/marks.rs` | `compat_obsidian`、`what_is_marked` |
 | Dataview 行内字段 `Key:: 值`、`` `= 表达式` `` | 保留 | 原文 / 行内代码 | 不变 | — | `compat_obsidian` |
 | 行内 HTML `<mark>` `<sup>` `<sub>` `<kbd>` `<span style>` | 保留 | 原文标签 | 不变；新写的文件也不转义（`<u>`、`<br>` 除外）；作者自己写的 `\<b>` 转义也保留 | `escape_in`、`least_escaped` | `markdown::html_blocks::tags_among_words_are_not_escaped_and_typed_ones_stay_words`、`markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 自动链接 `<https://…>` | 往返 | 链接（不显示 `<>`） | 不变 | `paste::marks::angle_address`、`markdown::as_written` | `markdown::html_blocks::an_edited_line_keeps_its_autolinks` |
