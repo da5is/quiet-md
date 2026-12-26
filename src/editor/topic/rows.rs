@@ -99,12 +99,12 @@ impl Editor {
         };
         div().w_full().child(
             div().ml(px(ml)).w(px(w)).relative().font_family(crate::theme::ui_family()).cursor_default()
-                // What is here is not the page's text: a press leaves its caret alone, and beside a card the keys go
-                // to the cards, not to a text that may be far up the page.
+                // What is here is not the page's text: a press leaves its caret alone, but the keys go to the cards, not to
+                // a text that may be far up the page, or that of a topic, which is empty on purpose.
                 .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
                     cx.stop_propagation();
                     if e.topic.as_mut().is_some_and(|p| p.menu.take().is_some()) { cx.notify(); }
-                    if !e.focus.contains_focused(window, cx) && let Some(p) = &e.topic { window.focus(&p.focus.clone(), cx); }
+                    e.keys_to_topic(window, cx);
                 }))
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -263,6 +263,7 @@ impl Editor {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
+                    e.keys_to_topic(window, cx);
                     e.topic_pressed(key, cx);
                 }))
                 .on_action(cx.listener(move |e, _: &crate::editor::keymap::Escape, window, cx| {
@@ -289,6 +290,11 @@ impl Editor {
             }))
             .when_some(here, |d, p| d.selected(true).child(spot(&p.at.choose)))
             .children(crate::devtools::anchor_probe(format!("topic-choose {}", list::stem(&c.source))))
+    }
+
+    /// The keys leave the page's own text for what is sent to it; the caret in a card stays there.
+    fn keys_to_topic(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.focus.is_focused(window) || !self.focus.contains_focused(window, cx)) && let Some(p) = &self.topic { window.focus(&p.focus.clone(), cx); }
     }
 
     /// One card pressed: what was selected in the others no longer is.

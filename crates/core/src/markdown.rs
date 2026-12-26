@@ -8,7 +8,7 @@ use crate::paths::{file_url, found_source, percent_decode};
 
 mod near;
 mod narrow;
-pub use narrow::{lines_at, only_within, write_narrow};
+pub use narrow::{lines_at, lines_changed, lines_of_all, only_within, write_narrow};
 pub use near::{NEAR_BYTES, Near, Since};
 #[cfg(test)]
 pub(crate) use near::PARTS_WRITTEN;

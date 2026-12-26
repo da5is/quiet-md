@@ -402,7 +402,7 @@ pub struct Store {
     /// An editor's save that found its file changed outside and merged the two
     /// (`save_editor_since`): the merged document, for the editor to take up.
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
-    /// The section a save is of, while it runs (`save_within`), and what comes of it.
+    /// A save of sections, while it runs (`save_scopes`).
     within: std::cell::RefCell<Option<within::Saving>>,
     /// Open pages whose file was emptied or cut down outside, not taken in (guard.rs), and the
     /// texts (`text_hash`) the person said are right all the same.
@@ -720,7 +720,7 @@ mod topics;
 mod capture;
 pub use capture::{Attachments, BadName, DayPage, Made, merge_draft, page_for_link};
 mod within;
-pub use within::{NotWithin, Within};
+pub use within::{NotWithin, Saved};
 pub mod vault_check;
 pub use vault_links::{LinksJob, PageLinks};
 pub use topics::{Section, SectionsJob, Want};
@@ -3848,7 +3848,6 @@ impl Store {
     fn save_editor_once(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         // Looked at once: what is merged, or not, is what is written over (`disk::write_over` tells any write since).
         let disk = self.read_doc_text(id)?;
-        self.scope_there(id, &disk)?;
         if let Some(meta) = self.merge_outside(id, doc, &disk)? { return Ok(meta) }
         #[cfg(test)]
         if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
@@ -3889,10 +3888,7 @@ impl Store {
             self.keep_conflict(id, written.as_bytes(), disk.as_bytes(), &regions, &by).map(Some)
         };
         let kept = match kept { Ok(k) => k, Err(e) => { put_back(self); return Err(e) } };
-        self.scope_merged(true);
-        let wrote = self.write_doc_against(id, &merged, Some(disk.to_string()), false);
-        self.scope_merged(false);
-        let meta = match wrote {
+        let meta = match self.write_doc_against(id, &merged, Some(disk.to_string()), false) {
             Ok(meta) => meta,
             Err(e) => {
                 put_back(self);
@@ -4015,8 +4011,7 @@ impl Store {
         let refreshed;
         let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
         if self.is_markdown(id) && let Err(e) = self.write_comments(id, doc) { self.warnings.push(format!("保存评论失败：{e}")); }
-        let (xml, copies) = self.serialize_with_copies(id, doc, disk.as_deref());
-        self.only_scope(disk.as_deref(), &xml)?;
+        let (xml, copies) = self.ready_text().unwrap_or_else(|| self.serialize_with_copies(id, doc, disk.as_deref()));
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
             let message = if self.index.get(id).is_some_and(Meta::local) { "文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件" } else { "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本" };

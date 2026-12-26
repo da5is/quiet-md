@@ -1,0 +1,437 @@
+//! Cards of one note, a tab that has all of it (in front or behind) and another program, all at one file of a real
+//! library: random edits, saves, looks, closings and openings, in any order. Whatever happens, a text typed or written is in the file, a
+//! conflict record or a recovery copy; a save of a card changes no byte outside the sections typed in; and once all is
+//! quiet every view shows what the file has. Every piece of text has a word of its own to be found by.
+
+use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, peer, save, save_open, store, typed};
+use gpui::{Context, Entity, IntoElement, Render, Window, div};
+use crate::editor::core::{Pos, Selection};
+use fdl_core::store::Store;
+use fdl_core::top_folders::TopFolders;
+use fdl_core::vfs;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 ^= self.0 >> 12; self.0 ^= self.0 << 25; self.0 ^= self.0 >> 27; self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
+    fn chance(&mut self, percent: u64) -> bool { self.next() % 100 < percent }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T { &xs[self.below(xs.len())] }
+}
+
+struct Tab { editor: Entity<Editor>, front: bool }
+thread_local! { static TAB: RefCell<Option<Tab>> = const { RefCell::new(None) }; static UNSAVED_TAB: Cell<bool> = const { Cell::new(false) }; /// The tab has something typed in it that no save has written.
+    static TAB_OWN: Cell<bool> = const { Cell::new(false) }; }
+fn tab(front: bool) -> Vec<Entity<Editor>> { TAB.with(|t| t.borrow().iter().filter(|t| t.front == front).map(|t| t.editor.clone()).collect()) }
+fn any_tab() -> Option<Entity<Editor>> { TAB.with(|t| t.borrow().as_ref().map(|t| t.editor.clone())) }
+static TABS: Host = Host {
+    showing: |_, _| tab(true), behind: |_, _| tab(false),
+    mirror: |_, core, cx| if let Some(t) = any_tab() { UNSAVED_TAB.set(true); t.update(cx, |e, cx| e.receive_document(core, cx)); },
+    merged: |id, m, cx| if let Some(d) = &m.doc { for e in any_tab().into_iter().chain(editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)); } },
+    bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+};
+
+struct Nothing;
+impl Render for Nothing { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
+
+/// The words texts are known by: `kw…z` there from the start, `ty…z` typed, `ou…z` written by the other program.
+fn marks(t: &str) -> BTreeSet<String> {
+    // (two may have come to stand right beside each other)
+    ["kw", "ty", "ou"].iter().flat_map(|k| t.match_indices(k)).filter_map(|(i, _)| { let n = t[i + 2..].bytes().take_while(u8::is_ascii_digit).count(); (n > 0 && t[i + 2 + n..].starts_with('z')).then(|| t[i..i + 3 + n].to_string()) }).collect()
+}
+/// The file from heading to heading.
+fn chunks(t: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for l in t.split_inclusive('\n') { if l.starts_with('#') && !out.last().unwrap().is_empty() { out.push(String::new()); } out.last_mut().unwrap().push_str(l); }
+    out
+}
+fn doc_text(d: &fdl_core::model::Document) -> String { let mut t = String::new(); d.for_each_block(|b| { t.push_str(&b.text.text); t.push('\n') }); t.split_whitespace().collect::<Vec<_>>().join(" ") }
+
+#[derive(Default, Debug)]
+struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
+
+struct World<'a> {
+    cx: &'a mut gpui::TestAppContext, window: gpui::WindowHandle<Nothing>, _dir: vfs::TestDir, file: std::path::PathBuf, store: SharedStore, id: String,
+    cards: Vec<(Entity<Editor>, bool)>, rng: Rng, n: u32,
+    /// The words taken out on purpose, by whoever could see them.
+    gone: BTreeSet<String>, all: BTreeSet<String>,
+    /// What the other program took out of the file, to put back.
+    bin: Vec<(String, String)>,
+    log: Vec<String>, counts: &'a mut Counts,
+}
+
+impl World<'_> {
+    fn word(&mut self, kind: &str) -> String { self.n += 1; let w = format!("{kind}{}z", self.n); self.all.insert(w.clone()); w }
+    fn text(&self) -> String { vfs::read_to_string(&self.file).unwrap() }
+    fn page(&mut self) -> String {
+        let mut out = String::new();
+        if self.rng.chance(20) { out.push_str("---\ntags: [a]\n---\n"); }
+        let k = self.word("kw");
+        if self.rng.chance(50) { out.push_str(&format!("# Day {k}\n\n")); }
+        for i in 0..3 + self.rng.below(3) { let s = self.section(i); out.push_str(&s); }
+        if self.rng.chance(30) { out.truncate(out.trim_end().len()); }
+        if self.rng.chance(25) { out = out.replace('\n', "\r\n"); }
+        out
+    }
+    fn section(&mut self, i: usize) -> String {
+        let (a, b, c) = (self.word("kw"), self.word("kw"), self.word("kw"));
+        let level = *self.rng.pick(&["##", "##", "##", "###", "#"]);
+        match self.rng.below(7) {
+            0 | 1 => format!("{level} [[T]] s{i}\n\n{a}\n\n*  {b}   odd\n\n"),
+            // one of several of the same words
+            2 => format!("{level} [[T]]\n\n{a}\n\n"),
+            3 => format!("{level} [[T]]\n{a}  \n{b}\n\n\n"),
+            4 => format!("{level} List {a}\n\n- {b}\n    - call [[T]] {i}\n        - {c}\n- {}\n\n", self.word("kw")),
+            5 => format!("{level} Plain {a}\n\n+  {b}   spaced\n\n{c} [r]\n\n[r]: https://example.org\n\n"),
+            _ => format!("{level} [[T]] n{i}\n\n{a}\n\n%% {b} %%\n\n- on [[T]] {i}\n    - {c}\n\n"),
+        }
+    }
+    /// What an edit in view text `before` → `after` took out, or put back.
+    fn seen(&mut self, before: &str, after: &str) {
+        let (a, b) = (marks(before), marks(after));
+        for w in a.difference(&b) { self.gone.insert(w.clone()); }
+        for w in b.difference(&a) { self.gone.remove(w); }
+    }
+    fn settle(&mut self) { self.cx.update(|_| ()); self.cx.run_until_parked(); }
+
+    fn open_card(&mut self) {
+        if self.cards.len() >= 3 { return }
+        let text = self.text();
+        let routes = fdl_core::sections::read(&text);
+        let scopes: Vec<ScopeKey> = routes.into_iter().filter(|r| r.role.routes()).map(|r| r.scope).collect();
+        if scopes.is_empty() { return }
+        let key = self.rng.pick(&scopes).clone();
+        let (id, w) = (self.id.clone(), self.window);
+        let hidden = if self.rng.chance(15) { 1 } else { 0 };
+        let made = self.cx.update(|cx| { let peer = peer(&id, cx); w.update(cx, |_, window, cx| open_scope(&id, &key, hidden, peer, window, cx)).unwrap() });
+        match made { Ok(e) => { self.counts.opened += 1; self.cards.push((e, false)); } Err(_) => self.counts.not_opened += 1 }
+    }
+
+    /// Something typed in view `e`, a card's or the tab's.
+    fn edit(&mut self, e: &Entity<Editor>) -> String {
+        let mut core = self.cx.update(|cx| e.read(cx).core.clone());
+        let before = doc_text(&core.doc);
+        let w = self.word("ty");
+        let us: Vec<_> = core.units().into_iter().filter(|u| u.text && u.id != fdl_core::editor::core::TITLE).collect();
+        if us.is_empty() { return "nothing to type in".into() }
+        let u = *self.rng.pick(&us);
+        let len = core.text_of(u.id).unwrap().len();
+        let end = self.rng.chance(70);
+        core.sel = Selection::caret(Pos::new(u.id, if end { len } else { 0 }));
+        let say = |w: &str| if end { format!(" {w}") } else { format!("{w} ") };
+        let what = match self.rng.below(20) {
+            0 | 1 => { core.enter(); core.insert_text(&say(&w)); "line" }
+            2 => { core.enter(); core.insert_text("## "); core.markdown_block_shortcut(); core.insert_text(&w); "heading" }
+            3 => { core.enter(); core.insert_text(&format!("%% {w}")); "comment opened" }
+            4 => { core.enter(); core.insert_text(&format!("[r]: https://e.org/{w}")); "definition" }
+            5 => { core.select_all(); core.backspace(); core.insert_text(&w); "all replaced" }
+            6 | 7 => { core.undo(); "undo" }
+            8 => { core.redo(); "redo" }
+            9 => { core.enter(); core.insert_text("- "); core.markdown_block_shortcut(); core.insert_text(&w); "item" }
+            // (never into a word)
+            10 => { core.sel = Selection::caret(Pos::new(u.id, 0)); core.backspace(); "joined" }
+            _ => { core.insert_text(&say(&w)); "words" }
+        };
+        core.settle();
+        let after = doc_text(&core.doc);
+        self.seen(&before, &after);
+        if !marks(&after).contains(&w) { self.gone.insert(w); }
+        self.cx.update(|cx| e.update(cx, |e, _| e.core = core));
+        format!("{what} {:?}", after.chars().take(60).collect::<String>())
+    }
+
+    /// What `f` writes is only in the sections typed in: every other line is there, byte for byte, in the order it was.
+    fn save(&mut self, f: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let (was, id) = (self.text(), self.id.clone());
+        let typed: BTreeSet<String> = self.cx.update(|cx| editors(&id, None).iter().filter(|e| e.read(cx).core.scope_typed()).flat_map(|e| { let c = &e.read(cx).core; let mut m = marks(&doc_text(&c.doc)); m.extend(c.scope_heading().into_iter().flat_map(|h| marks(&h.text.text))); m.extend(c.scope_filed().into_iter().flat_map(|f| f.was.iter()).flat_map(|b| marks(&doc_text(&fdl_core::model::Document { blocks: vec![b.clone()], ..Default::default() })))); m }).collect());
+        // (and what is written in those sections since: a merge may put that in a conflict's record)
+        let there = self.store.with(Some(&id), |s| s.load(&id)).unwrap();
+        let mut typed = typed;
+        self.cx.update(|cx| for e in editors(&id, None) { let c = &e.read(cx).core; if c.scope_typed() && let Some(Ok(p)) = c.scope_filed().map(|f| f.place(&there)) { typed.extend(marks(&doc_text(&fdl_core::model::Document { blocks: p.blocks(&there).unwrap().to_vec(), ..Default::default() }))); } });
+        self.counts.saves += 1;
+        // (what is typed in the tab too is merged then, wherever it is)
+        let with_tab = TAB_OWN.get() && self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap();
+        f(self);
+        self.settle();
+        let now = self.text();
+        if now == was { return Ok(()) }
+        self.counts.written += 1;
+        if with_tab { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
+        let lines: BTreeSet<&str> = now.lines().collect();
+        let mut at = 0;
+        for c in chunks(&was) {
+            let m = marks(&c);
+            if m.is_empty() { continue }
+            if m.is_disjoint(&typed) {
+                // (the last one gets a line break when something follows it, and loses none)
+                match now[at..].find(c.trim_end_matches(['\r', '\n'])) { Some(i) => at += i + c.trim_end().len(), None => return Err(format!("not as it was: {c:?}\n---- was\n{was}\n---- now\n{now}")) }
+            } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
+        }
+        Ok(())
+    }
+
+    /// The tab's own save (`Workspace::flush`).
+    fn save_tab(&mut self) {
+        let Some(t) = any_tab().filter(|_| UNSAVED_TAB.get()) else { return };
+        let id = self.id.clone();
+        let store = self.store.clone();
+        let failed = self.cx.update(|cx| {
+            before_saving(&id, &[t.clone()], cx);
+            let doc = t.read(cx).core.doc.clone();
+            let r = store.with(Some(&id), |s| s.save_editor(&id, &doc));
+            if let Err(e) = &r { return Some(format!("{e:#}")) }
+            UNSAVED_TAB.set(false);
+            TAB_OWN.set(false);
+            page_saved(&id, true, cx);
+            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { (TABS.merged)(&id, m, cx); }
+            None
+        });
+        if let Some(e) = failed { self.log.push(format!("  the tab's save failed: {e}")); }
+        self.settle();
+    }
+
+    /// The library moved: whoever has to looks at the file.
+    fn look(&mut self) -> Result<(), String> {
+        let id = self.id.clone();
+        self.store.list();
+        self.save(|w| w.cx.update(|cx| look(&id, cx)))?;
+        if tab(true).is_empty() { return Ok(()) }
+        if UNSAVED_TAB.get() { self.save_tab(); return Ok(()) }
+        let id = self.id.clone();
+        let store = self.store.clone();
+        self.cx.update(|cx| if let Ok(Some(doc)) = store.with(Some(&id), |s| s.refresh_external(&id)) {
+            let core = Core::new(doc);
+            for e in any_tab().into_iter().chain(editors(&id, None)) { e.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+        });
+        self.settle();
+        Ok(())
+    }
+
+    /// The other program writes the file.
+    fn outside(&mut self) -> String {
+        let was = self.text();
+        let crlf = was.contains("\r\n");
+        let front = if was.starts_with("---") { was.find("---\r\n").or(was.find("---\n")).and_then(|_| { let i = was[3..].find("\n---")? + 3; was[i + 1..].find('\n').map(|k| i + 1 + k + 1) }).unwrap_or(0) } else { 0 };
+        let norm = was[front..].replace("\r\n", "\n");
+        let mut all = chunks(&norm);
+        let i = self.rng.below(all.len());
+        let w = self.word("ou");
+        let what = match self.rng.below(12) {
+            0..=3 => { let c = &mut all[i]; let t = c.trim_end().len(); c.insert_str(t, &format!("\n\n{w}")); if !c.ends_with('\n') { c.push('\n'); } "a paragraph" }
+            4 => { let c = &mut all[i]; let mut ls: Vec<String> = c.split('\n').map(str::to_string).collect(); let k = self.rng.below(ls.len()); if !ls[k].trim().is_empty() && !ls[k].starts_with('[') && !ls[k].starts_with("%%") && !ls[k].starts_with('#') { ls[k].push_str(&format!(" {w}")); } *c = ls.join("\n"); "words on a line" }
+            5 | 6 => { let c = &mut all[i]; self.bin.push((c.clone(), String::new())); if c.starts_with('#') { let e = c.find('\n').unwrap_or(c.len()); c.insert_str(e, &format!(" {w}")); self.bin.last_mut().unwrap().1 = c.clone(); } "a heading renamed" }
+            7 => { if all.len() > 2 { let c = all.remove(i); self.bin.push((c, String::new())); } "a section deleted" }
+            8 => { let j = self.rng.below(all.len()); if !all.iter().any(|c| !c.ends_with('\n')) { all.swap(i, j); } "two sections swapped" }
+            9 | 10 => match self.bin.pop() {
+                // as it was, where it was renamed; or the one deleted again
+                Some((old, new)) if !new.is_empty() => { if let Some(c) = all.iter_mut().find(|c| **c == new) { *c = old; } "a name put back" }
+                Some((old, _)) => { let old = if old.ends_with('\n') { old } else { old + "\n" }; if all.last().is_some_and(|c| !c.ends_with('\n')) { all.last_mut().unwrap().push('\n'); } all.insert(i.max(1).min(all.len()), old); "a section put back" }
+                None => "nothing",
+            },
+            _ => { let s = format!("## [[T]] {w}\n\nwritten outside\n\n"); if !all[i].ends_with('\n') { all[i].push('\n'); } all.insert(i + 1, s); "a new section" }
+        };
+        let new = all.concat();
+        let new = format!("{}{}", &was[..front], if crlf { new.replace('\n', "\r\n") } else { new });
+        self.seen(&was, &new);
+        if !marks(&new).contains(&w) { self.gone.insert(w); }
+        vfs::write(&self.file, &new).unwrap();
+        self.counts.outside += 1;
+        what.into()
+    }
+
+    fn step(&mut self) -> Result<(), String> {
+        self.counts.steps += 1;
+        let id = self.id.clone();
+        let what = match self.rng.below(24) {
+            0..=7 if !self.cards.is_empty() => {
+                let i = self.rng.below(self.cards.len());
+                let e = self.cards[i].0.clone();
+                let s = self.edit(&e);
+                self.cx.update(|cx| mirror(&id, &e, cx));
+                self.cards[i].1 = true;
+                let c = self.cx.update(|cx| { let c = &e.read(cx).core; (c.scope_lost().is_some(), c.scope_apart()) });
+                format!("card {i} (lost, apart: {c:?}): {s}")
+            }
+            8..=10 if !self.cards.is_empty() => {
+                let i = self.rng.below(self.cards.len());
+                self.cards[i].1 = false;
+                let e = self.cards[i].0.clone();
+                self.log.push(format!("save of card {i}"));
+                self.save(|w| w.cx.update(|cx| { save(&id, &e, cx); }))?;
+                // (the caret left it)
+                if self.rng.chance(50) { self.cx.update(|cx| e.update(cx, |e, _| if !e.core.scope_typed() { e.core.end_scope() })); }
+                "saved".into()
+            }
+            11..=14 => self.outside(),
+            15 | 16 => { self.log.push("look".into()); self.look()?; "looked".into() }
+            17 => {
+                let Some(t) = tab(true).pop() else { return Ok(()) };
+                self.counts.tab += 1;
+                let s = self.edit(&t);
+                UNSAVED_TAB.set(true);
+                TAB_OWN.set(true);
+                self.cx.update(|cx| { let core = t.read(cx).core.clone(); for e in editors(&id, None) { e.update(cx, |e, cx| e.receive_document(&core, cx)); } });
+                format!("tab: {s}")
+            }
+            18 => { self.save_tab(); "the tab's save".into() }
+            19 => {
+                if any_tab().is_some() {
+                    // (a page is saved before another comes to the front: `Workspace::activate_tab`)
+                    self.save_tab();
+                    if UNSAVED_TAB.get() { return Ok(()) }
+                    if self.rng.chance(50) { TAB.with(|t| { let mut t = t.borrow_mut(); let t = t.as_mut().unwrap(); t.front = !t.front; }); let _ = &self.look()?; "the tab to the front or behind".into() }
+                    else {
+                        let t = TAB.with(|t| t.borrow_mut().take());
+                        self.cx.update(|cx| if editors(&id, None).is_empty() { store(cx).unwrap().forget_loaded(&id); });
+                        drop(t);
+                        "the tab closed".into()
+                    }
+                } else {
+                    let (w, s) = (self.window, self.store.clone());
+                    let t = self.cx.update(|cx| {
+                        let peer = peer(&id, cx);
+                        let doc = s.load_for_edit(&id, peer.is_some()).unwrap();
+                        let core = peer.map(|p| p.read(cx).core.clone());
+                        let waits = !typed(&id, cx).is_empty();
+                        let e = w.update(cx, |_, window, cx| made(&id, doc, window, cx)).unwrap();
+                        e.update(cx, |e, cx| { e.markdown = true; e.core.markdown = true; if let Some(c) = &core { e.receive_document(c, cx); } });
+                        UNSAVED_TAB.set(waits);
+                        e
+                    });
+                    TAB.with(|x| *x.borrow_mut() = Some(Tab { editor: t, front: self.rng.chance(60) }));
+                    "a tab opened".into()
+                }
+            }
+            20 if !self.cards.is_empty() => {
+                let i = self.rng.below(self.cards.len());
+                let (e, pending) = self.cards.remove(i);
+                if self.rng.chance(50) {
+                    if pending && self.rng.chance(70) { self.save(|w| w.cx.update(|cx| { save(&id, &e, cx); }))?; }
+                    self.log.push(format!("card {i} closed"));
+                    self.save(|w| w.cx.update(|cx| close(&id, &e, cx)))?;
+                    drop(e);
+                } else { self.log.push(format!("card {i} dropped")); self.save(move |_| drop(e))?; }
+                // (what it had and could not be written is the tab's now)
+                if let Some(t) = any_tab() && !marks(&self.cx.update(|cx| doc_text(&t.read(cx).core.doc))).is_subset(&marks(&self.text())) { TAB_OWN.set(true); }
+                "gone".into()
+            }
+            _ => { self.open_card(); format!("{} cards", self.cards.len()) }
+        };
+        self.settle();
+        self.log.push(what);
+        Ok(())
+    }
+
+    /// Nothing is going on: all that can be is saved, and every view shows what the file has.
+    fn quiet(&mut self) -> Result<(), String> {
+        // (a page behind with no card of it is looked at when it comes to the front)
+        if self.cards.is_empty() { TAB.with(|t| if let Some(t) = t.borrow_mut().as_mut() { t.front = true }); }
+        for _ in 0..3 { self.look()?; self.save_tab(); }
+        self.look()?;
+        let id = self.id.clone();
+        let file = self.text();
+        let read = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id))).unwrap();
+        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.cards.iter().map(|c| c.0.clone())).collect();
+        let Some(read) = read else { return if views.is_empty() { Ok(()) } else { Err("what the views were read from is forgotten".into()) } };
+        if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { return Err(format!("the file is not what was read:\n{file}")) }
+        let has = doc_text(&read);
+        for e in views {
+            let (step, typed, lost, page) = self.cx.update(|cx| { let e = e.read(cx); (e.core.in_step(), e.core.scope_typed(), e.core.scope_lost().is_some(), doc_text(&e.core.whole())) });
+            if lost { self.counts.lost += 1; continue }
+            if !step { self.counts.held += 1; continue }
+            if typed && any_tab().as_ref() != Some(&e) { return Err(format!("typed and not saved: {page}")) }
+            self.counts.compared += 1;
+            if page != has {
+                // Some of what is typed can't be said in Markdown (a line of spaces, a mark that is read as something else): the words are.
+                if marks(&page) != marks(&has) { return Err(format!("a view shows\n{page}\nof\n{has}")) }
+                self.counts.unsaid += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every word that nobody took out is in the file, a view, a recovery copy or a conflict record.
+    fn somewhere(&mut self) -> Result<(), String> {
+        let mut has = marks(&self.text());
+        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.cards.iter().map(|c| c.0.clone())).collect();
+        self.cx.update(|cx| for e in views { has.extend(marks(&doc_text(&e.read(cx).core.whole()))); });
+        let (mut copies, mut n, mut records) = (String::new(), 0, 0);
+        self.store.each(|s| {
+            for e in vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten() { n += 1; copies.push_str(&vfs::read_to_string(e.path()).unwrap()); }
+            for (_, c) in fdl_core::remote::cloud::conflict::load(&fdl_core::app_dirs::local_data_dir(), s.key(), "n.md") { records += 1; has.extend(marks(&String::from_utf8_lossy(&c.theirs))); }
+        });
+        has.extend(marks(&copies));
+        (self.counts.copies, self.counts.records) = (self.counts.copies + n, self.counts.records + records);
+        let missing: Vec<&String> = self.all.iter().filter(|w| !self.gone.contains(*w) && !has.contains(*w)).collect();
+        if missing.is_empty() { Ok(()) } else { Err(format!("nowhere: {missing:?}\n---- file\n{}\n---- copies\n{copies}", self.text())) }
+    }
+
+    fn end(&mut self) -> Result<(), String> {
+        self.quiet()?;
+        self.save(|w| w.cx.update(|cx| save_open(cx).unwrap()))?;
+        let id = self.id.clone();
+        for (e, _) in std::mem::take(&mut self.cards) { if self.rng.chance(50) { self.cx.update(|cx| close(&id, &e, cx)); } drop(e); self.settle(); }
+        self.save_tab();
+        TAB.with(|t| t.borrow_mut().take());
+        self.settle();
+        self.somewhere()?;
+        Ok(())
+    }
+}
+
+fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Counts) -> Result<(), String> {
+    let dir = vfs::TestDir::new("quiet-linked-fuzz");
+    vfs::create_dir_all(dir.join(".obsidian")).unwrap();
+    vfs::write(dir.join("T.md"), "").unwrap();
+    let file = dir.join("n.md");
+    vfs::write(&file, "").unwrap();
+    TAB.with(|t| t.borrow_mut().take());
+    UNSAVED_TAB.set(false);
+    TAB_OWN.set(false);
+    CHANGED.with(|c| c.borrow_mut().clear());
+    UNSAVED.with(|c| c.borrow_mut().clear());
+    TEST_HOST.set(Some(&TABS));
+    let window = cx.add_window(|_, _| Nothing);
+    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), bin: vec![], log: vec![], counts, cx };
+    let page = w.page();
+    vfs::write(&w.file, &page).unwrap();
+    w.gone = w.all.difference(&marks(&page)).cloned().collect();
+    let mut tops = TopFolders::transient();
+    tops.add(&w._dir).unwrap();
+    w.store = SharedStore::with_top_folders(tops);
+    w.id = w.store.list().iter().find(|e| e.meta.rel == "n.md").unwrap().id.clone();
+    let store = w.store.clone();
+    w.cx.update(|cx| cx.set_global(store));
+    // (looked at after each step where one seed is run, to see which it was)
+    let one = std::env::var_os("FDL_FUZZ_SEED").is_some();
+    let mut r = Ok(());
+    for n in 0..steps { r = w.step().and_then(|_| if one { w.somewhere() } else { Ok(()) }).and_then(|_| if n % 15 == 14 { w.log.push("quiet".into()); w.quiet() } else { Ok(()) }); if r.is_err() { break } }
+    if r.is_ok() { w.log.push("the end".into()); r = w.end(); }
+    let views = w.cx.update(|cx| any_tab().iter().chain(w.cards.iter().map(|c| &c.0)).map(|e| { let c = &e.read(cx).core; format!("lost {:?} apart {} typed {}: {}", c.scope_lost(), c.scope_apart(), c.scope_typed(), doc_text(&c.doc)) }).collect::<Vec<_>>().join("\n  "));
+    let r = r.map_err(|e| format!("seed {seed}: {e}\nviews:\n  {views}\nlast steps:\n  {}\n---- first\n{page}", w.log.iter().rev().take(if one { 500 } else { 12 }).rev().cloned().collect::<Vec<_>>().join("\n  ")));
+    w.cards.clear();
+    TAB.with(|t| t.borrow_mut().take());
+    let _ = w.window.update(w.cx, |_, window, _| window.remove_window());
+    w.settle();
+    let mut own = vec![];
+    w.store.each(|s| own.push(s.copies_folder()));
+    TEST_HOST.set(None);
+    for d in own { if let Some(d) = d.parent() { let _ = vfs::remove_dir_all(d); } }
+    r
+}
+
+#[gpui::test]
+fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
+    let num = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok());
+    let seeds = match num("FDL_FUZZ_SEED") { Some(s) => s..s + 1, None => 0..num("FDL_FUZZ_SEEDS").unwrap_or(60) };
+    let steps = num("FDL_FUZZ_STEPS").unwrap_or(45) as usize;
+    let (mut counts, mut fails) = (Counts::default(), vec![]);
+    let n = seeds.end - seeds.start;
+    for seed in seeds {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(seed, steps, cx, &mut counts)));
+        match r { Ok(Ok(())) => {} Ok(Err(e)) => fails.push(e), Err(e) => { fails.push(format!("seed {seed}: {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())); break } }
+    }
+    println!("{n} seeds, {counts:?}");
+    assert!(fails.is_empty(), "{} of {n} seeds fail:\n{}", fails.len(), fails.iter().take(4).cloned().collect::<Vec<_>>().join("\n========\n"));
+}

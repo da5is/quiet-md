@@ -90,7 +90,8 @@ fn run(seed: u64, steps: usize) {
         said(&d)
     };
     let before = { let mut d = doc.clone(); let w = c.within.as_ref().unwrap(); list_mut(&mut d, &w.at.up).unwrap().splice(w.at.from as usize..w.at.to as usize, []); said(&d) };
-    c.filed(Some(within));
+    c.filed();
+    let mut now = within;
     let own = c.doc.blocks.first().map(sections::own_links);
     let (mut vim, mut base) = (crate::editor::vim::VimState::default(), Core::new(c.doc.clone()));
     let mut log: Vec<String> = vec![];
@@ -111,12 +112,14 @@ fn run(seed: u64, steps: usize) {
         if rng.chance(25) || n + 1 == steps {
             SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if !says(&whole, &disk) { UNSAYABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed); continue }
-            let now = c.scope_filed().unwrap().1.unwrap();
             match write(&whole, &disk, now) {
                 Some(new) => {
                     if only_within(&text, &new, &[within]).is_none() { fail(&c, &log, format!("bytes outside changed: {:?}\n---- first\n{text}", new)) }
                     disk = new;
-                    c.filed(only_within(&text, &disk, &[within]).map(|l| l[0]));
+                    now = only_within(&text, &disk, &[within]).unwrap()[0].unwrap();
+                    c.filed();
+                    let f = c.scope_filed().unwrap();
+                    if !f.place(&whole).is_ok_and(|p| p.blocks(&whole).unwrap() == &f.was[..]) { panic!("scope seed {seed}: not found where it is {log:?}: {:?} {:?}\n{:?}", f.place(&whole), c.scope_place(), f.place(&whole).ok().map(|p| (p.blocks(&whole).unwrap().to_vec(), f.was.clone()))) }
                 }
                 None => { NOT_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if std::env::var_os("FDL_FUZZ_TRACE").is_some() { eprintln!("seed {seed} step {n}: not written, {key:?} {up:?} {i} {:?} lines {now:?}\n{disk}\n-----\n{}\n---- only\n{}", c.scope_place(), crate::markdown::write_file(&whole, "", None), write_narrow(&whole, &Options { original: Some(&disk), ..Default::default() }).map(|e| e.text).unwrap_or_default()); } }
             }
@@ -185,4 +188,39 @@ fn run_views(seed: u64, steps: usize) {
 fn views_of_one_page_stay_one_page() {
     let fails = run_seeds(seeds_from_env(150), |seed| run_views(seed, 60));
     assert!(fails.is_empty(), "{}", report(&fails));
+}
+
+/// A `%%` typed in a section pairs with one further down the page: what is between is hidden, not the section's.
+#[test]
+fn a_comment_mark_typed_takes_in_no_section_below() {
+    let text = "## [[Alpha]]\n\none\n\n## [[Beta]]\n\nbeta text\n\n%% note %%\n\n## Rest\n\nz\n";
+    let doc = parse_file(text, "", None);
+    let key = sections::scope_at(&doc, &[], 0).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &key, 0).unwrap(), Core::within(doc, &key, 0).unwrap());
+    let id = a.units()[0].id;
+    a.sel = Selection::caret(Pos::new(id, 3));
+    a.enter();
+    a.insert_text("%% to do");
+    assert!(b.follow(a.whole_shared(), None));
+    assert_eq!(b.doc.plain_text(), "one\n%% to do");
+    // read anew, no block known by its id
+    let mut c = b.clone();
+    assert!(c.follow(Arc::new(parse_file(&crate::markdown::write_file(&a.whole(), "", None), "", None)), None));
+    assert_eq!(c.doc.plain_text(), "one\n%% to do");
+    for v in [&mut b, &mut c] {
+        v.select_all();
+        v.backspace();
+        assert!(v.whole().plain_text().ends_with("Beta\nbeta text\n%% note %%\nRest\nz"), "{:?}", v.whole().plain_text());
+    }
+}
+
+/// Lines within lines: an item in a section that is edited too.
+#[test]
+fn the_lines_of_a_scope_in_another() {
+    let old = "## A\n\none\n\n- item\n  - kid\n\nend\n\n## B\n\nz\n";
+    for (new, to) in [(old.replace("one", "one typed"), 8), (old.replace("kid", "kid\n  - kid2"), 9)] {
+        assert_eq!(only_within(old, &new, &[(2, 8), (5, 6)]), Some(vec![Some((2, to)), None]), "the one inside is looked up again");
+        assert_eq!(only_within(old, &new, &[(5, 6), (2, 8)]), Some(vec![None, Some((2, to))]));
+    }
+    assert_eq!(only_within(old, &old.replace("z", "y"), &[(2, 8), (5, 6)]), None);
 }

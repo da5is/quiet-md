@@ -436,3 +436,115 @@ fn a_card_of_a_long_page(cx: &mut TestAppContext) {
     assert_eq!(v.text(&b), "Short two.");
     assert_eq!(v.file("n.md"), page.replace("Short one", &format!("Short{} one", "x".repeat(120))));
 }
+
+// ---- the note open in tabs too, and what is lost
+
+thread_local! { static SHOWN: std::cell::RefCell<(Vec<Entity<Editor>>, Vec<Entity<Editor>>)> = Default::default(); }
+/// Tabs as `Workspace` answers for them: those in front, and those behind.
+struct Tabs;
+impl Tabs {
+    fn set(front: Vec<Entity<Editor>>, behind: Vec<Entity<Editor>>) -> Tabs {
+        fn all() -> Vec<Entity<Editor>> { SHOWN.with(|s| { let s = s.borrow(); s.0.iter().chain(&s.1).cloned().collect() }) }
+        static HOST: linked::Host = linked::Host {
+            showing: |id, cx| SHOWN.with(|s| s.borrow().0.clone()).into_iter().filter(|e| e.read(cx).doc_id == id).collect(),
+            behind: |id, cx| SHOWN.with(|s| s.borrow().1.clone()).into_iter().filter(|e| e.read(cx).doc_id == id).collect(),
+            mirror: |id, c, cx| for e in all() { if e.read(cx).doc_id == id { e.update(cx, |e, cx| e.receive_document(c, cx)) } },
+            merged: |id, m, cx| if let Some(d) = &m.doc { for e in all().into_iter().filter(|e| e.read(cx).doc_id == id).collect::<Vec<_>>().into_iter().chain(linked::editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)) } },
+            bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+        };
+        SHOWN.with(|s| *s.borrow_mut() = (front, behind));
+        linked::TEST_HOST.set(Some(&HOST));
+        Tabs
+    }
+}
+impl Drop for Tabs { fn drop(&mut self) { linked::TEST_HOST.set(None); SHOWN.with(|s| *s.borrow_mut() = Default::default()); } }
+
+impl Shown {
+    fn note(name: &str, page: &str, cx: &mut TestAppContext) -> Shown {
+        open(name, |d| { std::fs::create_dir_all(d.join(".obsidian")).unwrap(); std::fs::write(d.join("T.md"), "").unwrap(); std::fs::write(d.join("n.md"), page).unwrap(); }, "T.md", cx)
+    }
+    fn tab(&mut self, id: &str, doc: crate::model::Document) -> Entity<Editor> {
+        let id = id.to_string();
+        self.cx.update(|window, cx| cx.new(|cx| { let mut e = Editor::new(doc, 0, None, window, cx); (e.markdown, e.core.markdown, e.doc_id) = (true, true, id); e }))
+    }
+}
+
+/// A section renamed outside with nothing typed in its card: what was read before is never written again, from it or another card.
+#[gpui::test]
+fn a_card_whose_section_went_gives_nothing_to_the_others(cx: &mut TestAppContext) {
+    let mut v = Shown::note("lostuntyped", "## [[T]] a\n\none\n\n## [[T]] b\n\ntwo\n\n## Other\n\nelse\n", cx);
+    let (_, b) = v.begin("n: T b");
+    let (_, a) = v.begin("n: T a");
+    let theirs = "## [[T]] a renamed\n\none\n\n## [[T]] b\n\ntwo\n\n## Other\n\nelse, an hour of their work\n";
+    v.write("n.md", theirs);
+    let ro = v.cx.update(|_, cx| (a.read(cx).core.scope_lost().is_some(), a.read(cx).read_only));
+    v.typed(&a, "one", " typed");
+    v.saved();
+    v.leave();
+    v.typed(&b, "two", " typed in b");
+    v.saved();
+    v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+    assert_eq!(v.file("n.md"), theirs.replace("two", "two typed in b"));
+    assert_eq!(ro, (true, true), "it can't be typed in");
+}
+
+/// The last card of a note closed while a tab behind has the note: the tab still hears of what another program writes.
+#[gpui::test]
+fn a_card_closed_leaves_a_tab_behind_its_file(cx: &mut TestAppContext) {
+    let mut v = Shown::note("closebehind", "## [[T]] a\n\none\n\n## Other\n\nelse\n", cx);
+    let id = id_of(&mut v.store, "n.md");
+    let doc = v.store.load_for_edit(&id, false).unwrap();
+    let tab = v.tab(&id, doc);
+    let _tabs = Tabs::set(vec![], vec![tab.clone()]);
+    for drop_only in [false, true] {
+        let (k, a) = v.begin("n: T a");
+        v.typed(&a, "one", " typed");
+        if !drop_only { v.saved(); }
+        drop(a);
+        if drop_only { v.quietly(|e| e.topic.as_mut().unwrap().edits.clear()); v.saved(); } else { v.edit(|e, window, cx| e.drop_edit(k, window, cx)); }
+        assert!(v.store.with(Some(&id), |s| Ok(s.as_read(&id).is_some())).unwrap(), "{drop_only}: the library knows what the tab was read from");
+        v.write("n.md", &v.file("n.md").replace("else", "else, theirs"));
+        assert!(v.store.with(Some(&id), |s| s.refresh_external(&id)).unwrap().is_some(), "{drop_only}: the tab is told");
+    }
+}
+
+/// The caret in the topic's own text, a press beside a card or between two: what is typed then does not go into the topic, an empty file on purpose.
+#[gpui::test]
+fn a_press_beside_the_cards_takes_the_keys_from_the_topics_text(cx: &mut TestAppContext) {
+    let mut v = Shown::note("beside", "## [[T]] a\n\none\n\n## [[T]] b\n\ntwo\n", cx);
+    let k = v.key("n: T b");
+    for on_card in [false, true] {
+        v.edit(|e, window, cx| window.focus(&e.focus, cx));
+        let at = { let e = v.editor.clone(); v.cx.update(|_, cx| { let e = e.read(cx); let p = e.topic.as_ref().unwrap(); let i = e.items.len() - p.rows.len() + p.rows.iter().position(|r| r.id == k).unwrap(); let b = e.list.bounds_for_item(i).unwrap(); gpui::point(b.origin.x + px(e.layout.ml + 60.), b.origin.y + px(if on_card { 12. } else { 2. })) }) };
+        v.cx.simulate_click(at, Default::default());
+        v.settle();
+        v.cx.simulate_input("x");
+        v.settle();
+        let e = v.editor.clone();
+        v.cx.update(|window, cx| { let e = e.read(cx); assert_eq!((e.core.doc.plain_text().as_str(), e.focus.is_focused(window)), ("", false), "on the card: {on_card}"); });
+    }
+}
+
+/// A note of more than 4 MB in a tab that has only its first part yet: a card of it has the whole, and saving cuts nothing off.
+#[gpui::test]
+fn a_card_beside_a_tab_with_only_the_first_part(cx: &mut TestAppContext) {
+    let long: String = (0..3000).map(|i| format!("## Part {i}\n\n{}\n\n", "Some words of a paragraph that goes on for a while. ".repeat(28))).collect();
+    let page = format!("## [[T]] first\n\nShort one.\n\n{long}## The end\n\nlast words\n");
+    assert!(page.len() > 4 << 20);
+    let mut v = Shown::note("firstpart", &page, cx);
+    let id = id_of(&mut v.store, "n.md");
+    let read = v.store.markdown_load(&id).unwrap().run().unwrap();
+    let (doc, rest) = v.store.finish_markdown_load(&id, read, false, false).unwrap();
+    let (rest, first) = (rest.expect("in two parts"), doc.blocks.clone());
+    let tab = v.tab(&id, doc);
+    v.cx.update(|_, cx| tab.update(cx, |e, _| e.rest = Some((rest, first))));
+    let _tabs = Tabs::set(vec![tab.clone()], vec![]);
+    let (_, a) = v.begin("n: T first");
+    v.typed(&a, "Short", " and typed");
+    v.saved();
+    assert!(v.file("n.md") == page.replace("Short one", "Short and typed one"), "{} bytes of {}", v.file("n.md").len(), page.len());
+    // The same of a whole view inside another page, as a 嵌入 is.
+    let whole = v.cx.update(|window, cx| linked::open(&id, window, cx).unwrap());
+    v.cx.update(|_, cx| { assert!(whole.read(cx).core.doc.plain_text().ends_with("last words")); assert!(tab.read(cx).core.doc.plain_text().ends_with("last words")); });
+}
+impl Shown { fn quietly(&mut self, f: impl FnOnce(&mut Editor)) { let e = self.editor.clone(); self.cx.update(|_, cx| e.update(cx, |e, _| f(e))); self.settle(); } }
