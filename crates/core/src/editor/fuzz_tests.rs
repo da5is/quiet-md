@@ -78,6 +78,7 @@ impl Rng {
         (self.next() % n.max(1) as u64) as usize
     }
 
+    #[track_caller]
     pub(crate) fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
         &xs[self.below(xs.len())]
     }
@@ -137,7 +138,7 @@ fn tables(doc: &Document) -> Vec<BlockId> {
 
 /// One editing command; returns its name for the failure report. `vim` lasts the run
 /// (its register and `.`), as the view's does.
-fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut Core) -> String {
+pub(crate) fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut Core) -> String {
     c.extra.clear();
     if rng.chance(70) {
         random_selection(c, rng);
@@ -417,7 +418,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
         35 => {
             let body: Vec<_> = us.iter().filter(|u| u.text && u.scope.is_none()).map(|u| u.id).collect();
             c.cell_sel = None;
-            for _ in 0..3 {
+            for _ in 0..if body.is_empty() { 0 } else { 3 } {
                 let id = *rng.pick(&body);
                 c.add_caret(Pos::new(id, offset_in(c, id, rng)));
             }

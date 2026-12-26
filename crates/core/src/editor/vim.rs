@@ -2075,9 +2075,10 @@ fn step_motion(core: &Core, p: Pos, m: &Motion, clamp_normal: bool) -> Pos {
             }
             p
         }
-        Motion::DocStart => first_non_blank(core, Pos::new(us.get(1).unwrap_or(&us[0]).id, 0)),
+        Motion::DocStart => first_non_blank(core, Pos::new(core.first_stop(&us), 0)),
         Motion::DocEnd => first_non_blank(core, Pos::new(us.last().unwrap_or(&us[0]).id, 0)),
-        Motion::GotoLine(n) => first_non_blank(core, Pos::new(us[(*n).clamp(1, us.len().max(2) - 1).min(us.len() - 1)].id, 0)),
+        // (the first line is the one under the title, where there is one)
+        Motion::GotoLine(n) => first_non_blank(core, Pos::new(us[((*n).max(1) - usize::from(us[0].id != TITLE)).min(us.len() - 1)].id, 0)),
         Motion::ParagraphNext => {
             for k in ui + 1..us.len() {
                 if core.text_of(us[k].id).is_some_and(|t| t.is_empty()) {
@@ -2099,7 +2100,7 @@ fn step_motion(core: &Core, p: Pos, m: &Motion, clamp_normal: bool) -> Pos {
                     return Pos::new(us[k].id, 0);
                 }
             }
-            let first = us.get(1).unwrap_or(&us[0]);
+            let first = us.iter().find(|u| u.id != TITLE).unwrap_or(&us[0]);
             Pos::new(first.id, 0)
         }
         Motion::HeadingNext => {

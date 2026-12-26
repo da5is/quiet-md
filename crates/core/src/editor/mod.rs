@@ -7,5 +7,6 @@ pub mod find;
 #[cfg(test)]
 pub(crate) mod fuzz_tests;
 pub mod json;
+pub mod scope;
 pub mod table_ops;
 pub mod vim;

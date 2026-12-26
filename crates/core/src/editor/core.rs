@@ -478,7 +478,7 @@ fn cjk(c: char) -> bool {
 // ------------------------------------------------------------------ core
 
 #[derive(Clone)]
-struct Snapshot {
+pub(super) struct Snapshot {
     doc: Kept,
     sel: Selection,
     /// Rough heap size of what `doc` doesn't share with the step before it, for the undo budget.
@@ -819,6 +819,8 @@ pub struct Core {
     /// With where the first of them was and how many top-level blocks there were (`path` looks for
     /// the blocks the edit makes around them).
     scope: Option<(Vec<BlockId>, usize, usize)>,
+    /// `doc` is one section or list item of a page, and nothing else of it can be reached (`editor::scope`).
+    pub(super) within: Option<Box<super::scope::Within>>,
 }
 
 /// Typing's trail: from generation `.0` to `.1`, nothing changed but the text of these blocks
@@ -921,6 +923,7 @@ impl Core {
             diff: DiffMemo::default(),
             hint: None,
             scope: None,
+            within: None,
         }
     }
 
@@ -1018,8 +1021,14 @@ impl Core {
     }
 
     pub fn units(&self) -> Vec<Unit> {
-        units(&self.doc)
+        let mut us = units(&self.doc);
+        // (a section of a page has no title to go to)
+        if self.within.is_some() { us.remove(0); }
+        us
     }
+
+    /// The first caret stop of the body.
+    pub(super) fn first_stop(&self, us: &[Unit]) -> BlockId { us.iter().find(|u| u.id != TITLE).map_or(TITLE, |u| u.id) }
 
     fn unit_index(&self, units: &[Unit], id: BlockId) -> Option<usize> {
         units.iter().position(|u| u.id == id)
@@ -1054,7 +1063,7 @@ impl Core {
         let mut w = 2;
         loop {
             let (a, b) = (k.saturating_sub(w), (k + w + 1).min(n));
-            let mut out = if a == 0 { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
+            let mut out = if a == 0 && self.within.is_none() { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
             units_walk(&blocks[a..k], None, &mut out, folded_over(&blocks[..a]));
             let before = out.len();
             out.extend_from_slice(&here);
@@ -1266,7 +1275,8 @@ impl Core {
     /// blocks after those already here, as if they had always been. No step of the history: every
     /// step gets them too, so undoing back to the page as it opened keeps them.
     pub fn append_loaded(&mut self, blocks: Vec<Block>) {
-        if blocks.is_empty() { return }
+        // (an item has nothing after it that is its own)
+        if blocks.is_empty() || self.scope_item().is_some() { return }
         let kept: Vec<std::sync::Arc<Block>> = if self.undo.is_empty() && self.redo.is_empty() { vec![] } else { blocks.iter().cloned().map(std::sync::Arc::new).collect() };
         for s in self.undo.iter_mut().chain(self.redo.iter_mut()) { unshared(s).doc.blocks.extend(kept.iter().cloned()) }
         self.doc.blocks.extend(blocks);
@@ -1315,6 +1325,7 @@ impl Core {
     }
 
     fn checkpoint_selections(&mut self, kind: EditKind) {
+        if self.within.is_some() { self.before_edit(); }
         // where the document is as the history's newest step, if the view asked already (`diff`)
         let known = self.undo.back().and_then(|s| match &*self.diff.0.borrow() {
             Some((k, d)) if *k == (self.generation, std::sync::Arc::as_ptr(s) as usize) => d.clone(),
@@ -1444,12 +1455,39 @@ impl Core {
     }
 
     fn push_undo(&mut self, s: Snapshot) {
+        if let Some(w) = &mut self.within { w.pushed = true; }
         self.undo.push_back(std::sync::Arc::new(s));
         let mut total: usize = self.undo.iter().map(|s| s.bytes).sum();
         while self.undo.len() > UNDO_STEPS || (total > UNDO_BYTES && self.undo.len() > UNDO_MIN_STEPS) {
             let Some(old) = self.undo.pop_front() else { break };
             total -= old.bytes;
         }
+    }
+
+    /// What the last edit was, when one of its kind right after it is the same step.
+    pub fn last_kind(&self) -> Option<EditKind> { self.last_edit.map(|e| e.0).filter(|k| *k != EditKind::Other) }
+
+    /// No step to go back to, or forward.
+    pub(super) fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = None;
+    }
+
+    /// The steps undone, which an edit that may be taken back lets go of.
+    pub(super) fn undone(&self) -> Vec<std::sync::Arc<Snapshot>> { self.redo.clone() }
+
+    /// The document, the selection and the history as they were before the last edit (`pushed`: it recorded a step).
+    pub(super) fn take_back(&mut self, doc: Document, sel: Selection, redo: Vec<std::sync::Arc<Snapshot>>, pushed: bool) {
+        if pushed { self.undo.pop_back(); }
+        self.redo = redo;
+        // (a group whose first edit this was has recorded no step yet)
+        let group = self.group.0.map(|g| g && !pushed);
+        self.restore(doc);
+        self.group.0 = group;
+        self.sel = sel;
+        self.extra.clear();
+        self.fix_selection();
     }
 
     pub fn receive_file_title(&mut self, title: &str) {
@@ -1472,7 +1510,9 @@ impl Core {
         self.last_edit = None; self.generation += 1;
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub fn undo(&mut self) -> bool { if self.within.is_some() { self.step_within(false) } else { self.undo_here() } }
+
+    pub(super) fn undo_here(&mut self) -> bool {
         self.typed_in_equation = None;
         let Some(s) = self.undo.pop_back() else { return false };
         // An open group's step is gone (or redone): what it edits next records its own.
@@ -1493,7 +1533,9 @@ impl Core {
         true
     }
 
-    pub fn redo(&mut self) -> bool {
+    pub fn redo(&mut self) -> bool { if self.within.is_some() { self.step_within(true) } else { self.redo_here() } }
+
+    pub(super) fn redo_here(&mut self) -> bool {
         self.typed_in_equation = None;
         let Some(s) = self.redo.pop() else { return false };
         if self.group.0.is_some() { self.group.0 = Some(false); }
@@ -1534,7 +1576,7 @@ impl Core {
         let us = std::cell::OnceCell::new();
         let us = || us.get_or_init(|| self.units());
         let fix = |core: &Core, p: Pos| -> Pos {
-            match core.text_of(p.block) {
+            match core.text_of(p.block).filter(|_| p.block != TITLE || core.within.is_none()) {
                 Some(t) => {
                     let mut o = p.offset.min(t.len());
                     while !t.text.is_char_boundary(o) {
@@ -1545,7 +1587,7 @@ impl Core {
                 None if us().iter().any(|u| u.id == p.block) => Pos::new(p.block, 0),
                 // A picture or other atomic block a fold hides is still there (`reveal_caret` shows it).
                 None if core.block(p.block).is_some_and(|b| !b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))) => Pos::new(p.block, 0),
-                None => Pos::new(us().get(1).map(|u| u.id).unwrap_or(TITLE), 0),
+                None => Pos::new(core.first_stop(us()), 0),
             }
         };
         let sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
@@ -1804,6 +1846,7 @@ impl Core {
         self.checkpoint(EditKind::Typing);
         self.insert_text_inner(s);
         if caret { self.note_text(from, self.sel.head.block) }
+        if self.within.is_some() { self.settle(); }
     }
 
     fn insert_text_inner(&mut self, s: &str) {
@@ -1850,6 +1893,8 @@ impl Core {
     /// all from the first to the last of them and `span` more on either side; the title stands for
     /// the first) and blocks it adds, removes or moves: `diff` compares only those with the history's step.
     pub(super) fn hinted<R>(&mut self, ids: &[BlockId], span: Option<usize>, op: impl FnOnce(&mut Self) -> R) -> R {
+        // (an edit before it that is to be taken back goes before this one looks at anything)
+        if self.scope.is_none() && self.within.is_some() { self.settle(); }
         let from = self.generation;
         let ks: Vec<usize> = ids.iter().filter_map(|id| match *id {
             TITLE => Some(0),
@@ -1871,6 +1916,7 @@ impl Core {
         let now = self.doc.blocks.len();
         if len - hi <= now && lo <= now - (len - hi) { self.paths.borrow_mut().refresh(&self.doc.blocks, lo..now - (len - hi)) }
         self.hint = Some((from, self.generation, tops, lo, len - hi));
+        if self.scope.is_none() && self.within.is_some() { self.settle(); }
         r
     }
 
@@ -2541,8 +2587,7 @@ impl Core {
         if !self.backspace_to_title && matches!(block.kind, BlockKind::Text) && !self.parent_is_text_block(p.block) && !self.first_in_quote(p.block) {
             let us = self.units();
             if let Some(i) = self.unit_index(&us, p.block)
-                && i > 0
-                && us[i - 1].id == TITLE
+                && (i == 0 || us[i - 1].id == TITLE)
                 && us[i].scope.is_none()
             {
                 if block.text.is_empty()
@@ -3430,7 +3475,7 @@ impl Core {
         self.remove_subtree(id);
         self.normalize();
         let us2 = self.units();
-        let target = us2.get(i.min(us2.len() - 1).max(1)).or(us2.last()).map(|u| u.id).unwrap_or(TITLE);
+        let target = us2[i.min(us2.len() - 1)..].iter().find(|u| u.id != TITLE).or(us2.last()).map(|u| u.id).unwrap_or(TITLE);
         self.sel = Selection::caret(Pos::new(target, 0));
     }
 
@@ -4343,6 +4388,7 @@ impl Core {
     pub fn trailing_line(&mut self) -> BlockId { self.hinted(&self.doc.blocks.last().map(|b| b.id).into_iter().collect::<Vec<_>>(), Some(1), |c| c.trailing_line_here()) }
 
     fn trailing_line_here(&mut self) -> BlockId {
+        if let Some(id) = self.line_in_item() { return id }
         if let Some(last) = self.doc.blocks.last()
             && matches!(last.kind, BlockKind::Text)
             && last.text.is_empty()
