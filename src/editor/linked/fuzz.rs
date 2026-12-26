@@ -156,13 +156,15 @@ impl World<'_> {
         } });
         self.counts.saves += 1;
         // (what is typed in the tab too is merged then, wherever it is)
-        let with_tab = TAB_OWN.get() && self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap();
+        let (outside, records) = (self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap(), self.records());
+        let with_tab = TAB_OWN.get() && outside;
         f(self);
         self.settle();
         let now = self.text();
         if now == was { return Ok(()) }
         self.counts.written += 1;
-        if with_tab { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
+        // (nor is what was written outside in the words the tab's page has another way: that is in a conflict's record)
+        if with_tab || outside && any_tab().is_some() && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
         let lines: BTreeSet<&str> = now.lines().collect();
         let mut at = 0;
         for c in chunks(&was) {
@@ -175,6 +177,8 @@ impl World<'_> {
         }
         Ok(())
     }
+
+    fn records(&self) -> usize { let mut n = 0; self.store.each(|s| n += fdl_core::remote::cloud::conflict::load(&fdl_core::app_dirs::local_data_dir(), s.key(), "n.md").len()); n }
 
     /// The tab's own save (`Workspace::flush`).
     fn save_tab(&mut self) {
@@ -324,6 +328,11 @@ impl World<'_> {
             _ => { self.open_card(); format!("{} cards", self.cards.len()) }
         };
         self.settle();
+        // (`FDL_FUZZ_TRACE`: a word to say after each step where it is)
+        if let Ok(w) = std::env::var("FDL_FUZZ_TRACE") {
+            let views = self.cx.update(|cx| self.cards.iter().map(|(e, _)| { let c = &e.read(cx).core; format!("{}{}{}", if marks(&doc_text(&c.doc)).contains(&w) { "doc " } else if marks(&doc_text(&c.whole())).contains(&w) { "page " } else { "- " }, if c.scope_typed() { "typed " } else { "" }, if c.in_step() { "" } else { "out" }) }).collect::<Vec<_>>());
+            println!("{what}\n      {w}: file {}, cards {views:?}", marks(&self.text()).contains(&w));
+        }
         self.log.push(what);
         Ok(())
     }

@@ -188,6 +188,9 @@ fn give(id: &str, page: std::sync::Arc<fdl_core::model::Document>, all: &[Entity
     for e in to { if e.read(cx).core.in_step() { let page = page.clone(); e.update(cx, |e, cx| e.follow_page(page, None, cx)); } }
 }
 
+/// The page the views in step have: one of all of it first, which may have more than the others.
+fn live_page(id: &str, all: &[Entity<Editor>], cx: &App) -> Option<std::sync::Arc<fdl_core::model::Document>> { all.iter().cloned().chain(editors(id, None)).find(|e| e.read(cx).core.in_step()).map(|e| e.read(cx).core.whole_shared()) }
+
 /// A section that is not in its file, why, and what the file it was read from had of it.
 type Out = (Entity<Editor>, crate::store::NotWithin, Option<Vec<fdl_core::model::Block>>);
 
@@ -235,7 +238,6 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         let whole = all.first().map(|e| e.read(cx).core.whole().into_owned());
         let saved = store.with(Some(id), |s| s.save_scopes(id, &scopes, whole.as_ref()))?;
         let mut not = saved.not;
-        if std::env::var_os("DBGX").is_some() { println!("DBG scopes {:?}\n    not {:?} meta {} merged {:?} outside {outside}", scopes.iter().map(|s| (s.filed.key.text.clone(), s.base.is_some(), s.now.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>())).collect::<Vec<_>>(), not.iter().map(|n| n.as_ref().map(|n| n.0.clone())).collect::<Vec<_>>(), saved.meta.is_some(), saved.merged.iter().map(|m| m.is_some()).collect::<Vec<_>>()); }
         let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
         // First those that are not in the file: what they are inside of is as it was still.
         let out: Vec<Out> = views.iter().zip(&not).filter_map(|(e, n)| { let (why, base) = n.clone()?; Some((e.clone(), why, base)) }).collect();
@@ -249,6 +251,9 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         for (i, e) in views.iter().enumerate().filter(|(i, _)| not[*i].is_none()) {
             let was_apart = !e.read(cx).core.in_step();
             let merged = saved.merged.get(i).cloned().flatten();
+            // (its page may be an old one: what was not saved did not hold up the others')
+            let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
+            if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
             e.update(cx, |e, cx| {
                 e.held = None;
                 match merged { Some(b) if !outside => { let g = e.core.generation; e.core.take_saved(&b); if e.core.generation != g { e.taken_in(cx); } } _ => e.core.filed() }
@@ -446,7 +451,11 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
         else {
             let done = write_sections(id, Some(core), &store, cx);
             // (the others follow, as after any save)
-            if done.is_ok() && !core.in_step() { give(id, core.whole_shared(), &wholes(id, cx), cx); }
+            if done.is_ok() && !core.in_step() {
+                let all = wholes(id, cx);
+                let mut core = core.clone();
+                if let Some(page) = live_page(id, &all, cx) && core.follow(page, None) { give(id, core.whole_shared(), &all, cx); }
+            }
             page_saved(id, false, cx);
             if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
                 if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }

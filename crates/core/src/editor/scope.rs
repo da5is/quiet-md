@@ -259,15 +259,15 @@ impl Core {
     /// to be told which part of the file this is.
     pub fn filed_in(&mut self, file: &Document) -> bool {
         let Some(now) = self.filed_now() else { return false };
-        let Found::One(at) = sections::find(file, &now.key) else { return false };
-        let Some((key, _)) = sections::scope_at(file, &at.up, at.from) else { return false };
+        let Ok(at) = now.place(file) else { return false };
+        let item = now.key.part == Part::Item;
+        let Some((key, _)) = sections::scope_at(file, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
         // (of several, the same one: the words of one may by now be another's)
         if (key.of > 1 || now.key.of > 1) && (key.of, key.nth) != (now.key.of, now.key.nth) { return false }
-        let mut under = at.clone();
-        if key.part != Part::Item { under.from += 1; }
-        let was = Arc::new(under.blocks(file).unwrap_or_default().to_vec());
-        let next = if key.part == Part::Item { Next::Other } else { Next::after(&was, &file.blocks[at.to as usize..]) };
-        if let Some(w) = &mut self.within { w.filed = Some(Filed { key, split: false, next, was }); }
+        let was = Arc::new(at.blocks(file).unwrap_or_default().to_vec());
+        let next = if item { Next::Other } else { Next::after(&was, &file.blocks[at.to as usize..]) };
+        let split = !item && sections::section_end(file, at.from as usize - 1) < at.to as usize;
+        if let Some(w) = &mut self.within { w.filed = Some(Filed { key, split, next, was }); }
         true
     }
 
@@ -530,6 +530,11 @@ impl Core {
             None if split => { let mine = self.scope_all(); if whole.blocks.get(from..from + mine.len()).is_some_and(|b| alike(b, &mine)) { from + mine.len() } else { end } }
             None => end,
         };
+        // A heading typed in another view ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
+        let end = if w.typed && !split {
+            let mine = ids(&self.scope_all());
+            (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| k + 1)
+        } else { end };
         let hidden = w.hidden.min(end - from);
         let to = end - hidden;
         Some((Place { up, from: from as u32, to: to as u32 }, hidden))
