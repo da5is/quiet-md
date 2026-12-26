@@ -402,6 +402,8 @@ pub struct Store {
     /// An editor's save that found its file changed outside and merged the two
     /// (`save_editor_since`): the merged document, for the editor to take up.
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
+    /// The section a save is of, while it runs (`save_within`), and what comes of it.
+    within: std::cell::RefCell<Option<within::Saving>>,
     /// Open pages whose file was emptied or cut down outside, not taken in (guard.rs), and the
     /// texts (`text_hash`) the person said are right all the same.
     shrunk: std::cell::RefCell<HashMap<String, guard::HeldBack>>,
@@ -715,6 +717,8 @@ mod guide_import;
 mod doc_assets;
 mod vault_links;
 mod topics;
+mod within;
+pub use within::{NotWithin, Within};
 pub mod vault_check;
 pub use vault_links::{LinksJob, PageLinks};
 pub use topics::{Section, SectionsJob, Want};
@@ -1690,7 +1694,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -2669,6 +2673,14 @@ pub(super) fn markdown_text(doc: &Document, disk: Option<&str>, w: &MdWrite) -> 
     markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| crate::markdown::write_file_with(doc, front, opts))
 }
 
+/// `markdown_text` with only the lines of what changed written, where that says it (`markdown::write_narrow`).
+fn markdown_text_narrow(doc: &Document, disk: Option<&str>, w: &MdWrite) -> (String, Vec<(PathBuf, String)>) {
+    markdown_text_by(disk, doc.props.as_deref(), w, |front, opts| {
+        let own = opts.original.map(|o| o.trim_start_matches('\u{feff}')).filter(|o| crate::markdown::front_matter(o).0 == front);
+        own.and_then(|o| crate::markdown::write_narrow(doc, &crate::markdown::Options { original: Some(o), ..*opts })).unwrap_or_else(|| crate::markdown::write_file_with(doc, front, opts))
+    })
+}
+
 /// `markdown_text`, the body (after the front matter it is given) written by `write`.
 pub(super) fn markdown_text_by(disk: Option<&str>, props: Option<&str>, w: &MdWrite, write: impl FnOnce(&str, &crate::markdown::Options) -> crate::markdown::Export) -> (String, Vec<(PathBuf, String)>) {
     let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
@@ -2718,7 +2730,8 @@ impl Store {
             .map(|m| format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
         let file = self.path(id);
-        markdown_text(doc, disk, &MdWrite { top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
+        let write = if self.writes_narrow() { markdown_text_narrow } else { markdown_text };
+        write(doc, disk, &MdWrite { top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
     }
     /// Take the library's write lock and adopt what other copies wrote since
     /// this one last looked. Every change is written through, so memory holds
@@ -3831,6 +3844,7 @@ impl Store {
     fn save_editor_once(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         // Looked at once: what is merged, or not, is what is written over (`disk::write_over` tells any write since).
         let disk = self.read_doc_text(id)?;
+        self.scope_there(id, &disk)?;
         if let Some(meta) = self.merge_outside(id, doc, &disk)? { return Ok(meta) }
         #[cfg(test)]
         if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
@@ -3871,7 +3885,10 @@ impl Store {
             self.keep_conflict(id, written.as_bytes(), disk.as_bytes(), &regions, &by).map(Some)
         };
         let kept = match kept { Ok(k) => k, Err(e) => { put_back(self); return Err(e) } };
-        let meta = match self.write_doc_against(id, &merged, Some(disk.to_string()), false) {
+        self.scope_merged(true);
+        let wrote = self.write_doc_against(id, &merged, Some(disk.to_string()), false);
+        self.scope_merged(false);
+        let meta = match wrote {
             Ok(meta) => meta,
             Err(e) => {
                 put_back(self);
@@ -3995,6 +4012,7 @@ impl Store {
         let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
         if self.is_markdown(id) && let Err(e) = self.write_comments(id, doc) { self.warnings.push(format!("保存评论失败：{e}")); }
         let (xml, copies) = self.serialize_with_copies(id, doc, disk.as_deref());
+        self.only_scope(disk.as_deref(), &xml)?;
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
             let message = if self.index.get(id).is_some_and(Meta::local) { "文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件" } else { "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本" };
@@ -8893,7 +8911,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), within: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }
