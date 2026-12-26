@@ -277,7 +277,7 @@ A card pressed becomes an editor of that section (`linked::open_scope`, `src/edi
 - When a tab, not a card, is the first to save after the section of a card was deleted outside, a list item edited in a card of its own inside that section is lost with it, even if it was moved elsewhere. Its text is kept as above.
 - A tab's own save goes on writing its page as any page is written: what is typed in a card and saved by the tab first is not compared line by line.
 
-**Cost.** In a page of a million characters: a letter and its frame in a card 0.7 ms, 1.5 ms with a second card of the page following; opening the card 65 ms; the first save up to 300 ms, later ones about 60 ms, as for any page edited inside another. `quick` profile, a two-core Linux machine (`a_card_of_a_long_page` prints them).
+**Cost.** In a page of a million characters: a letter and its frame in a card 0.7 ms, 2 ms with a second card of the page following; opening the card 65 ms; the first save up to 300 ms, later ones about 100 ms (60 ms for a page shown whole inside another). `quick` profile, a two-core Linux machine (`a_card_of_a_long_page` prints them).
 
 ## 6. Other behaviour
 

@@ -424,7 +424,8 @@ fn a_card_of_a_long_page(cx: &mut TestAppContext) {
     let id = id_of(&mut v.store, "n.md");
     let whole = v.cx.update(|window, cx| linked::open(&id, window, cx).unwrap());
     for i in 0..3 {
-        v.cx.update(|window, cx| whole.update(cx, |e, cx| { let b = e.core.units()[2].id; e.core.sel = Selection::caret(Pos::new(b, 5)); e.core.insert_text("x"); e.core.backspace(); e.changed(window, cx); }));
+        if i % 2 == 1 { v.cx.update(|_, cx| a.update(cx, |e, _| { e.core.insert_text("x"); e.core.backspace(); })); }
+        else { v.cx.update(|window, cx| whole.update(cx, |e, cx| { let b = e.core.units()[2].id; e.core.sel = Selection::caret(Pos::new(b, 5)); e.core.insert_text("x"); e.core.backspace(); e.changed(window, cx); })); }
         let t = std::time::Instant::now();
         v.cx.update(|_, cx| if i % 2 == 0 { linked::save(&id, &whole, cx) } else { linked::save(&id, &a, cx) });
         eprintln!("save from {}: {:.0} ms", if i % 2 == 0 { "a view of all of it" } else { "the card" }, t.elapsed().as_secs_f64() * 1000.);

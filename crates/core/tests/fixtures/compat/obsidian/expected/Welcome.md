@@ -21,7 +21,7 @@ Standard links: [tasks](Tasks.md) and [nested](Folder/Nested%20note.md). Z
 
 See the embedded section ![[Callouts#Folding]] and block ![[Code and math#^calc]]. Z
 
-![[manual.pdf#page=2]] Z
+![[manual.pdf#page=2]]
 
 ## Tags and marks Z
 
