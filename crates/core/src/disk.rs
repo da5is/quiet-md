@@ -64,12 +64,6 @@ pub(crate) fn write_atomic_with(path: &std::path::Path, bytes: &[u8], sync_dir: 
     write_atomic_fill(path, sync_dir, flush, &mut |f| f.write_all(bytes))
 }
 
-/// [`write_atomic`] of contents that come in pieces (a large download, chunk by
-/// chunk): `fill` writes them into the temporary file, so they are never all in memory.
-pub(crate) fn write_atomic_stream(path: &std::path::Path, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
-    write_atomic_fill(path, true, Flush::Full, fill)
-}
-
 fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
     write_atomic_by(path, sync_dir, flush, fill, &mut |tmp| Ok(replace(tmp, path)?))
 }
@@ -121,8 +115,14 @@ impl Swapped {
 /// replaces (Windows' ReplaceFileW), that one is compared too: the two together leave no moment in
 /// which another program's write goes unseen there. Elsewhere the moment between look and rename is left.
 pub(crate) fn write_over(path: &Path, bytes: &[u8], was: Option<&[u8]>, sync_dir: bool, flush: Flush) -> Result<Swapped> {
+    write_over_stream(path, &mut |f| f.write_all(bytes), was, sync_dir, flush)
+}
+
+/// [`write_over`] of contents that come in pieces (a large download, chunk by chunk): `fill` writes them
+/// into the temporary file, so they are never all in memory.
+pub(crate) fn write_over_stream(path: &Path, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>, was: Option<&[u8]>, sync_dir: bool, flush: Flush) -> Result<Swapped> {
     let mut done = Swapped { late: None, backup: None };
-    write_atomic_by(path, sync_dir, flush, &mut |f| f.write_all(bytes), &mut |tmp| {
+    write_atomic_by(path, sync_dir, flush, fill, &mut |tmp| {
         #[cfg(test)]
         if let Some(f) = BEFORE_CHECK.with(|h| h.borrow_mut().take()) { f(path) }
         match (crate::vfs::read(path), was) {

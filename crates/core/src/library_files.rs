@@ -154,7 +154,7 @@ fn local(path: &Path, e: impl std::fmt::Display) -> String { format!("{}: {e}", 
 
 /// An empty folder's mark coming in ([`FOLDER_MARK`]): the folder, and no file. False for
 /// anything else (a mark with something in it is a file someone put there, kept as it is).
-fn make_folder(root: &Path, path: &str, bytes: &[u8]) -> Result<bool, String> {
+pub(crate) fn make_folder(root: &Path, path: &str, bytes: &[u8]) -> Result<bool, String> {
     let Some(d) = marked_folder(path).filter(|_| bytes.is_empty()) else { return Ok(false) };
     let d = root.join(d);
     vfs::create_dir_all(&d).map_err(|e| local(&d, e))?;
@@ -186,6 +186,20 @@ pub fn write(root: &Path, path: &str, bytes: &[u8], batched: bool) -> Result<(),
 pub(crate) fn write_over(root: &Path, path: &str, bytes: &[u8], was: Option<&[u8]>) -> anyhow::Result<crate::disk::Swapped> {
     let p = landing(root, path).map_err(anyhow::Error::msg)?;
     crate::disk::write_over(&p, bytes, was, true, crate::disk::Flush::Full)
+}
+
+/// [`write_over`] for sync: false when the file isn't as it was read (`was`). What it replaced unseen goes to `late`,
+/// and its backup goes once that kept it. `batched`: as [`write`]; `fill` hands on the contents, in pieces.
+pub(crate) fn put_over(root: &Path, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>, was: Option<&[u8]>, batched: bool, late: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<bool, String> {
+    let p = landing(root, path)?;
+    let flush = if batched { crate::disk::Flush::Ordered } else { crate::disk::Flush::Full };
+    let done = match crate::disk::write_over_stream(&p, fill, was, !batched, flush) {
+        Err(e) if e.is::<crate::disk::Changed>() => return Ok(false),
+        r => r.map_err(|e| local(&p, format!("{e:#}")))?,
+    };
+    if let Some(l) = &done.late { late(l).map_err(|e| format!("{e} ({})", done.backup.as_deref().unwrap_or(&p).display()))?; }
+    done.forget();
+    Ok(true)
 }
 
 /// The file or folder `from` spelled `to`, on a disk that takes both for one name. Refused where they are two

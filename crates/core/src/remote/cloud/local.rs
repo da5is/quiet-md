@@ -1027,7 +1027,12 @@ impl Folder for Gate<'_> {
     fn root(&self) -> Option<&Path> { self.inner.root() }
     fn list(&self) -> Result<Vec<Local>> { Ok(self.inner.list()?.into_iter().filter(|f| !self.hidden.contains(&f.path)).collect()) }
     fn read(&self, path: &str) -> Result<Vec<u8>> { self.inner.read(path) }
+    fn read_if_there(&self, path: &str) -> Result<Option<Vec<u8>>> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.read_if_there(path) }
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.write(path, bytes) }
+    fn write_over(&self, path: &str, bytes: &[u8], was: Option<&[u8]>, batched: bool, late: &mut engine::Late) -> Result<bool> {
+        if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) }
+        self.inner.write_over(path, bytes, was, batched, late)
+    }
     fn remove(&self, path: &str) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.remove(path) }
     fn exists(&self, path: &str) -> bool { self.inner.exists(path) }
     fn respell(&self, from: &str, to: &str) -> Result<()> {
@@ -1433,8 +1438,11 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
     // the file keep (`Store::keep_replaced_text`). The browser has nowhere to look for one.
     #[cfg(not(target_family = "wasm"))]
     let keep = |p: &str, text: &[u8]| crate::recovery::keep_once(&crate::recovery::copies_in(&run.home.data, &link.key), p.rsplit('/').next().unwrap_or(p), text).map(|_| ()).map_err(|e| Error::Local(format!("{p}: {e}")));
+    // Written by another program here in the very moment this round wrote the file: as a save's (`store::keep_late`).
+    let late = |p: &str, now_there: &[u8], text: &[u8]| conflict::save(&run.home.data, &link.key, &conflict::Conflict { outside: true, ..conflict::from_found(p, now_there, text, &[], "另一个程序", now()) }).map(|_| ());
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
+    o.keep_late = Some(&late);
     #[cfg(not(target_family = "wasm"))]
     { o.keep_copy = Some(&keep); }
     // 合并 two folders: a file each had apart, differently, both kept — this device's beside the cloud's, by its name.
@@ -1565,6 +1573,12 @@ impl Folder for Borrowing<'_> {
             Some(from) => crate::vfs::read(from).map_err(|e| Error::Local(format!("{}: {e}", from.display()))),
             None => self.inner.read(path),
         }
+    }
+    fn read_if_there(&self, path: &str) -> Result<Option<Vec<u8>>> { if self.borrowed(path).is_some() { self.read(path).map(Some) } else { self.inner.read_if_there(path) } }
+    fn write_over(&self, path: &str, bytes: &[u8], was: Option<&[u8]>, batched: bool, late: &mut engine::Late) -> Result<bool> {
+        let Some(from) = self.borrowed(path) else { return self.inner.write_over(path, bytes, was, batched, late) };
+        if crate::vfs::read(from).is_ok_and(|b| b == bytes) { return Ok(true) }
+        self.inner.write_over(path, bytes, None, batched, late)
     }
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
         if let Some(from) = self.borrowed(path) && crate::vfs::read(from).is_ok_and(|b| b == bytes) { return Ok(()) }
@@ -1835,7 +1849,7 @@ pub fn download_to(run: &Run, library: &str, commit: Option<&str>, dest: &Path) 
         let (mut j, mut size) = (i, 0u64);
         while j < files.len() && files[j].size <= 4 << 20 && j - i < 200 && (j == i || size + files[j].size <= 16 << 20) { size += files[j].size; j += 1 }
         if j == i {
-            folder.write_parts(&files[i].path, &mut |put| remote.blob_parts(&files[i].sha, put))?;
+            if !folder.write_parts(&files[i].path, &mut |put| remote.blob_parts(&files[i].sha, put), None, &mut |_| Ok(()))? { return Err(Error::Local(format!("{} is already there", files[i].path))) }
             i += 1;
             continue;
         }

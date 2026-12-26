@@ -610,6 +610,15 @@ impl Folder for Noting<'_> {
     fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
     fn read(&self, path: &str) -> Result<Vec<u8>> { self.dir.read(path) }
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { self.note(path); self.dir.write(path, bytes) }
+    fn read_if_there(&self, path: &str) -> Result<Option<Vec<u8>>> { self.dir.read_if_there(path) }
+    fn write_over(&self, path: &str, bytes: &[u8], was: Option<&[u8]>, batched: bool, late: &mut fdl_core::api::sync::engine::Late) -> Result<bool> {
+        let new = !self.before.borrow().contains_key(path);
+        self.note(path);
+        let done = self.dir.write_over(path, bytes, was, batched, late)?;
+        // (nothing was written: nothing to note yet)
+        if !done && new { self.before.borrow_mut().remove(path); }
+        Ok(done)
+    }
     fn remove(&self, path: &str) -> Result<()> { self.note(path); self.dir.remove(path) }
     fn exists(&self, path: &str) -> bool { self.dir.exists(path) }
 }

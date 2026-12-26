@@ -1256,6 +1256,11 @@ impl Folder for Fold {
     fn root(&self) -> Option<&Path> { self.dir.root() }
     fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
     fn read(&self, p: &str) -> Result<Vec<u8>> { self.dir.read(&self.at(p)) }
+    fn read_if_there(&self, p: &str) -> Result<Option<Vec<u8>>> { self.dir.read_if_there(&self.at(p)) }
+    fn write_over(&self, p: &str, b: &[u8], was: Option<&[u8]>, _: bool, _: &mut Late) -> Result<bool> {
+        if self.read_if_there(p)?.as_deref() != was { return Ok(false) }
+        self.write(p, b).map(|_| true)
+    }
     fn write(&self, p: &str, b: &[u8]) -> Result<()> {
         let at = self.at(p);
         self.dir.write(&at, b)?;
@@ -1433,4 +1438,138 @@ fn names_that_differ_in_case_are_two_files_where_case_counts() {
     r.push("main", &[gone("a.md"), put("b.md", "1")], "2");
     d.sync(&r);
     assert_eq!(d.files(), held(&[("b.md", "1"), ("A.md", "2")]));
+}
+
+// ------------------------------------------------------------ another program at work during a round
+
+/// The remote, with another program at work here while the contents of a file are fetched (once).
+struct Meanwhile<'a>(&'a FakeRemote, RefCell<Option<Box<dyn FnOnce() + 'a>>>);
+impl SyncRemote for Meanwhile<'_> {
+    fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+    fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+    fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+    fn blob(&self, s: &str) -> Result<Vec<u8>> { if let Some(f) = self.1.borrow_mut().take() { f() } self.0.blob(s) }
+    fn blobs(&self, s: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> { self.0.blobs(s) }
+    fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+    fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+}
+
+/// What a cloud round of `d` left besides its files: the texts of records and copies, and of what it replaced unseen.
+#[derive(Default)]
+struct Aside { records: RefCell<Vec<String>>, copies: RefCell<Vec<String>>, late: RefCell<Vec<String>> }
+impl Aside {
+    fn sync(&self, d: &Device, r: &dyn SyncRemote) -> Result<Outcome> {
+        if !d.state.join(STATE).fs_exists() { State::new("o/r", "main").save(&d.state).unwrap() }
+        let s = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
+        let (copy, message) = (|p: &str| copy_name(d.name, p), |_: &[String]| d.name.to_string());
+        let record = |f: &Found| { self.records.borrow_mut().push(s(f.theirs)); Ok(()) };
+        let keep = |_: &str, t: &[u8]| { self.copies.borrow_mut().push(s(t)); Ok(()) };
+        let late = |_: &str, _: &[u8], t: &[u8]| { self.late.borrow_mut().push(s(t)); Ok(()) };
+        let mut o = Options::new(&copy, &message);
+        o.first = First::Merge;
+        o.record_conflict = Some(&record);
+        o.keep_copy = Some(&keep);
+        o.keep_late = Some(&late);
+        sync(&d.folder(), r, &d.state, &o)
+    }
+    fn has(&self, t: &str) -> bool { [&self.records, &self.copies, &self.late].iter().any(|l| l.borrow().iter().any(|x| x.contains(t))) }
+}
+
+/// Two devices that have `path` as `text`.
+fn both_have(path: &str, text: &str) -> (FakeRemote, Device, Device) {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Windows"));
+    a.write(path, text);
+    a.sync(&r);
+    b.sync(&r);
+    (r, a, b)
+}
+
+/// A save that lands while a merge waits for the network, at the last look or in the swap itself: never gone.
+#[test]
+fn a_save_during_a_merges_fetch_is_not_written_over() {
+    for when in ["fetch", "look", "swap"] {
+        let (r, a, b) = both_have("n.md", "first line here\n\nmiddle line here\n\nlast line here\n");
+        a.write("n.md", "first line there\n\nmiddle line here\n\nlast line here\n");
+        a.sync(&r);
+        b.write("n.md", "first line here\n\nmiddle line here\n\nlast line edited\n");
+        let path = b.root.join("n.md");
+        let save = move |p: &Path| std::fs::write(p, "first line here\n\nmiddle line here\n\nlast line edited\n\nsaved just now\n").unwrap();
+        match when { "look" => crate::disk::BEFORE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(save))), "swap" => crate::disk::BEFORE_SWAP.with(|h| *h.borrow_mut() = Some(Box::new(save))), _ => {} }
+        let aside = Aside::default();
+        aside.sync(&b, &Meanwhile(&r, RefCell::new((when == "fetch").then(|| Box::new(move || save(&path)) as Box<dyn FnOnce()>)))).unwrap();
+        let now = b.read("n.md").unwrap();
+        assert!(now.contains("saved just now") || aside.late.borrow().iter().any(|t| t.contains("saved just now")), "{when}: {now:?}");
+        assert!(now.contains("first line there") && now.contains("last line edited"), "{when}: {now:?}");
+        if when != "swap" { assert!(now.contains("saved just now") && remote_text(&r)["n.md"].contains("saved just now"), "{when}: {now:?}") }
+        assert!(std::fs::read_dir(&*b.root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "{when}: a backup is left");
+    }
+}
+
+/// A page, a board and a table the other device changed, saved here while its version comes: the page is merged,
+/// of the others both are kept.
+#[test]
+fn a_save_while_a_file_is_taken_is_not_written_over() {
+    for path in ["n.md", "b.excalidraw", "t.sqlite"] {
+        let (r, a, b) = both_have(path, "as it was\n");
+        a.write(path, "as it was\n\nadded there\n");
+        a.sync(&r);
+        let at = b.root.join(path);
+        let aside = Aside::default();
+        aside.sync(&b, &Meanwhile(&r, RefCell::new(Some(Box::new(move || std::fs::write(&at, "as it was, saved here just now\n").unwrap()))))).unwrap();
+        let now = b.read(path).unwrap();
+        assert!(now.contains("saved here just now") || aside.has("saved here just now"), "{path}: {now:?} {:?}", aside.copies.borrow());
+        assert!(now.contains("added there") || aside.has("added there"), "{path}: {now:?}");
+    }
+}
+
+/// A page removed there and saved here as the round takes it away: the save stays, and goes up.
+#[test]
+fn a_save_as_a_removal_comes_stays() {
+    let (r, a, b) = both_have("n.md", "as it was\n");
+    a.remove("n.md");
+    a.sync(&r);
+    let at = b.root.join("n.md");
+    let aside = Aside::default();
+    let save = std::cell::Cell::new(true);
+    let keep = |_: &str, _: &[u8]| { if save.replace(false) { std::fs::write(&at, "saved just now\n").unwrap() } Ok(()) };
+    let (copy, message) = (|p: &str| p.to_string(), |_: &[String]| String::new());
+    let mut o = Options::new(&copy, &message);
+    o.keep_copy = Some(&keep);
+    sync(&b.folder(), &r, &b.state, &o).unwrap();
+    assert_eq!(b.read("n.md").as_deref(), Some("saved just now\n"));
+    assert!(aside.records.borrow().is_empty());
+}
+
+/// A file that can't be read for the moment (locked, not downloaded, no permission) isn't "nothing to keep": it is
+/// left as it is, whether the other device changed it or removed it, and taken the round after, as if nothing was.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_is_left_for_the_next_round() {
+    use std::os::unix::fs::PermissionsExt;
+    for (path, removed) in [("n.md", false), ("n.md", true), ("b.excalidraw", false), ("b.excalidraw", true)] {
+        let (r, a, b) = both_have(path, "as it was\n");
+        a.write("other.md", "comes all the same");
+        if removed { a.remove(path) } else { a.write(path, "changed there\n") }
+        a.sync(&r);
+        let (at, aside) = (b.root.join(path), Aside::default());
+        // (as `scan` reads it no more once it is known)
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        b.folder().list().unwrap();
+        let mut st = b.state();
+        scan(&b.folder(), &mut st).unwrap();
+        st.save(&b.state).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&at).is_ok() { return } // (root reads anything)
+        for _ in 0..2 {
+            let out = aside.sync(&b, &r).unwrap();
+            assert_eq!(out.missing.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), [path], "{path} {removed}");
+            assert!(at.exists() && b.read("other.md").is_some(), "{path} {removed}");
+        }
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(b.read(path).as_deref(), Some("as it was\n"), "{path} {removed}: written over unread");
+        let out = aside.sync(&b, &r).unwrap();
+        assert!(out.missing.is_empty() && out.uploaded.is_empty() && aside.records.borrow().is_empty(), "{path} {removed}: {out:?}");
+        assert_eq!(b.read(path).as_deref(), (!removed).then_some("changed there\n"), "{path} {removed}");
+        assert_eq!(b.files(), a.files(), "{path} {removed}");
+    }
 }

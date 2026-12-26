@@ -115,28 +115,38 @@ pub trait Folder {
     /// Every file that may be synced (it may list more; [`synced`] picks).
     fn list(&self) -> Result<Vec<Local>>;
     fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// [`read`](Self::read), None when there is no such file. One that can't be read (locked, not downloaded, no
+    /// permission) is an error: taken for none, it would be written over with nothing kept of it.
+    fn read_if_there(&self, path: &str) -> Result<Option<Vec<u8>>>;
     /// Whole or not at all, making the folders it needs.
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()>;
+    /// [`write`](Self::write) over the file read as `was` (None: there was none), never over anything else: false when
+    /// it isn't that any more, nothing written. `late` gets what another program wrote in the very moment, which the
+    /// write replaced; its error is the write's. `batched`: one of a batch, not yet pushed to the disk, which
+    /// [`settle`](Self::settle) does for the batch at once (a first download's).
+    fn write_over(&self, path: &str, bytes: &[u8], was: Option<&[u8]>, batched: bool, late: &mut Late) -> Result<bool>;
     fn remove(&self, path: &str) -> Result<()>;
     fn exists(&self, path: &str) -> bool;
     /// Where it is on disk, if it is a folder there (`writers` names who wrote its files).
     fn root(&self) -> Option<&Path> { None }
-    /// [`write`](Self::write) of contents that come in pieces: `fill` hands each to the
-    /// writer it gets. A folder on disk writes them as they come (a large download).
-    /// [`write`](Self::write) as one of a batch: whole or not at all, but not yet pushed to the
-    /// disk; [`settle`](Self::settle) does that for the batch at once (a first download's).
-    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> { self.write(path, bytes) }
-    /// The files of a batch written with [`write_batched`](Self::write_batched) pushed to the disk together.
+    /// The files of a batch ([`write_over`](Self::write_over)) pushed to the disk together.
     fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
     /// The file or folder `from` spelled `to`, which the disk takes for the same name (`work` → `Work`), with all
     /// that is in it; only the last part differs. An error leaves it as it was ([`settle_spelling`] goes on without).
     fn respell(&self, from: &str, _to: &str) -> Result<()> { Err(Error::Local(format!("{from}: can't be respelled"))) }
-    fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
+    /// [`write_over`](Self::write_over) of contents that come in pieces: `fill` hands each to the
+    /// writer it gets. A folder on disk writes them as they come (a large download).
+    fn write_parts(&self, path: &str, fill: &mut Fill, was: Option<&[u8]>, late: &mut Late) -> Result<bool> {
         let mut all = vec![];
         fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
-        self.write(path, &all)
+        self.write_over(path, &all, was, false, late)
     }
 }
+
+/// Keeps what a write replaced unseen ([`Folder::write_over`]).
+pub type Late<'a> = dyn FnMut(&[u8]) -> Result<()> + 'a;
+/// Hands a file's contents, piece by piece, to what it gets ([`Folder::write_parts`]).
+pub type Fill<'a> = dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> + 'a;
 
 /// A folder on disk. (The library's own writes go through `Store`; joining
 /// that up is the next step.)
@@ -155,11 +165,20 @@ impl Folder for Dir {
         vfs::read(&p).map_err(|e| local(&p, e))
     }
 
+    fn read_if_there(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let p = place(&self.0, path);
+        if let Some(d) = marked_folder(path) && !p.fs_exists() && self.0.join(d).fs_is_dir() { return Ok(Some(vec![])) }
+        match vfs::read(&p) { Ok(b) => Ok(Some(b)), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(local(&p, e)) }
+    }
+
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { crate::library_files::write(&self.0, path, bytes, false).map_err(Error::Local) }
 
-    /// Ordered before its rename (a power cut leaves no file or the whole one, never a torn one),
-    /// without waiting for the drive: that is `settle`'s, once for the batch.
-    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> { crate::library_files::write(&self.0, path, bytes, true).map_err(Error::Local) }
+    /// `batched`: ordered before its rename (a power cut leaves no file or the whole one, never a torn
+    /// one), without waiting for the drive: that is `settle`'s, once for the batch.
+    fn write_over(&self, path: &str, bytes: &[u8], was: Option<&[u8]>, batched: bool, late: &mut Late) -> Result<bool> {
+        if crate::library_files::make_folder(&self.0, path, bytes).map_err(Error::Local)? { return Ok(true) }
+        crate::library_files::put_over(&self.0, path, &mut |w| w.write_all(bytes), was, batched, &mut |l| late(l).map_err(|e| e.to_string())).map_err(Error::Local)
+    }
 
     /// The batch's folders' entries ordered, then one full sync, which takes the drive's cache with it.
     /// Windows and the web have no folder sync (a folder doesn't open as a file there): each file
@@ -174,23 +193,22 @@ impl Folder for Dir {
         sync(&self.0, crate::disk::Flush::Full)
     }
 
-    fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
+    fn write_parts(&self, path: &str, fill: &mut Fill, was: Option<&[u8]>, late: &mut Late) -> Result<bool> {
         if marked_folder(path).is_some() {
             let mut all = vec![];
             fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
-            return self.write(path, &all)
+            return self.write_over(path, &all, was, false, late)
         }
-        let p = crate::library_files::landing(&self.0, path).map_err(Error::Local)?;
         // The remote's error (a piece that didn't come) stops the write and is the one returned.
         let mut failed = None;
-        let r = crate::disk::write_atomic_stream(&p, &mut |w| {
-            match fill(&mut |b| w.write_all(b).map_err(|e| local(&p, e))) {
+        let r = crate::library_files::put_over(&self.0, path, &mut |w| {
+            match fill(&mut |b| w.write_all(b).map_err(|e| Error::Local(format!("{path}: {e}")))) {
                 Ok(()) => Ok(()),
                 Err(e) => { failed = Some(e); Err(std::io::Error::other("stopped")) }
             }
-        });
+        }, was, false, &mut |l| late(l).map_err(|e| e.to_string()));
         if let Some(e) = failed { return Err(e) }
-        r.map_err(|e| Error::Local(format!("{}: {e}", p.display())))
+        r.map_err(Error::Local)
     }
 
     fn remove(&self, path: &str) -> Result<()> { crate::library_files::remove(&self.0, path).map_err(Error::Local) }
@@ -247,6 +265,11 @@ pub struct State {
     /// by how many rounds in a row it stopped at them: at [`STRIKES`] the file is left out ([`State::missing`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub strikes: BTreeMap<String, u32>,
+    /// Files here that couldn't be read or written over (another program has them, no permission, not downloaded):
+    /// path → the remote's version not taken yet (None: removed there). `files` has what they were synced as,
+    /// so the next round finds them as this one did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, Option<Sha>>,
 }
 
 
@@ -456,6 +479,9 @@ pub struct Options<'a> {
     /// Set (cloud sync): keeps a copy of a page's text here that the round is about to take away (its path, the
     /// text): the other device removed the page or some of its text ([`keep_text`]). An error: nothing goes over it.
     pub keep_copy: Option<&'a dyn Fn(&str, &[u8]) -> Result<()>>,
+    /// Set (cloud sync): keeps what another program wrote in the very moment a write replaced it (the file's path, what
+    /// was written, what it replaced); else that is a conflict copy beside the file. An error: its backup stays.
+    pub keep_late: Option<&'a dyn Fn(&str, &[u8], &[u8]) -> Result<()>>,
     /// Set: on the first sync of a folder put together with a library ([`First::Merge`]), a file both had apart (no
     /// common version), differently, isn't merged: the library's stays where it is and
     /// this one goes beside it, under the name this gives (`周报 (Windows).md`), so the two are there to compare.
@@ -476,7 +502,7 @@ impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, keep_copy: None, both_kept: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, keep_copy: None, keep_late: None, both_kept: None }
     }
 }
 
@@ -537,17 +563,39 @@ fn per_file(e: &Error) -> bool {
 }
 
 /// What a round does with one file.
+#[derive(Clone)]
 enum Act { Take(Option<Sha>), Push, Merge(Sha) }
+
+/// What to do with file `p`, last synced as `b`, here `l` and there `r`; None: the two are the same.
+fn decide(p: &str, b: Option<&Sha>, l: Option<&Sha>, r: Option<&Sha>, own: bool) -> Option<Act> {
+    if l == r { return None }
+    // Joining a library (nothing synced yet), its marker is the library's, not the one
+    // Quiet just wrote in the folder it was downloaded into (a conflict nobody can act on).
+    if l == b || (b.is_none() && r.is_some() && p == FORMAT_FILE) { return Some(Act::Take(r.cloned())) }
+    // Unchanged there; or this device's own metadata, changed here: only it writes that, so ours is the latest.
+    if r == b || (l.is_some() && own) { return Some(Act::Push) }
+    match (l, r) {
+        // Removed on one side, changed on the other: the change stays.
+        (None, Some(_)) => Some(Act::Take(r.cloned())),
+        (Some(_), None) => Some(Act::Push),
+        (Some(_), Some(r)) => Some(Act::Merge(r.clone())),
+        (None, None) => None,
+    }
+}
+
+/// How often a file another program keeps writing is looked at again in one round, before it is left for the next.
+const LOOKS: usize = 5;
 
 fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut State, o: &Options, out: &mut Outcome) -> Result<()> {
     let started = crate::time::now_ms();
     let mut ours = scan(folder, state)?;
     // A batch a power cut may have left unsettled: as if not here yet, so it comes again.
-    for p in &state.writing { ours.remove(p); }
+    let torn = state.writing.clone();
+    for p in &torn { ours.remove(p); }
     let head = remote.head(&state.branch)?;
     // The branch is gone (or the repository emptied) after syncing with it:
     // start over as on a first sync with an empty remote, uploading all.
-    if head.is_none() { state.commit = None; state.files.clear(); state.sending.clear(); state.missing.clear(); state.strikes.clear() }
+    if head.is_none() { state.commit = None; state.files.clear(); state.sending.clear(); state.missing.clear(); state.strikes.clear(); state.left.clear() }
     // A push whose answer was lost and which landed after all (the head is it, or came after it):
     // as if the answer had come.
     if let Some(h) = &head && !state.sending.is_empty() {
@@ -559,6 +607,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         if let Some(i) = landed {
             let s = state.sending.remove(i);
             for (p, sha) in s.files {
+                state.left.remove(&p);
                 match sha {
                     Some(sha) => { let before = state.files.insert(p.clone(), sha.clone()); if o.record_conflict.is_some() { state.mine.insert(p, (before, sha)); } }
                     None => { state.files.remove(&p); state.mine.remove(&p); }
@@ -570,8 +619,13 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         }
     }
     let base = state.files.clone();
-    // The remote as last seen: the base and the files left out of it ([`State::missing`]).
-    let seen_there = { let mut t = base.clone(); for (p, m) in &state.missing { t.insert(p.clone(), m.sha.clone()); } t };
+    // The remote as last seen: the base, the files left out of it ([`State::missing`]) and those not taken yet ([`State::left`]).
+    let seen_there = {
+        let mut t = base.clone();
+        for (p, m) in &state.missing { t.insert(p.clone(), m.sha.clone()); }
+        for (p, r) in &state.left { match r { Some(r) => { t.insert(p.clone(), r.clone()); } None => { t.remove(p); } } }
+        t
+    };
     // Contents already in hand (a batch just fetched), by blob id.
     let mut known: HashMap<Sha, Vec<u8>> = HashMap::new();
     // The remote's file sizes by blob id, where its tree was read (a first sync).
@@ -640,23 +694,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         || p.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/'))));
     let mut acts = vec![];
     for p in paths {
-        let (b, l, r) = (base.get(p), ours.get(p), theirs.get(p));
-        let act = if l == r { continue }
-            // Joining a library (nothing synced yet), its marker is the library's, not the one
-            // Quiet just wrote in the folder it was downloaded into (a conflict nobody can act on).
-            else if l == b || (b.is_none() && r.is_some() && p == FORMAT_FILE) { Act::Take(r.cloned()) }
-            // Unchanged there; or this device's own metadata, changed here: only it writes that, so ours is the latest.
-            else if r == b || (l.is_some() && own(p)) { Act::Push }
-            else {
-                match (l, r) {
-                    // Removed on one side, changed on the other: the change stays.
-                    (None, Some(_)) => Act::Take(r.cloned()),
-                    (Some(_), None) => Act::Push,
-                    (Some(_), Some(r)) => Act::Merge(r.clone()),
-                    (None, None) => continue,
-                }
-            };
-        acts.push((p.clone(), act));
+        if let Some(act) = decide(p, base.get(p), ours.get(p), theirs.get(p), own(p)) { acts.push((p.clone(), act)) }
     }
     // The library's own records first (the marker, metadata): a first download stopped early has
     // them, so a folder shown while the rest comes is the library's from the start. Then the
@@ -707,6 +745,18 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let mut kept: Vec<String> = vec![];
     let overwritten = std::cell::OnceCell::new();
     let (mut written, mut written_bytes) = (0u64, 0u64);
+    // Files here that can't be read or written over, with the remote's version and why ([`State::left`]).
+    let mut left: BTreeMap<String, (Option<Sha>, String)> = BTreeMap::new();
+    // What another program wrote in the very moment of a write (`Folder::write_over`): kept as asked, else beside the file.
+    let beside = std::cell::RefCell::new(vec![]);
+    let keep_late = |p: &str, now: &[u8], late: &[u8]| -> Result<()> {
+        if late == now || merges_itself(p) || own(p) { return Ok(()) }
+        if let Some(keep) = o.keep_late { return keep(p, now, late) }
+        let copy = free_name(folder, &(o.conflict_copy)(p), &HashSet::new());
+        folder.write(&copy, late)?;
+        beside.borrow_mut().push((p.to_string(), copy));
+        Ok(())
+    };
     // The names more than one of the remote's files has where case doesn't count (`Todo.md`, `todo.md`), for a disk
     // that keeps one of them.
     let twins = std::cell::LazyCell::new(|| {
@@ -734,26 +784,42 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
             state.writing = paths.into_iter().collect();
             state.save(dir)?;
         }
-        match act {
+        let mut act = act;
+        let mut looks = 0;
+        // Again for a file another program wrote since it was read: what is done with it is decided from what it is now.
+        loop {
+            if looks == LOOKS { left.insert(p.clone(), (theirs.get(&p).cloned(), "it keeps changing".into())); break }
+            looks += 1;
+            match act.clone() {
             // Another of the remote's files has this name on this disk (`Todo.md` is here, `todo.md` comes): writing it
             // would put its contents in the other's place. It stays on the remote, left out here and named.
-            Act::Take(Some(sha)) if !ours.contains_key(&p) && twins.contains(&folded(&p)) && folder.exists(&p) => { known.remove(&sha); leave_out(state, p, sha) }
+            Act::Take(Some(sha)) if !ours.contains_key(&p) && twins.contains(&folded(&p)) && folder.exists(&p) => { known.remove(&sha); leave_out(state, p.clone(), sha) }
             Act::Take(Some(sha)) => {
-                written += 1;
-                written_bytes += sizes.get(&sha).copied().unwrap_or(0);
-                if let Some(f) = o.on_file { f(written, written_bytes) }
+                if looks == 1 {
+                    written += 1;
+                    written_bytes += sizes.get(&sha).copied().unwrap_or(0);
+                    if let Some(f) = o.on_file { f(written, written_bytes) }
+                }
+                // Here for the moment it can't be read, it isn't known what would go: left as it is ([`State::left`]).
+                let here = match folder.read_if_there(&p) { Err(Error::Local(m)) => { left.insert(p.clone(), (Some(sha), m)); break } r => r? };
+                let is = here.as_deref().map(blob_sha);
+                // (one an unsettled batch left is no one's change; one left in iCloud is as it was synced)
+                if !torn.contains(&p) && is.as_ref() != ours.get(&p) && !(is.is_none() && folder.exists(&p)) {
+                    match is { Some(is) => { ours.insert(p.clone(), is); } None => { ours.remove(&p); } }
+                    match decide(&p, base.get(&p), ours.get(&p), theirs.get(&p), own(&p)) { Some(a) => { act = a; continue } None => break }
+                }
                 // One file that won't come (gone from the service, a name this system refuses, a download
                 // failing round after round) is left out and named; the rest go on ([`State::missing`]).
-                let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool> {
                     // Not kept as a base nor compared: straight to the file, as it comes.
                     if !known.contains_key(&sha) && !o.merger.mergeable(&p) && !(o.record_conflict.is_some() && state.mine.contains_key(&p)) {
-                        folder.write_parts(&p, &mut |put| remote.blob_parts(&sha, put))?;
-                        return Ok(())
+                        return folder.write_parts(&p, &mut |put| remote.blob_parts(&sha, put), here.as_deref(), &mut |l| keep_late(&p, &[], l))
                     }
                     let batched = known.contains_key(&sha) && state.writing.contains(&p);
                     let bytes = fetch(&sha, &mut known)?;
-                    if o.keep_copy.is_some() && o.merger.mergeable(&p) && let Ok(here) = folder.read(&p) { keep_text(o, &p, &here, Some(&bytes), base.get(&p) != Some(&blob_sha(&here)))? }
-                    if batched { folder.write_batched(&p, &bytes)?; keep_base_batched(dir, o, &p, &sha, &bytes) } else { folder.write(&p, &bytes)?; keep_base(dir, o, &p, &sha, &bytes) }
+                    if let Some(here) = &here { keep_text(o, &p, here, Some(&bytes), torn.contains(&p) && base.get(&p) != is.as_ref())? }
+                    if !folder.write_over(&p, &bytes, here.as_deref(), batched, &mut |l| keep_late(&p, &bytes, l))? { known.insert(sha.clone(), bytes); return Ok(false) }
+                    if batched { keep_base_batched(dir, o, &p, &sha, &bytes) } else { keep_base(dir, o, &p, &sha, &bytes) }
                     // Our change, overwritten by another device that kept its own in a conflict: say so.
                     if let (Some(record), Some((before, pushed))) = (o.record_conflict, state.mine.remove(&p))
                         && base.get(&p) == Some(&pushed) && !merges_itself(&p) && overwritten.get_or_init(|| kept_mine(remote, state.commit.as_deref(), head.as_deref())).contains(&p) {
@@ -765,11 +831,14 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         };
                         if !merged.is_empty() { record(&Found { path: &p, merged: &merged, theirs: &ours, places: &places, reverse: true, commit: head.as_deref() })? }
                     }
-                    Ok(())
+                    Ok(true)
                 }));
                 let why = match took {
-                    Ok(Ok(())) => { state.strikes.remove(&p); state.missing.remove(&p); out.downloaded.push(p); continue }
+                    Ok(Ok(true)) => { state.strikes.remove(&p); state.missing.remove(&p); out.downloaded.push(p.clone()); break }
+                    Ok(Ok(false)) => continue,
                     Ok(Err(Error::NotFound(_))) => Why::Gone,
+                    // There is a file here, and it stays: still what it was synced as.
+                    Ok(Err(Error::Local(m))) if here.is_some() && !torn.contains(&p) => { left.insert(p.clone(), (Some(sha), m)); break }
                     Ok(Err(Error::Local(m))) => Why::Unwritable(m),
                     Ok(Err(e @ (Error::Other(_) | Error::Offline(_)))) if per_file(&e) && !o.stop.is_some_and(|f| f()) => {
                         let n = state.strikes.entry(p.clone()).or_default();
@@ -784,68 +853,109 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 };
                 let tries = state.missing.get(&p).map_or(0, |m| m.tries) + 1;
                 state.strikes.remove(&p);
-                state.missing.insert(p, Missing { sha, why, tries, at: crate::time::now_ms() });
+                state.missing.insert(p.clone(), Missing { sha, why, tries, at: crate::time::now_ms() });
             }
             // (moved, to the 回收站 or elsewhere: its text comes along)
             Act::Take(None) => {
-                if o.keep_copy.is_some() && o.merger.mergeable(&p) && let Ok(here) = folder.read(&p) && let sha = blob_sha(&here) && !theirs.values().any(|t| *t == sha) { keep_text(o, &p, &here, None, false)? }
-                folder.remove(&p)?; out.downloaded.push(p)
+                let gone = (|| -> Result<Option<Sha>> {
+                    let Some(here) = folder.read_if_there(&p)? else { folder.remove(&p)?; return Ok(None) };
+                    let is = blob_sha(&here);
+                    if ours.get(&p) != Some(&is) { return Ok(Some(is)) }
+                    if o.keep_copy.is_some() && o.merger.mergeable(&p) && !theirs.values().any(|t| *t == is) {
+                        keep_text(o, &p, &here, None, false)?;
+                        if let Some(now) = folder.read_if_there(&p)?.filter(|now| *now != here) { return Ok(Some(blob_sha(&now))) }
+                    }
+                    folder.remove(&p).map(|_| None)
+                })();
+                match gone {
+                    Ok(None) => out.downloaded.push(p.clone()),
+                    // Written since: it stays, a change of ours.
+                    Ok(Some(is)) => { ours.insert(p.clone(), is); match decide(&p, base.get(&p), ours.get(&p), None, own(&p)) { Some(a) => { act = a; continue } None => break } }
+                    Err(Error::Local(m)) => { left.insert(p.clone(), (None, m)); }
+                    Err(e) => return Err(e),
+                }
             }
-            Act::Push => { let bytes = if ours.contains_key(&p) { Some(folder.read(&p)?) } else { None }; push.insert(p, bytes); }
+            Act::Push => { let bytes = if ours.contains_key(&p) { Some(folder.read(&p)?) } else { None }; push.insert(p.clone(), bytes); }
             Act::Merge(sha) => {
-                let mine = folder.read(&p)?;
-                let other = fetch(&sha, &mut known)?;
-                keep_base(dir, o, &p, &sha, &other);
-                // Two folders put together: one file each, made apart. Both kept, the library's in its place.
-                if let Some(name) = o.both_kept && first && !base.contains_key(&p) && !p.starts_with(".quiet/") && !merges_itself(&p) {
-                    let copy = free_name(folder, &name(&p), &taken_copies);
-                    folder.write(&copy, &mine)?;
-                    folder.write(&p, &other)?;
-                    taken_copies.insert(copy.clone());
-                    push.insert(copy.clone(), Some(mine));
-                    out.merged.push(p);
-                    continue;
-                }
-                if merges_itself(&p) {
-                    let m = merge_format(&mine, &other);
-                    if m != mine { folder.write(&p, &m)? }
-                    if m != other { push.insert(p.clone(), Some(m)); }
-                    out.merged.push(p);
-                    continue;
-                }
-                let b = match base.get(&p) { Some(s) if o.merger.mergeable(&p) => Some(base_blob(dir, remote, s)?), _ => None };
-                match o.merger.merge(&p, b.as_deref(), &mine, &other) {
-                    Merged::Clean(m) => {
-                        if m != mine { keep_text(o, &p, &mine, Some(&m), false)?; folder.write(&p, &m)? }
-                        if m != other { push.insert(p.clone(), Some(m)); }
-                        out.merged.push(p);
+                let done = (|| -> Result<bool> {
+                    // (removed since: the change there stays)
+                    let Some(mine) = folder.read_if_there(&p)? else {
+                        if folder.exists(&p) { return Err(Error::Local(format!("{p}: not downloaded"))) }
+                        ours.remove(&p);
+                        act = Act::Take(Some(sha.clone()));
+                        return Ok(false)
+                    };
+                    let other = fetch(&sha, &mut known)?;
+                    keep_base(dir, o, &p, &sha, &other);
+                    let put = |m: &[u8]| folder.write_over(&p, m, Some(&mine), false, &mut |l| keep_late(&p, m, l));
+                    // Two folders put together: one file each, made apart. Both kept, the library's in its place.
+                    if let Some(name) = o.both_kept && first && !base.contains_key(&p) && !p.starts_with(".quiet/") && !merges_itself(&p) {
+                        let copy = free_name(folder, &name(&p), &taken_copies);
+                        folder.write(&copy, &mine)?;
+                        if !put(&other)? { folder.remove(&copy)?; known.insert(sha.clone(), other); return Ok(false) }
+                        taken_copies.insert(copy.clone());
+                        push.insert(copy.clone(), Some(mine));
+                        out.merged.push(p.clone());
+                        return Ok(true)
                     }
-                    // The person's to settle, never the later write's: nothing else here would have the side that lost.
-                    Merged::Conflict { merged: m, theirs: t, regions, places } => {
-                        if m != mine { keep_text(o, &p, &mine, Some(&m), false)?; folder.write(&p, &m)? }
-                        // A record (cloud), or a copy next to the file (GitHub).
-                        let copy = match o.record_conflict {
-                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false, commit: head.as_deref() })?; kept.push(p.clone()); String::new() }
-                            None => {
-                                let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
-                                folder.write(&copy, &t)?;
-                                taken_copies.insert(copy.clone());
-                                state.held.insert(copy.clone());
-                                copy
-                            }
-                        };
+                    if merges_itself(&p) {
+                        let m = merge_format(&mine, &other);
+                        if m != mine && !put(&m)? { known.insert(sha.clone(), other); return Ok(false) }
                         if m != other { push.insert(p.clone(), Some(m)); }
-                        out.conflicts.push((p, copy, regions));
+                        out.merged.push(p.clone());
+                        return Ok(true)
                     }
+                    let b = match base.get(&p) { Some(s) if o.merger.mergeable(&p) => Some(base_blob(dir, remote, s)?), _ => None };
+                    let merged = o.merger.merge(&p, b.as_deref(), &mine, &other);
+                    let (Merged::Clean(m) | Merged::Conflict { merged: m, .. }) = &merged;
+                    if *m != mine {
+                        keep_text(o, &p, &mine, Some(m), false)?;
+                        // Saved while the other's version came: merged again, from what it is now.
+                        if !put(m)? { known.insert(sha.clone(), other); return Ok(false) }
+                    }
+                    match merged {
+                        Merged::Clean(m) => {
+                            if m != other { push.insert(p.clone(), Some(m)); }
+                            out.merged.push(p.clone());
+                        }
+                        // The person's to settle, never the later write's: nothing else here would have the side that lost.
+                        Merged::Conflict { merged: m, theirs: t, regions, places } => {
+                            // A record (cloud), or a copy next to the file (GitHub).
+                            let copy = match o.record_conflict {
+                                Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false, commit: head.as_deref() })?; kept.push(p.clone()); String::new() }
+                                None => {
+                                    let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
+                                    folder.write(&copy, &t)?;
+                                    taken_copies.insert(copy.clone());
+                                    state.held.insert(copy.clone());
+                                    copy
+                                }
+                            };
+                            if m != other { push.insert(p.clone(), Some(m)); }
+                            out.conflicts.push((p.clone(), copy, regions));
+                        }
+                    }
+                    Ok(true)
+                })();
+                match done {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(Error::Local(m)) => { left.insert(p.clone(), (theirs.get(&p).cloned(), m)); }
+                    Err(e) => return Err(e),
                 }
             }
+            }
+            break
         }
     }
+    for (p, copy) in beside.into_inner() { state.held.insert(copy.clone()); out.conflicts.push((p, copy, 1)); }
 
     settle(state)?;
 
     // Moved here, changed there: the remote gets the move too, with the result.
     for (from, to) in remote_moves {
+        // (its change there isn't taken yet: the move waits with it)
+        if let Some((_, why)) = left.get(&to) { return Err(Error::Local(why.clone())) }
         push.insert(from, None);
         if folder.exists(&to) { push.insert(to.clone(), Some(folder.read(&to)?)); }
     }
@@ -855,7 +965,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.commit = head.clone();
     state.files = remote_files;
     for p in state.missing.keys() { state.files.remove(p); }
-    out.missing = state.missing.iter().map(|(p, m)| (p.clone(), m.why.clone())).collect();
+    for p in left.keys() { match base.get(p) { Some(b) => { state.files.insert(p.clone(), b.clone()); } None => { state.files.remove(p); } } }
+    out.missing = state.missing.iter().map(|(p, m)| (p.clone(), m.why.clone())).chain(left.iter().map(|(p, (_, m))| (p.clone(), Why::Unwritable(m.clone())))).collect();
+    state.left = left.into_iter().map(|(p, (there, _))| (p, there)).collect();
     let mut changes = vec![];
     for (p, bytes) in push {
         let size = bytes.as_ref().map_or(0, |b| b.len() as u64);
@@ -1056,9 +1168,18 @@ fn follow_moves(folder: &dyn Folder, base: &mut BTreeMap<String, Sha>, ours: &mu
         }
     }
     for (from, to) in local {
-        let Some(sha) = ours.remove(&from) else { continue };
-        folder.write(&to, &folder.read(&from)?)?;
+        let Some(sha) = ours.get(&from).cloned() else { continue };
+        // Saved while it moves: moved again, as it is now. Another file there by now: each stays where it is.
+        let mut was = None;
+        let moved = loop {
+            let text = folder.read(&from)?;
+            if was.as_ref() == Some(&text) { break true }
+            if !folder.write_over(&to, &text, was.as_deref(), false, &mut |l| folder.write(&free_name(folder, &to, &HashSet::new()), l))? { break false }
+            was = Some(text);
+        };
+        if !moved { continue }
         folder.remove(&from)?;
+        ours.remove(&from);
         ours.insert(to.clone(), sha);
         if let Some(b) = base.remove(&from) { base.insert(to.clone(), b); }
         out.downloaded.extend([from, to]);

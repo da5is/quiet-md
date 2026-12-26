@@ -573,7 +573,8 @@ impl Folder for Cut {
     fn write(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write(p, b) }
     fn remove(&self, p: &str) -> Result<()> { self.dir.remove(p) }
     fn exists(&self, p: &str) -> bool { self.dir.exists(p) }
-    fn write_batched(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write_batched(p, b) }
+    fn read_if_there(&self, p: &str) -> Result<Option<Vec<u8>>> { self.dir.read_if_there(p) }
+    fn write_over(&self, p: &str, b: &[u8], was: Option<&[u8]>, batched: bool, late: &mut crate::remote::engine::Late) -> Result<bool> { self.dir.write_over(p, b, was, batched, late) }
     fn settle(&self, paths: &[String]) -> Result<()> {
         self.calls.set(self.calls.get() + 1);
         if self.calls.get() >= self.n { return Err(Error::Local("power cut".into())) }

@@ -6,7 +6,7 @@ pub mod remote {
     #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     pub use crate::remote::{Gh, GhStatus, UreqHttp};
 }
-pub mod engine { pub use crate::remote::engine::{BATCH_BYTES, BATCH_COUNT, BATCH_SMALL, Dir, FORMAT_FILE, Folder, Local, Outcome, State, attachment, synced, take_order, unsynced}; }
+pub mod engine { pub use crate::remote::engine::{BATCH_BYTES, BATCH_COUNT, BATCH_SMALL, Dir, FORMAT_FILE, Folder, Late, Local, Outcome, State, attachment, synced, take_order, unsynced}; }
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub mod proxy { pub use crate::remote::proxy::{Source, refresh}; }
 pub mod cloud {
