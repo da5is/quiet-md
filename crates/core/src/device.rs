@@ -55,6 +55,13 @@ pub fn device() -> Device {
     d
 }
 
+/// This computer's name alone, for what must write nothing: `device` makes the id the first time.
+pub fn device_name() -> String {
+    let named = NAME.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if !named.is_empty() { return named }
+    reread::<Device>(&crate::app_dirs::local_data_dir().join("device.json")).map(|d| d.name).filter(|n| !n.is_empty()).unwrap_or_else(whoami_host)
+}
+
 /// The system this device is, for a build that runs elsewhere than it (the web build in an agent's
 /// panel: the computer whose files it writes, as its server says).
 pub fn set_device_platform(os: &str) { *PLATFORM.write().unwrap_or_else(|e| e.into_inner()) = os.trim().to_string(); }

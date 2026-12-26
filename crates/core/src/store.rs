@@ -326,6 +326,10 @@ pub struct Store {
     /// the same: re-reading every document on each window activation stalled
     /// the main thread for seconds on big or iCloud-evicted libraries.
     parsed: Deferred<ParsedMap>,
+    /// The files of each Obsidian vault here, as `list` last found them, and the index of what
+    /// their pages' links mean (`topic`).
+    vault_files: Option<std::sync::Arc<Vec<vault_links::VaultFiles>>>,
+    links: vault_links::Links,
     /// `.xml` and `.sqlite` files looked inside (`shown::ours`) this session, by path:
     /// ours (`None`), or not as the file was then (its time and size).
     checked: HashMap<String, Option<(web_time::SystemTime, u64)>>,
@@ -465,7 +469,9 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
     /// a move can break, as paths from the file (`Store::file_refs`): what a move may have to rewrite.
     files: Vec<String>,
     /// How many 评论 threads the file holds (DocxXML; a Markdown page's are in its sidecars).
-    comments: usize, tags: Vec<String>, aliases: Vec<String> }
+    comments: usize, tags: Vec<String>, aliases: Vec<String>,
+    /// What its links do (`sections`), of a Markdown page in an Obsidian vault only.
+    routes: Option<std::sync::Arc<[crate::sections::Route]>> }
 
 /// `Store::parsed` kept between launches (#170): reading every document again
 /// on launch took ~0.45 s a file on Windows, where each read is scanned. By
@@ -476,7 +482,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 14;
+const PARSED_CACHE: u32 = 15;
 
 /// What `list` parsed, by id: (the file's modified time and length then, what it said).
 type ParsedMap = HashMap<String, (web_time::SystemTime, u64, Parsed)>;
@@ -546,6 +552,8 @@ struct CachedDoc {
     tags: Vec<String>,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    routes: Option<Vec<crate::sections::Route>>,
 }
 
 /// A document's plain links to files, and its `[[…]]` links (`quiet-wiki:`, which a move may
@@ -703,6 +711,9 @@ mod vault_tests;
 mod reid;
 mod guide_import;
 mod doc_assets;
+mod vault_links;
+pub mod vault_check;
+pub use vault_links::PageLinks;
 mod lock;
 pub use lock::{Locked, LockedBy};
 pub use across::Place;
@@ -1664,7 +1675,7 @@ impl Store {
         let trash = checked_trash(load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings));
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
-        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
+        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: !recover, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
@@ -2353,6 +2364,25 @@ impl Store {
         out
     }
 
+    /// What `list` keeps of page `id`, read from its file `p`; `vaulted`: in an Obsidian vault, so
+    /// what its links do too. None when it can't be read.
+    fn parse_listed(&self, id: &str, p: &Path, vaulted: bool) -> Option<Parsed> {
+        #[cfg(test)]
+        DOC_READS.with(|n| n.set(n.get() + 1));
+        // a 数据表 is not text: its words come from the file's cells
+        let table = table_file(p);
+        let text = if table { String::new() } else { crate::vfs::read_to_string(p).ok()? };
+        let mut routes = None;
+        let doc = if table { Document::default() } else if vaulted {
+            // Before the page takes what the library knows of it (a picture for an `![[…]]`): as the file says it.
+            let (doc, lines) = crate::markdown::parse_file_with_lines(&text, &self.markdown_title(id), self.base(id).as_deref());
+            routes = Some(crate::sections::routes_with(&doc, Some(&lines)).into());
+            self.markdown_after_parse(id, &text, doc)
+        } else { self.parse_doc(id, &text).unwrap_or_default() };
+        let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
+        Some(Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(p) } else { doc.doc_links() }, files: self.file_refs(id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases(), routes })
+    }
+
     /// `text` (a file's contents) as a document.
     fn parse_doc(&self, id: &str, text: &str) -> Result<Document> {
         if self.kind(id) == DocKind::Board { return crate::whiteboard::parse_file(text, &self.markdown_title(id)); }
@@ -2902,14 +2932,7 @@ impl Store {
                 // Still only in iCloud (#406): listed by its name, read once someone opens it.
                 None if crate::vfs::is_dataless(&p) => Parsed { title: self.index.get(&id).and_then(|m| m.name.clone()).unwrap_or_default(), ..Default::default() },
                 None => {
-                    #[cfg(test)]
-                    DOC_READS.with(|n| n.set(n.get() + 1));
-                    // a 数据表 is not text: its words come from the file's cells
-                    let table = table_file(&p);
-                    let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
-                    let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
-                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let Some(parsed) = self.parse_listed(&id, &p, false) else { continue };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
                     parsed
                 }
@@ -3424,6 +3447,8 @@ impl Store {
         let mut inodes: BTreeMap<String, crate::file_ids::Seen> = self.inodes.iter().filter(|(id, _)| self.index.get(*id).is_some_and(|m| !m.local())).map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut ids: Vec<String> = self.index.iter().filter(|(_, m)| m.folder.is_none()).map(|(k, _)| k.clone()).collect();
         ids.sort();
+        // The vault each folder is in, asked once a folder.
+        let mut vaults = vault_links::Vaults::default();
         // Each page's 锁定 mark as found (`mark_locks`).
         let mut marks: Vec<(String, bool)> = vec![];
         if let Some(p) = progress { p.total.fetch_add(ids.len(), std::sync::atomic::Ordering::Relaxed); }
@@ -3446,7 +3471,9 @@ impl Store {
             let stamp = md.as_ref().and_then(|m| Some((m.modified().ok()?, m.len())));
             // What was read of it before (last launch's cache, #833) is no longer what it holds: gone,
             // whether or not it is read again now, so nothing goes by it (`relocate`, own folders).
-            if self.parsed.get(&id).is_some_and(|c| stamp != Some((c.0, c.1))) { self.parsed.remove(&id); }
+            // Nor is a page read before its folder was a vault all it holds for one.
+            let vaulted = m.markdown && m.kind == DocKind::Doc && !m.local() && p.parent().is_some_and(|d| vaults.of(d).is_some());
+            if self.parsed.get(&id).is_some_and(|c| stamp != Some((c.0, c.1)) || vaulted && c.2.routes.is_none()) { self.parsed.remove(&id); }
             let parsed = match self.parsed.get(&id) {
                 Some(c) => c.2.clone(),
                 // Still only in iCloud (#406): listed by its name, read once
@@ -3454,14 +3481,7 @@ impl Store {
                 // … and a link whose file is gone (`links`): listed by its name, opening it says so.
                 None if crate::vfs::is_dataless(&p) || (!parse && !m.local()) || links::broken(&p) => Parsed { title: stem_of(base_name(&m.rel)).to_string(), ..Default::default() },
                 None => {
-                    #[cfg(test)]
-                    DOC_READS.with(|n| n.set(n.get() + 1));
-                    // a 数据表 is not text: its words come from the file's cells
-                    let table = table_file(&p);
-                    let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
-                    let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
-                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let Some(parsed) = self.parse_listed(&id, &p, vaulted) else { continue };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
                     parsed
                 }
@@ -3503,6 +3523,8 @@ impl Store {
         // Written just above (`save_index` marked memory as the disk); unwritten, read next time.
         if disk_left_out && _lock.is_some() && let Some(s) = self.synced.get_mut() { s.absent.extend(left_out); }
         if self.clean_due == Some(false) { self.clean_due = Some(true); }
+        drop(_lock);
+        self.vault_files = Some(std::sync::Arc::new(vaults.files()));
         out
     }
 
@@ -3523,6 +3545,7 @@ impl Store {
             std::collections::hash_map::Entry::Occupied(mut o) if (o.get().0, o.get().1) != (c.0, c.1) && o.get().0 <= c.0 => spare.push(o.insert(c)),
             _ => spare.push(c),
         } }
+        if let Some(v) = from.vault_files.take() { self.vault_files = Some(v); }
         self.checked.extend(from.checked.drain());
         self.swept.set(self.swept.get() | from.swept.get());
         self.inodes.extend(std::mem::take(&mut from.inodes));
@@ -3611,7 +3634,7 @@ impl Store {
                 let Some(d) = docs.remove(&at) else { continue };
                 let reminders = d.reminders.into_iter().map(|(expire, notify, should_notify, whole_day, countdown)| crate::model::InlineReminder { expire, notify, should_notify, whole_day, countdown }).collect();
                 let links = d.links.into_iter().map(|(target, block, line)| crate::model::DocLink { target, block, line }).collect();
-                out.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), props: d.props.map(Into::into), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases }));
+                out.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), props: d.props.map(Into::into), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases, routes: d.routes.map(Into::into) }));
             }
             out
         });
@@ -3625,7 +3648,7 @@ impl Store {
             files: p.files.clone(),
             comments: p.comments,
             props: p.props.as_deref().map(str::to_string), tags: p.tags.clone(),
-            aliases: p.aliases.clone(),
+            aliases: p.aliases.clone(), routes: p.routes.as_deref().map(<[_]>::to_vec),
         })).collect();
         let path = parsed_cache_path(&self.top_dir, &self.key);
         if let Some(dir) = path.parent() { crate::vfs::create_dir_all(dir)?; }
@@ -6806,10 +6829,11 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (14, "e5e0b2e12c04b44f492b1c84");
+        const DIGEST: (u32, &str) = (15, "fc35c9f1a4a2346ceea494c8");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();
+        crate::vfs::create_dir_all(lib.0.join("vault/.obsidian")).unwrap();
         crate::vfs::copy(fixtures.join("all-blocks.xml"), lib.0.join("all-blocks.xml")).unwrap();
         let vault = fixtures.join("compat/obsidian/vault");
         for name in ["Tables.md", "HTML and links.md", "Callouts.md", "Welcome.md", "Tasks.md", "Code and math.md", "Setext.md", "Folder/Bom note.md", "Folder/Nested note.md"] {
@@ -6823,7 +6847,9 @@ mod tests {
             let path = s.path(id).strip_prefix(&lib.0).unwrap().to_string_lossy().replace('\\', "/");
             let reminders: Vec<_> = p.reminders.iter().map(|r| (r.expire, r.notify, r.should_notify, r.whole_day, r.countdown)).collect();
             let links: Vec<_> = p.links.iter().map(|l| (l.target.clone(), l.block, l.line.clone())).collect();
-            (path, serde_json::json!([p.title, p.icon, p.body.to_string(), p.props.as_deref(), reminders, links, p.files, p.comments, p.tags, p.aliases]).to_string())
+            // (as text: the order of an object's keys depends on the features a build turns on in serde_json)
+            let routes = serde_json::to_string(&p.routes.as_deref()).unwrap();
+            (path, serde_json::json!([p.title, p.icon, p.body.to_string(), p.props.as_deref(), reminders, links, p.files, p.comments, p.tags, p.aliases, routes]).to_string())
         }).collect();
         rows.sort();
         use sha2::Digest;
@@ -8810,7 +8836,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), swept: Default::default(), tools: false, marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

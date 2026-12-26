@@ -110,3 +110,145 @@ fn a_tools_folders_are_never_resolved_into() {
     assert_eq!(resolve_wiki("Aside", &page, &dir), Some(dir.join(".kept/Aside.md")));
     assert_eq!(link_files("Same", &dir, true).unwrap().len(), 2, "an ambiguous name keeps every candidate");
 }
+
+fn rel(s: &Store, id: &str) -> String { s.file_path(id).unwrap().strip_prefix(s.top_dir()).unwrap().to_string_lossy().replace('\\', "/") }
+fn id_of(list: &[fdl_core::store::Entry], rel: &str) -> String { list.iter().find(|e| e.meta.rel == rel).unwrap_or_else(|| panic!("{rel}")).id.clone() }
+
+/// What a topic page is told, through the library: kept between launches, right after a save, a
+/// rename and a removal here, and after a change outside once the library is listed again; the vault as it was.
+#[test]
+fn a_topic_shows_what_is_sent_to_it() {
+    let dir = vault("topic");
+    let before = tree(&dir);
+    for _ in 0..2 {
+        let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+        let list = s.list();
+        let t = s.topic(&id_of(&list, "topics/Alpha.md")).unwrap();
+        assert_eq!((t.vault.as_path(), t.path.as_str(), t.whole, t.unread), (dir.path(), "topics/Alpha.md", true, 0));
+        assert_eq!((t.topic.routed.len(), t.topic.mentions.len(), t.topic.embeds.len()), (15, 4, 1));
+        let first = &t.topic.routed[0];
+        assert_eq!((rel(&s, &t.ids[&first.source]), first.date.unwrap().to_string()), ("dailynotes/2026-01/2026-01-07.md".into(), "2026-01-07".into()));
+        assert!(t.topic.routed.iter().flat_map(|c| &c.with).all(|p| t.ids.contains_key(p)));
+        // The page as the editor has it (pictures and embeds in place) has each scope where it says.
+        for c in t.topic.routed.iter().chain(&t.topic.mentions) {
+            let doc = s.load(&t.ids[&c.source]).unwrap();
+            if c.route.scope.part != fdl_core::sections::Part::Props { assert_eq!(fdl_core::sections::find(&doc, &c.route.scope), fdl_core::sections::Found::One(c.route.at.clone()), "{c:?}"); }
+        }
+        assert_eq!(s.links_out(&id_of(&list, "pages/Two titles.md")).len(), 1);
+        drop(s);
+        assert!(before == tree(&dir));
+    }
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    let list = s.list();
+    let (alpha, page) = (id_of(&list, "topics/Alpha.md"), id_of(&list, "pages/Two titles.md"));
+    let count = |s: &mut Store, id: &str| s.topic(id).unwrap().topic.routed.len();
+    assert_eq!(count(&mut s, &alpha), 15);
+    // Saved here: known at once.
+    let mut doc = s.load_for_edit(&page, false).unwrap();
+    doc.blocks.remove(0);
+    s.save(&page, &doc).unwrap();
+    assert_eq!(count(&mut s, &alpha), 14);
+    // Changed outside: once listed.
+    std::fs::write(dir.join("pages/Two titles.md"), "## [[Alpha]]\n\none\n\n## [[Alpha]]\n\ntwo\n").unwrap();
+    s.list();
+    assert_eq!(count(&mut s, &alpha), 16);
+    // The topic renamed: the links follow, and so does what they mean.
+    s.rename(&alpha, "Omega").unwrap();
+    assert_eq!((rel(&s, &alpha), count(&mut s, &alpha)), ("topics/Omega.md".into(), 16));
+    s.list();
+    assert_eq!(count(&mut s, &alpha), 16);
+    s.delete(&page, None).unwrap();
+    assert_eq!(count(&mut s, &alpha), 14);
+}
+
+/// A folder that is no vault has none of it; a vault in a library, or a library in one, has.
+#[test]
+fn only_a_vaults_pages_have_topics() {
+    let dir = vault("nested");
+    let top = fdl_core::vfs::TestDir::new("fdl-vault-around");
+    std::fs::write(top.join("Alpha.md"), "").unwrap();
+    std::fs::write(top.join("n.md"), "# [[Alpha]]\n").unwrap();
+    copy(&dir, &top.join("sub/vault"));
+    let mut s = Store::open_at(top.to_path_buf()).unwrap();
+    let list = s.list();
+    assert!(s.topic(&id_of(&list, "Alpha.md")).is_none());
+    let t = s.topic(&id_of(&list, "sub/vault/topics/Alpha.md")).unwrap();
+    assert_eq!((t.path.as_str(), t.topic.routed.len()), ("topics/Alpha.md", 15));
+    // Only the topics open: the rest of the vault is not in the library, and says so by having no source.
+    std::fs::write(dir.join("topics/Beta Plan.md"), "## [[Alpha]]\n").unwrap();
+    let mut s = Store::open_at(dir.join("topics")).unwrap();
+    let list = s.list();
+    let t = s.topic(&id_of(&list, "Alpha.md")).unwrap();
+    assert_eq!((t.path.as_str(), t.topic.routed.len(), t.topic.routed[0].source.as_str()), ("topics/Alpha.md", 1, "topics/Beta Plan.md"));
+}
+
+#[test]
+fn the_check_reports_and_changes_nothing() {
+    use fdl_core::store::vault_check::{Code, check};
+    let dir = vault("check");
+    std::fs::write(dir.join("pages/Setup.md"), "one\n").unwrap();
+    std::fs::write(dir.join("pages/Setup-LAPTOP.md"), "two\n").unwrap();
+    std::fs::write(dir.join("pages/Broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let before = tree(&dir);
+    let r = check(&dir);
+    assert!(before == tree(&dir));
+    let of = |c: Code| r.issues.iter().filter(|i| i.code == c).map(|i| (i.path.as_str(), i.line, i.what.as_str())).collect::<Vec<_>>();
+    assert_eq!(of(Code::ConflictCopy), [("dailynotes/2026-01/2026-01-05-LAPTOP.md", 0, "")]);
+    assert_eq!(of(Code::MaybeCopy), [("pages/Setup-LAPTOP.md", 0, "")]);
+    assert_eq!(of(Code::AmbiguousLink), [("pages/Syntax.md", 26, "Same"), ("pages/Syntax.md", 26, "twin.png")]);
+    assert_eq!(of(Code::UnresolvedLink), [("pages/Syntax.md", 26, "SKILL")]);
+    assert_eq!(of(Code::SameName), [("pages/Same.md", 0, "")]);
+    assert_eq!(of(Code::Unreadable).iter().map(|i| i.0).collect::<Vec<_>>(), ["pages/Broken.md"]);
+    assert_eq!((of(Code::NotByteForByte), of(Code::OnlineOnly), of(Code::Incomplete)), (vec![], vec![], vec![]));
+    assert_eq!((r.notes, r.problems()), (19, 4));
+}
+
+/// 5,000 notes: reading and indexing them all, one of them changed, and asking. Printed with `--nocapture`.
+#[test]
+fn five_thousand_notes_are_indexed() {
+    let dir = vault("many");
+    for d in ["topics", "dailynotes", "pages"] { std::fs::remove_dir_all(dir.join(d)).unwrap(); }
+    for d in ["topics", "pages"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
+    for t in 0..400 { std::fs::write(dir.join(format!("topics/Topic {t}.md")), "").unwrap(); }
+    let note = |n: usize| {
+        let mut s = format!("# Note {n}\n\n");
+        for h in 0..5 { s += &format!("## [[Topic {}]] - [[Topic {}]]\n\nSome words of note {n}, about [[Topic {}]].\n\n- [ ] A task for [[Topic {}]]\n    - with a child\n- An item\n\n### Details\n\nMore words, and more, so that it is about as long as a note is.\n\n", (n + h) % 400, (n * 7 + h) % 400, (n * 3 + h) % 400, (n * 5 + h) % 400); }
+        s
+    };
+    let at = |n: usize| if n < 2000 { format!("dailynotes/{:04}-{:02}/{:04}-{:02}-{:02}.md", 2020 + n / 336, n / 28 % 12 + 1, 2020 + n / 336, n / 28 % 12 + 1, n % 28 + 1) } else { format!("pages/Note {n}.md") };
+    for n in 0..4600 { let p = dir.join(at(n)); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, note(n)).unwrap(); }
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    let took = |what: &str, t: std::time::Instant| eprintln!("{what}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.);
+    let t = std::time::Instant::now();
+    let list = s.list();
+    took("listed, every note read", t);
+    let topic = id_of(&list, "topics/Topic 7.md");
+    let t = std::time::Instant::now();
+    let first = s.topic(&topic).unwrap().topic;
+    took("index built, asked once", t);
+    let t = std::time::Instant::now();
+    s.topic(&topic).unwrap();
+    took("asked again", t);
+    let page = id_of(&list, &at(2500));
+    let mut doc = s.load_for_edit(&page, false).unwrap();
+    doc.blocks.extend(fdl_core::markdown::parse_file("## [[Topic 7]]\n\nNew.\n", "", None).blocks);
+    s.save(&page, &doc).unwrap();
+    let t = std::time::Instant::now();
+    let then = s.topic(&topic).unwrap().topic;
+    took("one note saved, asked", t);
+    assert_eq!(then.routed.len(), first.routed.len() + 1);
+    let t = std::time::Instant::now();
+    s.list();
+    took("listed again", t);
+    let t = std::time::Instant::now();
+    s.topic(&topic).unwrap();
+    took("asked after it", t);
+    drop(s);
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    let t = std::time::Instant::now();
+    s.list();
+    took("next launch, listed from the cache", t);
+    let t = std::time::Instant::now();
+    assert_eq!(s.topic(&topic).unwrap().topic, then);
+    took("index built from it, asked", t);
+}

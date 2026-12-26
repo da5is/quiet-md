@@ -850,3 +850,30 @@ fn no_library_keeps_a_history() {
         none(&v.open(), "all of it");
     }
 }
+
+/// A note still online only is not downloaded to be indexed: it can be meant, what it says is not
+/// known, and `unread` says so; once it is here the next listing reads it. An unchanged one is not read again.
+#[test]
+fn an_online_only_note_is_indexed_once_it_is_here() {
+    let v = Vault::new("online-links");
+    v.write("Alpha.md", "");
+    v.write("here.md", "# [[Alpha]] [[Far]]\n");
+    v.write("Far.md", "# [[Alpha]]\n");
+    let far = v.0.join("Far.md");
+    crate::vfs::set_dataless(&far, true);
+    let reads = || DOC_READS.with(|n| n.get());
+    let mut s = v.open();
+    let (alpha, far_id) = (id_of(&mut s, "Alpha.md"), id_of(&mut s, "Far.md"));
+    let was = reads();
+    let t = s.topic(&alpha).unwrap();
+    assert_eq!((t.topic.routed.len(), t.unread, t.topic.routed[0].with.clone()), (1, 1, vec!["Far.md".to_string()]));
+    assert_eq!((s.topic(&far_id).unwrap().topic.routed.len(), reads()), (1, was));
+    crate::vfs::set_dataless(&far, false);
+    s.list();
+    let t = s.topic(&alpha).unwrap();
+    assert_eq!((t.topic.routed.len(), t.unread, reads()), (2, 0, was + 1));
+    // The next launch goes by what was kept, and reads none.
+    drop(s);
+    let mut s = v.open();
+    assert_eq!((s.topic(&alpha).unwrap().topic.routed.len(), reads()), (2, was + 1));
+}

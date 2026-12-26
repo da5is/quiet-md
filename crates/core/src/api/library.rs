@@ -6,12 +6,20 @@ pub use crate::store::{Entry, InfoRow, Store};
 
 pub mod doc_stats { pub use crate::doc_stats::{char_count, created, doc_text, word_count}; }
 pub mod guides { pub use crate::guides::{files, folder_name}; }
-pub mod library_paths { pub use crate::library_paths::{ASSETS, FORMAT, INTERNAL, apart, asset_path, assets_in, file_name_for, flat_at, format_file, is_assets_dir, place, quiet_dir, source_in}; }
+pub mod library_paths { pub use crate::library_paths::{ASSETS, FORMAT, INTERNAL, apart, asset_path, assets_in, file_name_for, flat_at, format_file, is_assets_dir, place, quiet_dir, source_in, vault_of}; }
 pub mod pins { pub use crate::pins::{keys_for, sorted, top_key}; }
 pub mod search { pub use crate::search::{Index, SearchOptions, pick_tag, tag_counts, tag_line, tag_prefix}; }
 pub mod shown { pub use crate::shown::{Survey, skips_dir, survey}; }
 pub mod store { pub use crate::store::{Entry, InfoRow, Locked, PageWidth, Place, Store, TRASH_DAYS, TrashEntry}; }
 pub mod top_folders { pub use crate::top_folders::{AddError, RenameError, TopFolder, TopFolderEntry, TopFolders}; }
+/// An Obsidian vault: what its links send to a page (`Store::topic`), and a look through all of it.
+pub mod vault {
+    pub use crate::link_index::{Card, Copy, Resolved, Topic};
+    pub use crate::sections::{Found, Part, Place, Role, Route, ScopeKey, find, routes};
+    pub use crate::store::PageLinks;
+    pub use crate::store::vault_check::{Code, Issue, Report, check};
+    pub use crate::vault::{Day, VaultProfile};
+}
 pub mod writers { pub use crate::writers::parse; }
 
 use crate::search::{Index, SearchOptions};
