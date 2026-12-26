@@ -1,9 +1,11 @@
 //! An Obsidian vault from the command line: `quiet routes PAGE`, what is sent to a page and where it
 //! is mentioned, and `quiet vault check`. Both only read (docs/design/obsidian-vault.md, 4 and 6.5).
+//! `quiet lint PAGE` shows what the vault's Linter would change in one note, and writes it only when told to (6.4).
 
 use std::path::{Path, PathBuf};
 
 use fdl_core::api::library::library_paths::vault_of;
+use fdl_core::api::library::lint::{fix_levels, follow, unified};
 use fdl_core::api::library::top_folders::TopFolders;
 use fdl_core::api::library::vault::{Card, Code, Report, Role, check};
 use serde_json::{Value, json};
@@ -29,6 +31,50 @@ impl Session {
         let cards = |l: &[Card]| l.iter().map(card).collect::<Vec<_>>();
         Ok(json!({ "path": name(&t.path), "vault": t.vault.display().to_string(), "routed": cards(&t.topic.routed), "mentions": cards(&t.topic.mentions), "embeds": cards(&t.topic.embeds), "unread": t.unread, "whole": t.whole }))
     }
+}
+
+/// `quiet lint PAGE [--check | --diff | --apply] [--levels]`: one note, never a folder of them.
+pub fn lint(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
+    let (check, apply) = (a.has("check"), a.has("apply"));
+    if a.pos.len() != 1 || [check, apply, a.has("diff")].iter().filter(|f| **f).count() > 1 { return Err(fail("usage", "quiet lint PAGE [--check | --diff | --apply] [--levels] [--json]").hint("one page at a time: read the diff, then --apply")) }
+    let i = s.doc_arg(&json!({ "doc": a.pos[0] }))?;
+    let (path, id) = (s.docs[i].path.clone(), s.docs[i].id.clone());
+    let id = id.ok_or_else(|| fail("not_found", format!("{path} is not written yet")))?;
+    let doc = s.docs[i].doc.clone();
+    let store = s.lib_of(&id)?;
+    let job = store.lint_job(&id, true, &[]).ok_or_else(|| fail("no_vault", format!("{path} is not a Markdown page of an Obsidian vault its Linter covers")).hint("a vault is a folder with `.obsidian/` in it; `foldersToIgnore` in the Linter's settings leaves folders out"))?;
+    let mut l = job.run();
+    if let Some(why) = l.refused { return Err(fail("refused", format!("{path}: linted, it would {}; nothing was changed", if json!(why) == "routes" { "send other sections to other pages" } else { "read differently" }))) }
+    let mut diff = unified(job.text().trim_start_matches('\u{feff}'), &l.changes, 3);
+    let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+    for r in l.changes.iter().flat_map(|c| &c.rules) { *by.entry(r.id().into()).or_default() += 1; }
+    if a.has("levels") {
+        let f = fix_levels(&l.text);
+        if !f.changes.is_empty() {
+            // (after the rest: its lines are the linted note's)
+            diff += &unified(l.text.trim_start_matches('\u{feff}'), &f.changes, 0);
+            by.insert("header-increment".into(), f.changes.len());
+            l.changes.extend(f.changes);
+            l.text = f.text;
+        }
+    }
+    let changed = l.text != job.text();
+    if apply && changed {
+        let blocks = follow(&doc.blocks, job.text(), &l.text).ok_or_else(|| fail("refused", format!("{path}: linted, it would read differently; nothing was changed")))?;
+        let store = s.lib_of(&id)?;
+        store.respell(&id, &l.text);
+        store.save_editor(&id, &fdl_core::api::doc::model::Document { blocks, ..doc }).map_err(|e| crate::fail::Fail::at(e, &path))?;
+    }
+    if a.has("json") {
+        *out += &format!("{}\n", json!({ "path": path, "changed": changed, "applied": apply && changed, "rules": by, "changes": l.changes, "jumps": l.jumps, "diff": diff }));
+    } else {
+        if !check { if !diff.is_empty() { *out += &format!("--- {path}\n+++ {path}\n{diff}"); } }
+        for (r, n) in &by { *out += &format!("{r:<40} {n}\n"); }
+        if !a.has("levels") { for j in &l.jumps { *out += &format!("{path}:{}  heading level {} under one it should be {} under: {}\n", j.line, j.level, j.to, j.text); } }
+        *out += &match (changed, apply) { (false, _) => format!("{path}: nothing to change\n"), (true, true) => format!("{path}: linted\n"), (true, false) => format!("{path}: would change; --apply writes it\n") };
+    }
+    if check && changed { return Err(fail("problems", format!("{path} is not as its vault's Linter has notes"))) }
+    Ok(())
 }
 
 /// The vaults to look through: the one PATH (or `--library`) is in, else those of the folders Quiet has open.

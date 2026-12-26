@@ -52,7 +52,7 @@ pub struct Args {
     read: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
+const FLAGS: &[&str] = &["force", "check", "diff", "apply", "levels", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -629,6 +629,7 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     let dry = a.has("dry-run");
     let mut s = Session::open(a.get("library"))?;
     if cmd == "open" { return app_control::open(&mut s, a, out); }
+    if cmd == "lint" { return vault::lint(&mut s, a, out); }
     if cmd == "run" {
         let code = match (a.get("code"), a.pos.first().map(String::as_str)) {
             (Some(c), _) => c.to_string(),

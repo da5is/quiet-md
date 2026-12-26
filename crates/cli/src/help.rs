@@ -16,6 +16,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
   quiet check                            broken links, unreadable files, unused assets
   quiet vault check [PATH]               an Obsidian vault: conflict copies, ambiguous links…
+  quiet lint PAGE [--check | --diff | --apply] [--levels]   an Obsidian vault's note by its Linter's rules
 
   quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
   quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
@@ -155,6 +156,23 @@ page of the same name too is marked ambiguous. A conflict copy of a note
 
   quiet routes Alpha
   quiet --library ~/vault routes topics/Alpha.md --json"),
+    (&["lint"], "quiet lint PAGE [--check | --diff | --apply] [--levels] [--json]
+
+What the vault's Linter would change in one note of an Obsidian vault, by the
+rules its settings have on (.obsidian/plugins/obsidian-linter/data.json, only
+read; without it, Quiet's own list). Only how the note is written: it reads
+the same after, and its links send the same sections, or nothing is changed.
+Front matter, code, comments, math, links, block ids and indents stay.
+
+  --diff     shows it (what happens without any of these)
+  --check    says how many places by rule, and exits with 1 when there are any
+  --apply    writes it
+  --levels   headings that skip a level are only reported; this puts them right too
+
+One note at a time: there is no way to lint a folder.
+
+  quiet lint pages/Garden.md
+  quiet lint pages/Garden.md --apply"),
     (&["vault"], "quiet vault check [PATH] [--json]
 
 Reads an Obsidian vault through and reports; it changes nothing and has no

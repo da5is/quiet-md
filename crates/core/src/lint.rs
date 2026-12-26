@@ -125,7 +125,7 @@ pub fn unified(text: &str, changes: &[Change], around: usize) -> String {
 }
 
 /// `blocks`, a page read from `was` and perhaps edited since in its words only, as it is once its file is `now`
-/// (`lint` of it): the same blocks, but for the empty lines a lint takes away and the heading it adds. None where the two texts differ in more.
+/// (`lint` of it): the same blocks, but for the empty lines a lint takes away, the heading it adds and the levels `fix_levels` gives. None where the two texts differ in more.
 pub fn follow(blocks: &[Block], was: &str, now: &str) -> Option<Vec<Block>> {
     let (a, b) = (crate::markdown::parse_file(was, "", None).blocks, crate::markdown::parse_file(now, "", None).blocks);
     // How many empty lines come before each block that is none.
@@ -134,11 +134,14 @@ pub fn follow(blocks: &[Block], was: &str, now: &str) -> Option<Vec<Block>> {
     let mut out = vec![];
     if y.len() == x.len() + 1 { out.push(b.iter().find(|b| !empty(b))?.clone()); y.remove(0); }
     if x.len() != y.len() || own.len() != x.len() { return None }
+    let levels: Vec<Option<u8>> = b.iter().filter(|b| !empty(b)).skip(empties(&b).len() - y.len()).map(|b| match b.kind { BlockKind::Heading { level, .. } => Some(level), _ => None }).collect();
     let mut k = 0;
     let mut gone = x[0] - y[0];
     for b in blocks {
         if empty(b) { if gone > 0 { gone -= 1; continue } } else { k += 1; gone = x[k] - y[k]; }
-        out.push(b.clone());
+        let mut b = b.clone();
+        if !empty(&b) && let (BlockKind::Heading { level, .. }, Some(to)) = (&mut b.kind, levels[k - 1]) { *level = to }
+        out.push(b);
     }
     Some(out)
 }

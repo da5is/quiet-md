@@ -395,7 +395,7 @@ fn path_prints_the_file_and_takes_it_back() {
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "routes", "path", "check", "vault", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "lock", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "routes", "path", "check", "vault", "lint", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "lock", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }

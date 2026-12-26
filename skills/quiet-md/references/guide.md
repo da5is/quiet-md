@@ -63,6 +63,7 @@ quiet routes PAGE                              in an Obsidian vault: the section
 quiet path DOC|FOLDER [--relative]             the file or folder on disk (what Quiet's 复制路径 copies); every command takes it back as DOC
 quiet check                                    unreadable files, broken links, empty pages, unused assets
 quiet vault check [PATH]                       an Obsidian vault read through: conflict copies, ambiguous links, notes that can't be read or kept as they are; exits 1 on a problem, changes nothing
+quiet lint PAGE [--check|--diff|--apply] [--levels]   what an Obsidian vault's Linter would change in one note, as a diff; --apply writes it; the note reads the same after; ask the user first, one page at a time
 
 quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B | --csv TEXT|-]
 quiet mkdir NAME [--in FOLDER]
