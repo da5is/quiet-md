@@ -5,6 +5,7 @@
 #[path = "multi.rs"]
 mod multi;
 
+use super::attach::Given;
 use super::core::{self, Core, Pos, Selection, TITLE};
 use super::keymap as k;
 use super::menus::{self, SlashKind};
@@ -447,6 +448,8 @@ pub struct Editor {
     pub embedded: bool,
     /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
     pub(super) flow: Option<super::topic::Flow>,
+    /// Files put in this page, when it is a vault's (attach.rs).
+    pub(super) attach: super::attach::AttachUi,
     /// A page not on disk yet (`Workspace::make_draft`).
     pub draft: Option<Draft>,
     /// Its vault shows no name above a note's text (`VaultProfile::inline_title`).
@@ -885,6 +888,7 @@ impl Editor {
             embeds: Default::default(),
             embedded: false,
             flow: None,
+            attach: Default::default(),
             draft: None,
             title_off: false,
             filed: None,
@@ -1292,7 +1296,7 @@ impl Editor {
         let (grid, with_text) = (self.slash_grid(), self.slash_grid_text());
         let ranked: Vec<usize> =
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
-                .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
+                .filter(|i| self.takes_kind(menus::SLASH_ITEMS[*i].kind))
                 .collect();
         let mut groups: Vec<usize> = vec![];
         for i in &ranked {
@@ -1306,6 +1310,9 @@ impl Editor {
             .flat_map(|g| ranked.iter().copied().filter(move |i| menus::SLASH_ITEMS[*i].group == *g))
             .collect()
     }
+
+    /// Whether the insert menus have `kind` here: in a Markdown file what it can hold, files too in a vault's.
+    fn takes_kind(&self, kind: SlashKind) -> bool { !self.markdown || menus::markdown_ok(kind) || kind == SlashKind::File && self.in_vault() }
 
     /// The insert menus tiled (编辑 › 插入菜单样式 › 平铺): the "/" menu with nothing typed after
     /// "/", or the "+" panel (the "+" left of a block, 在下方添加), when the pane had room for three
@@ -1331,7 +1338,7 @@ impl Editor {
         menus::TILES.iter()
             .map(|g| (g.title, g.kinds.iter().copied()
                 .filter(|k| *k != SlashKind::Text || with_text)
-                .filter(|k| !self.markdown || menus::markdown_ok(*k))
+                .filter(|k| self.takes_kind(*k))
                 .map(menus::item_of).collect::<Vec<_>>()))
             .filter(|(_, g)| !g.is_empty())
             .collect()
@@ -1568,7 +1575,7 @@ impl Editor {
     ) {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
-        if self.markdown && !menus::markdown_ok(kind) { return; }
+        if !self.takes_kind(kind) { return; }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -1733,6 +1740,7 @@ impl Editor {
 
     /// Picked pictures: one alone after the caret's block; several as a small gallery (#603), one undo step.
     fn insert_image_files(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.attachments(cx) { return self.attach(to, paths.iter().cloned().map(Given::File).collect(), None, window, cx) }
         if paths.len() < 2 {
             for p in paths { self.insert_image_file(p, window, cx) }
             return;
@@ -3076,9 +3084,15 @@ impl Editor {
         } else if let Some(mut b) = internal {
             // what another page keeps beside it comes with copies of its own (store/doc_assets.rs)
             self.adopt_pasted_files(&mut b, cx);
+            if self.in_vault() { crate::markdown::wiki_file_embeds(&mut b); }
             self.core.paste_blocks(b);
         } else if let Some(svg) = text.as_deref().filter(|t| rich_target && super::image::is_svg_text(t)) {
             // SVG code (ChatGPT's 复制 on an SVG block): the picture it draws (#648); ⌘⇧V keeps the code.
+            if let Some(to) = self.attachments(cx) {
+                if over_blocks { self.core.end_group(); }
+                self.slash = None;
+                return match crate::pictures::svg_to_png(svg.trim().as_bytes()) { Ok(png) => self.attach(to, vec![Given::Picture(png, "png")], None, window, cx), Err(msg) => self.toast(msg, cx) }
+            }
             match super::image::image_block_from(&dir, svg.trim().as_bytes(), "svg") {
                 Ok(mut b) => { self.size_new_image(&mut b); self.core.paste_blocks(vec![b, Block::text("")]) }
                 Err(msg) => self.toast(msg, cx),
@@ -3096,6 +3110,13 @@ impl Editor {
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
         } else if let Some(images) = image.filter(|_| rich_target && !originals) {
+            if let Some(to) = self.attachments(cx) {
+                let mut given = vec![];
+                for img in images { match super::image::clipboard_image_data(img) { Ok((bytes, ext)) => given.push(Given::Picture(bytes.into_owned(), ext)), Err(msg) => self.toast(msg, cx) } }
+                if over_blocks { self.core.end_group(); }
+                self.slash = None;
+                return self.attach(to, given, None, window, cx)
+            }
             let mut blocks = Vec::new();
             for img in images {
                 match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&dir, &bytes, ext)) {
@@ -3126,6 +3147,11 @@ impl Editor {
                 }).filter(|paths| !paths.is_empty())
             };
             if let Some(files) = files {
+                if let Some(to) = self.attachments(cx) {
+                    if over_blocks { self.core.end_group(); }
+                    self.slash = None;
+                    return self.attach(to, files.into_iter().map(Given::File).collect(), None, window, cx)
+                }
                 let mut blocks = Vec::new();
                 for file in files {
                     match super::image::image_block_from_file_in(&dir, &file) {
@@ -3611,6 +3637,8 @@ impl Editor {
             self.link_press(pos);
         } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
             self.tag_press(tag);
+        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some(name) = self.file_under(ev.position) {
+            self.file_press(&name);
         }
         self.core.clear_block_sel();
         self.goal_x = None;

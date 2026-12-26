@@ -468,6 +468,7 @@ impl R<'_> {
         let bm = core.in_block_mode() || self.ghost;
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
+        spec.files = self.ed.in_vault();
         // Vim's Visual covers the character under the caret, and the caret stays shown in it.
         let visual = !bm && self.ed.vim_in_visual();
         let selection = if bm { None } else if visual { self.ed.vim_visual_range_in(id, self.units()) } else if sel.is_collapsed() { None }
@@ -1036,6 +1037,7 @@ impl R<'_> {
             shift: Point::default(),
             caption_math: false,
             ellipsis: false,
+            files: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -2159,6 +2161,7 @@ impl Editor {
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
+        self.sync_attach(cx);
         self.sync_embeds(window, cx);
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
@@ -3074,6 +3077,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             shift: Point::default(),
             caption_math: false,
             ellipsis: false,
+            files: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {

@@ -2218,6 +2218,8 @@ impl Editor {
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
     /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
     pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        // A vault's page: any file, where the vault keeps them (attach.rs).
+        if let Some(to) = self.attachments(cx) { return self.attach(to, paths.iter().cloned().map(super::attach::Given::File).collect(), target, window, cx) }
         let dir = self.files_dir(cx);
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();

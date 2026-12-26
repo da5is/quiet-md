@@ -318,8 +318,8 @@ impl Workspace {
                     crate::design::focus::focusable(div().id(("link-file", i)).w_full().px(px(10.)).py(px(8.)).rounded(px(6.)).cursor_control()
                         .hover(|s| s.bg(crate::design::color::muted())).child(crate::design::ui_text::ui_para(label)), 6.)
                         .on_click(cx.listener(move |w, _, window, cx| {
-                            if let Some(Confirm::ChooseLink { paths, anchor, how, .. }) = w.confirm.take() {
-                                if let Some(path) = paths.get(i) { w.open_local_path(path, &anchor, how, window, cx); }
+                            if let Some(Confirm::ChooseLink { paths, anchor, how, own, .. }) = w.confirm.take() {
+                                if let Some(path) = paths.get(i).filter(|_| own) { w.open_in_its_app(path, cx); } else if let Some(path) = paths.get(i) { w.open_local_path(path, &anchor, how, window, cx); }
                                 cx.notify();
                             }
                         }))

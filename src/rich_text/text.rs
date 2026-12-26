@@ -329,6 +329,8 @@ pub struct TextSpec {
     /// Unwrapped lines too long for the box are cut short of its right edge with an ellipsis
     /// (a table column whose 自动换行 is off).
     pub ellipsis: bool,
+    /// An `![[file.docx]]` among the words is in the link colour: a click opens the file (a page of a vault).
+    pub files: bool,
 }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
@@ -364,6 +366,7 @@ impl TextSpec {
             shift: Point::default(),
             caption_math: false,
             ellipsis: false,
+            files: false,
         }
     }
 }
@@ -884,7 +887,7 @@ pub fn build_runs(
     let ascii = text.text.is_ascii();
     let chinese_quotes = if !ascii && text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     // `#标签` in the link colour (a click searches for it); in page text, not code or a field
-    let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).collect() };
+    let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).chain(spec.files.then(|| fdl_core::props::file_spans(&text.text)).into_iter().flatten().map(|(r, _)| r)).collect() };
     // Both the text runs and their cuts advance in byte order. Keep the
     // first live token, including across cuts inside a string or comment.
     let mut tokens = highlight.map_or(&[][..], Vec::as_slice);

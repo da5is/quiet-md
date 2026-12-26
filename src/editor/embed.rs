@@ -81,6 +81,8 @@ impl Editor {
         let mut blocks: Vec<(BlockId, FileView, Block)> = vec![];
         self.core.doc.for_each_block(|b| if let BlockKind::Embed { view, .. } = &b.kind { blocks.push((b.id, *view, b.clone())) });
         if blocks.is_empty() && self.embeds.previews.is_empty() { return }
+        // (a file's card finds its file itself: attach.rs)
+        blocks.retain(|(_, _, b)| b.file_embed().is_none());
         // `![[name]]`: the page Obsidian would show, found once
         let names: Vec<String> = blocks.iter().filter_map(|(_, _, b)| match b.embed_target() { Some(EmbedTarget::Wiki(n)) => Some(n.to_string()), _ => None }).filter(|n| !self.embeds.wiki.contains_key(n)).collect();
         if !names.is_empty() && let Some(store) = store(cx) {
@@ -227,6 +229,7 @@ fn retire(p: Preview, cx: &mut App) {
 
 impl R<'_> {
     pub(super) fn embed_block(&self, b: &Block, view: FileView, height: Option<f32>, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        if let Some(name) = b.file_embed() { return self.file_chip(b, name, env, cx) }
         let ed = self.ed;
         let id = b.id;
         let doc = ed.embed_doc(b);

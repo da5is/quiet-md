@@ -640,13 +640,16 @@ impl Editor {
     /// A plain press on a `#标签`: the release searches for it, as a tag chip in 属性 does.
     pub(super) fn tag_press(&mut self, tag: String) { self.link_ui.click = Some(format!("{TAG_CLICK}{tag}")); }
 
+    /// The same on an `![[file]]` among words: the release opens the file in its own app.
+    pub(super) fn file_press(&mut self, name: &str) { self.link_ui.click = Some(format!("{}{name}", super::attach::FILE)); }
+
     pub(super) fn link_release(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.link_ui.click.take()
             && self.core.sel.is_collapsed()
         {
             if let Some(tag) = url.strip_prefix(TAG_CLICK) {
                 cx.emit(super::view::EditorEvent::Search(format!("tag:{tag}")));
-            } else if url.starts_with('#') && self.flow.is_some() {
+            } else if url.starts_with('#') && self.flow.is_some() || url.starts_with(super::attach::FILE) {
                 // (a heading of the page the section is in)
                 cx.emit(super::view::EditorEvent::OpenRelative(url, self.link_ui.click_in));
             } else if url.starts_with('#') {

@@ -400,7 +400,7 @@ pub enum Confirm {
     AddFolder(Vec<(std::path::PathBuf, fdl_core::shown::Survey)>),
     /// A link to a file that would run a program (`local_files::runs_program`): 运行 / 在访达中显示 / 取消.
     RunFile(std::path::PathBuf),
-    ChooseLink { vault: std::path::PathBuf, paths: Vec<std::path::PathBuf>, anchor: String, how: crate::shell::OpenIn },
+    ChooseLink { vault: std::path::PathBuf, paths: Vec<std::path::PathBuf>, anchor: String, how: crate::shell::OpenIn, own: bool },
     /// Another app's link (`external_link`), its scheme not allowed yet: 打开, with 始终允许.
     OpenApp { url: String, scheme: String, always: bool },
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.

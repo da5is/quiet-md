@@ -1,4 +1,5 @@
 mod agent_note;
+pub(crate) mod attach;
 mod board;
 mod datatable;
 mod button;
