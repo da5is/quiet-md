@@ -79,9 +79,9 @@ impl Filed {
         let from = at.from as usize;
         let next = self.next.find(doc.blocks.get(from..).unwrap_or_default()).map(|i| (from + i) as u32);
         // (hidden by a comment that starts in the section, it still ends it here)
-        if self.split { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
+        if self.split || self.next == Next::Other { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
         Ok(at)
     }
 }
 fn is_heading(b: &Block, h: &(u8, String)) -> bool { matches!(b.kind, BlockKind::Heading { level, .. } if level == h.0) && b.text.text.trim() == h.1 }
-fn heading(b: &Block) -> Option<(u8, String)> { if let BlockKind::Heading { level, .. } = b.kind { Some((level, b.text.text.trim().to_string())) } else { None } }
+pub(crate) fn heading(b: &Block) -> Option<(u8, String)> { if let BlockKind::Heading { level, .. } = b.kind { Some((level, b.text.text.trim().to_string())) } else { None } }

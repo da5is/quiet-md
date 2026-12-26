@@ -10,7 +10,7 @@
 
 use super::core::{Core, EditKind, Pos, Selection, Snapshot, TITLE, Unit};
 use crate::model::{Block, BlockId, BlockKind, Document, each_block};
-use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope}};
+use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope, heading}};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -441,7 +441,8 @@ impl Core {
         // Longer here than the rules say while a heading typed in it waits for the caret to leave: as far as what followed it.
         let split = self.doc.blocks.iter().any(|b| w.ends(b));
         let after = &w.whole.blocks[(w.at.to as usize + w.hidden).min(w.whole.blocks.len())..];
-        let by_id = after.first().and_then(|n| (from..whole.blocks.len()).find(|&k| whole.blocks[k].id == n.id));
+        // (made a line of text in another view, it ends nothing any more)
+        let by_id = after.first().and_then(|n| (from..whole.blocks.len()).find(|&k| whole.blocks[k].id == n.id)).filter(|&k| heading(&whole.blocks[k]).is_some());
         let stop = by_id.or_else(|| Next::after(&self.scope_all(), after).find(&whole.blocks[from..]).ok().map(|k| from + k));
         let end = match stop {
             Some(k) if split => k,
@@ -452,7 +453,7 @@ impl Core {
         // A heading typed in another view ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
         let end = if w.typed && !split {
             let mine = ids(&self.scope_all());
-            (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| k + 1)
+            (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| stop.unwrap_or(k + 1))
         } else { end };
         let hidden = w.hidden.min(end - from);
         let to = end - hidden;

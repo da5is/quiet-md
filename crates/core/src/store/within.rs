@@ -95,11 +95,11 @@ impl Store {
         let tab = whole.filter(|_| outside).zip(was.as_ref()).and_then(|(whole, was)| merged_with(whole, &there, was, of));
         let laid = loop {
             // One in another goes with it: the two are one page's.
-            let places: Vec<Option<Place>> = of.iter().zip(&not).map(|(s, n)| if n.is_none() { s.filed.place(&there).ok() } else { None }).collect();
+            let places: Vec<Option<Place>> = of.iter().zip(&not).map(|(s, n)| if n.is_none() { Some(span(s, &s.filed.place(&there).ok()?)) } else { None }).collect();
             // Two of what is not in the page of the others, or one and one of theirs, are two texts of one place: one at a time.
-            let over = |a: usize, b: usize| places[a].as_ref().zip(places[b].as_ref()).is_some_and(|(p, q)| holds(p, q) || holds(q, p));
+            let over = |a: usize, b: usize| places[a].as_ref().zip(places[b].as_ref()).is_some_and(|(p, q)| starts_in(p, q) || starts_in(q, p));
             if let Some(i) = (0..of.len()).find(|&i| of[i].base.is_some() && (0..of.len()).any(|j| j != i && over(i, j) && (of[j].base.is_none() || j < i))) { not[i] = Some(NotWithin::Reaches); continue }
-            let tops: Vec<usize> = (0..of.len()).filter(|&i| places[i].as_ref().is_some_and(|p| !places.iter().enumerate().any(|(j, o)| j != i && o.as_ref().is_some_and(|o| holds(o, p) && (!holds(p, o) || j < i))))).collect();
+            let tops: Vec<usize> = (0..of.len()).filter(|&i| places[i].as_ref().is_some_and(|p| !places.iter().enumerate().any(|(j, o)| j != i && o.as_ref().is_some_and(|o| starts_in(o, p) && (!starts_in(p, o) || j < i))))).collect();
             if tops.is_empty() { return Ok(done(None, not, vec![])) }
             let inner: Vec<usize> = (0..of.len()).filter(|i| not[*i].is_none() && !tops.contains(i)).collect();
             let page = Page { id, disk: &disk, there: &there, was: was.as_ref(), tab: tab.as_ref() };
@@ -156,35 +156,33 @@ impl Store {
         let onto = tab.unwrap_or(there);
         let alone = (which.len() == 1).then(|| which[0]);
         let mut at: Vec<(usize, Place)> = vec![];
-        for &i in which { at.push((i, of[i].filed.place(there).map_err(|e| (Some(i), NotWithin::Lost(e)))?)); }
+        for &i in which { at.push((i, all_of(there, of, i, inner).map_err(|(i, e)| (Some(i), e))?.0)); }
         let places: Vec<_> = at.iter().map(|(i, p)| (&p.up[..], p.from..p.to, of[*i].filed.key.part != Part::Item)).collect();
         let mut lines = crate::markdown::lines_of_all(disk, there, &places).ok_or((alone, NotWithin::Reaches))?;
-        if tab.is_some() { for (i, p) in &mut at { *p = place_in(onto, &of[*i]).map_err(|e| (Some(*i), NotWithin::Lost(e)))?; } }
+        if tab.is_some() { for (i, p) in &mut at { *p = all_of(onto, of, *i, inner).map_err(|(i, e)| (Some(i), e))?.0; } }
+        // (the view of all of it may have one where another is by now)
+        if let Some((i, _)) = at.iter().find(|(i, p)| at.iter().any(|(j, q)| j != i && { let (p, q) = (span(&of[*i], p), span(&of[*j], q)); starts_in(&p, &q) || starts_in(&q, &p) } && (of[*i].base.is_some(), *i) > (of[*j].base.is_some(), *j))) { return Err((Some(*i), NotWithin::Reaches)) }
         // From the page's end, so that the places before stay where they are.
         at.sort_by(|a, b| order(&b.1).cmp(&order(&a.1)));
         let (mut doc, mut regions, mut now, mut merged) = (onto.clone(), found, vec![], vec![None; of.len()]);
         for (i, p) in &at {
             let (s, theirs, from_here) = (&of[*i], p.blocks(onto).unwrap_or_default(), regions.len());
-            let base = match (&s.base, was) { (Some(b), _) => Some(b.clone()), (None, Some(w)) => Some(s.filed.place(w).ok().and_then(|p| Some(p.blocks(w)?.to_vec())).unwrap_or_else(|| s.filed.was.to_vec())), _ => None };
+            let base = match (&s.base, was) { (Some(b), _) => Some(b.clone()), (None, Some(w)) => Some(all_of(w, of, *i, inner).ok().and_then(|(p, _)| Some(p.blocks(w)?.to_vec())).unwrap_or_else(|| s.filed.was.to_vec())), _ => None };
+            let mine = all_of(onto, of, *i, inner).map_err(|(i, e)| (Some(i), e))?.1;
             let blocks = match base {
                 Some(b) if !alike(&b, theirs) => {
                     let page = |b: &[Block]| Document { blocks: b.to_vec(), comments: onto.comments.clone(), ..Default::default() };
-                    let (all, more) = match merge3(&page(&b), &page(&s.now), &page(theirs)) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) };
+                    let (all, more) = match merge3(&page(&b), &page(&mine), &page(theirs)) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) };
                     regions.extend(more.into_iter().map(|c| in_page(c, p)));
                     // (a document is never empty, a section may be)
-                    let blocks = if (s.now.is_empty() || theirs.is_empty()) && matches!(&all.blocks[..], [b] if b.kind == crate::model::BlockKind::Text && b.text.is_empty()) { vec![] } else { all.blocks };
+                    let blocks = if (mine.is_empty() || theirs.is_empty()) && matches!(&all.blocks[..], [b] if b.kind == crate::model::BlockKind::Text && b.text.is_empty()) { vec![] } else { all.blocks };
                     merged[*i] = Some(blocks.clone());
                     blocks
                 }
-                _ => s.now.clone(),
+                _ => mine,
             };
             if s.filed.key.part == Part::Item && blocks.len() != 1 { return Err((Some(*i), NotWithin::Reaches)) }
             let mut blocks = blocks;
-            // One in it has the same, but for what is after a heading typed there: that ended this one, which has it no more.
-            for &j in inner {
-                let q = place_in(onto, &of[j]).map_err(|e| (Some(j), NotWithin::Lost(e)))?;
-                if holds(p, &q) && !take_in(&mut blocks, s, &of[j]) { return Err((Some(j), NotWithin::Reaches)) }
-            }
             let mut list = &mut doc.blocks;
             for &u in &p.up { list = &mut list[u as usize].children; }
             if s.filed.key.part == Part::Item { blocks[0].id = s.head } else { list[p.from as usize - 1].id = s.head }
@@ -241,12 +239,12 @@ fn place_in(doc: &Document, s: &Scope) -> std::result::Result<Place, Found> {
 fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope]) -> Option<(Document, Vec<Conflict>)> {
     let mut own = was.clone();
     // (those not in its page left out)
-    let mut typed: Vec<(Place, &Scope)> = of.iter().filter(|s| s.base.is_none()).filter_map(|s| Some((s.filed.place(was).ok()?, s))).collect();
-    typed.sort_by(|a, b| order(&b.0).cmp(&order(&a.0)));
-    for (k, (p, s)) in typed.iter().enumerate() {
-        if typed.iter().enumerate().any(|(l, (o, _))| l != k && holds(o, p) && (!holds(p, o) || l < k)) { continue }
-        let mut now = s.now.clone();
-        for (q, o) in &typed { if holds(p, q) { take_in(&mut now, s, o); } }
+    let mut typed: Vec<(usize, Place)> = (0..of.len()).filter(|&i| of[i].base.is_none()).filter_map(|i| Some((i, of[i].filed.place(was).ok()?))).collect();
+    typed.sort_by(|a, b| order(&b.1).cmp(&order(&a.1)));
+    let all: Vec<usize> = typed.iter().map(|t| t.0).collect();
+    for (i, p) in &typed {
+        if { let at = |i: usize, p: &Place| span(&of[i], p); typed.iter().any(|(j, o)| j != i && starts_in(&at(*j, o), &at(*i, p)) && (!starts_in(&at(*i, p), &at(*j, o)) || j < i)) } { continue }
+        let Ok((p, now)) = all_of(was, of, *i, &all) else { continue };
         let mut list = &mut own.blocks;
         for &u in &p.up { list = &mut list[u as usize].children; }
         list.splice(p.from as usize..p.to as usize, now);
@@ -258,8 +256,27 @@ fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope])
     Some(match merge3(&bare(&own), &bare(whole), there) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) })
 }
 
-/// Whether `b` is in `a`, or the same. (A section's place is what is under its heading.)
-fn holds(a: &Place, b: &Place) -> bool { a == b || a.from < a.to && a.holds(b) }
+/// Scope `i` of `of` with those of `inner` that start in it, which are of the same page: where they are in `doc`, and what they are to be.
+/// Not all of one is in the other where a heading was typed in it: that ends the one around it, which has what comes after no more.
+fn all_of(doc: &Document, of: &[Scope], i: usize, inner: &[usize]) -> std::result::Result<(Place, Vec<Block>), (usize, NotWithin)> {
+    let place = |i: usize| place_in(doc, &of[i]).map_err(|e| (i, NotWithin::Lost(e)));
+    let (mut p, mut now) = (place(i)?, of[i].now.clone());
+    if of[i].base.is_some() { return Ok((p, now)) }
+    let mut inside = vec![];
+    for &j in inner.iter().filter(|&&j| j != i && of[j].base.is_none()) { inside.push((place(j)?, j)); }
+    inside.sort_by_key(|x| order(&x.0));
+    for (q, j) in inside {
+        if !starts_in(&span(&of[i], &p), &span(&of[j], &q)) { continue }
+        if !take_in(&mut now, &of[i], &of[j]) { return Err((j, NotWithin::Reaches)) }
+        if q.up == p.up { p.to = p.to.max(q.to); }
+    }
+    Ok((p, now))
+}
+
+/// `p`, where scope `s` is, with its heading.
+fn span(s: &Scope, p: &Place) -> Place { Place { from: p.from - u32::from(s.filed.key.part != Part::Item), ..p.clone() } }
+/// Whether what is at `b` starts in what is at `a`, or is the same (both as `span` gives them).
+fn starts_in(a: &Place, b: &Place) -> bool { if a.up == b.up { (a.from..a.to).contains(&b.from) } else { a.holds(b) } }
 /// `inner`, a scope in `outer` or the same one, in `blocks`, which are to be `outer`'s: the two are one page's, so all it can have that is not
 /// there is at its end. False: it is not there.
 fn take_in(blocks: &mut Vec<Block>, outer: &Scope, inner: &Scope) -> bool {

@@ -236,6 +236,8 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         scopes.extend(gone.and_then(|c| c.scope_save()));
         if scopes.is_empty() { return end(refused, None) }
         let whole = all.first().map(|e| e.read(cx).core.whole().into_owned());
+        // What the file had, where a view of all of the page may have something else in the place of one that is not in its page.
+        let had = if whole.is_some() && scopes.iter().any(|s| s.base.is_some()) { store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() } else { None };
         let saved = store.with(Some(id), |s| s.save_scopes(id, &scopes, whole.as_ref()))?;
         let mut not = saved.not;
         let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
@@ -247,12 +249,21 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         for (e, why, _) in there { if let crate::store::NotWithin::Lost(found) = why { e.update(cx, |e, cx| { e.core.scope_kept(); e.core.lose_scope(found, None); e.follow_lost(cx); cx.notify(); }); } }
         set_out(id, out, left, stamp, &all, cx);
         let Some(meta) = saved.meta else { if any { continue } return end(refused, None) };
-        let (mut back, mut ours) = (vec![], vec![]);
-        for (i, e) in views.iter().enumerate().filter(|(i, _)| not[*i].is_none()) {
-            let was_apart = !e.read(cx).core.in_step();
+        let mut ours = vec![];
+        // (those not in the others' page after the rest, each given to them before the next is one of them)
+        let mut done: Vec<(usize, bool)> = (0..views.len()).filter(|&i| not[i].is_none()).map(|i| (i, !views[i].read(cx).core.in_step())).collect();
+        done.sort_by_key(|d| d.1);
+        for (i, was_apart) in done {
+            let e = &views[i];
             let merged = saved.merged.get(i).cloned().flatten();
             // (its page may be an old one: what was not saved did not hold up the others')
             let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
+            // (typed there in the same place: that is in no other view, nor in the file)
+            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed() && let Ok(p) = f.place(had) {
+                let other = f.place(page).ok().and_then(|q| Some(q.blocks(page)?.to_vec())).unwrap_or_default();
+                let mine = p.blocks(had).unwrap_or_default();
+                if other.len() != mine.len() || !other.iter().zip(mine).all(|(a, b)| fdl_core::model::same_but_ids(a, b)) { let page = page.clone(); if let Err(e) = keep(id, &page, cx) { log::error!("恢复副本 {id}: {e:#}"); } }
+            }
             if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
             e.update(cx, |e, cx| {
                 e.held = None;
@@ -260,7 +271,7 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
                 e.modified = meta.modified;
                 cx.notify();
             });
-            if was_apart { back.push(e.clone()); }
+            if was_apart { let page = e.read(cx).core.whole_shared(); give(id, page, &all, cx); }
             ours.push(e.read(cx).core.clone());
         }
         // The others that show what was saved now find it as the file has it.
@@ -270,7 +281,6 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             let rest: Vec<_> = rest.into_iter().filter(|e| { let c = &e.read(cx).core; ours.iter().any(|o| o.scope_holds(c) || c.scope_holds(o)) }).collect();
             if !rest.is_empty() && let Some(file) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() { for e in rest { e.update(cx, |e, _| { e.core.filed_in(&file); }); } }
         }
-        for e in back { let page = e.read(cx).core.whole_shared(); give(id, page, &all, cx); }
         return end(refused, Some(meta))
     }
     end(refused, None)
