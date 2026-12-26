@@ -329,7 +329,7 @@ pub struct Store {
     /// The files of each Obsidian vault here, as `list` last found them, and the index of what
     /// their pages' links mean (`topic`).
     vault_files: Option<std::sync::Arc<Vec<vault_links::VaultFiles>>>,
-    links: vault_links::Links,
+    links: vault_links::SharedLinks,
     /// `.xml` and `.sqlite` files looked inside (`shown::ours`) this session, by path:
     /// ours (`None`), or not as the file was then (its time and size).
     checked: HashMap<String, Option<(web_time::SystemTime, u64)>>,
@@ -714,8 +714,10 @@ mod reid;
 mod guide_import;
 mod doc_assets;
 mod vault_links;
+mod topics;
 pub mod vault_check;
-pub use vault_links::PageLinks;
+pub use vault_links::{LinksJob, PageLinks};
+pub use topics::{Section, SectionsJob, Want};
 mod lock;
 pub use lock::{Locked, LockedBy};
 pub use across::Place;

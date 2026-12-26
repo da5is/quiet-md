@@ -51,6 +51,7 @@ pub mod recovery;
 pub mod library_files;
 pub mod links;
 pub mod link_index;
+pub mod topic_list;
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror;
 pub mod order_key;

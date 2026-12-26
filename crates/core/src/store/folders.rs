@@ -5,9 +5,18 @@ impl Store {
     /// It takes the parsed documents along, so its `list` reads only files that changed (still being
     /// read at launch: the reading goes along, `Deferred::hand_over`).
     pub fn tree_writer(&self) -> Self {
-        Self { file_changes: vec![], top_dir: self.top_dir.clone(), index: self.index.clone(), foreign: self.foreign.clone(), trash: self.trash.clone(), flat: self.flat,
-            loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: self.parsed.hand_over(), vault_files: None, links: Default::default(), checked: self.checked.clone(), inodes: self.inodes.clone(), inodes_due: Default::default(), writes: Default::default(), warnings: vec![], migrated: None, batch: Default::default(), view: Default::default(),
-            v5: self.v5, me: self.me.clone(), clock: self.clock.clone(), seen: self.seen.clone(), merged: self.merged.clone(), key: self.key.clone(), place_by_hand: self.place_by_hand, v6: self.v6, seen_trash: self.seen_trash.clone(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: self.shrunk_ok.clone(), aside: Default::default(), runs: Default::default(), swept: self.swept.clone(), tools: self.tools, marks: Default::default() , here: self.here.clone() , clean_due: None, v4_stars: self.v4_stars.clone() }
+        let mut w = self.bare();
+        (w.index, w.foreign, w.trash, w.parsed) = (self.index.clone(), self.foreign.clone(), self.trash.clone(), self.parsed.hand_over());
+        (w.checked, w.inodes, w.clock, w.seen, w.merged) = (self.checked.clone(), self.inodes.clone(), self.clock.clone(), self.seen.clone(), self.merged.clone());
+        (w.seen_trash, w.shrunk_ok, w.swept, w.here, w.v4_stars) = (self.seen_trash.clone(), self.shrunk_ok.clone(), self.swept.clone(), self.here.clone(), self.v4_stars.clone());
+        w
+    }
+
+    /// A handle on this library that knows of no page: `tree_writer` and `sections_job` say which.
+    pub(super) fn bare(&self) -> Self {
+        Self { file_changes: vec![], top_dir: self.top_dir.clone(), index: Default::default(), foreign: Default::default(), trash: Default::default(), flat: self.flat,
+            loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), vault_files: None, links: Default::default(), checked: Default::default(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), warnings: vec![], migrated: None, batch: Default::default(), view: Default::default(),
+            v5: self.v5, me: self.me.clone(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: self.key.clone(), place_by_hand: self.place_by_hand, v6: self.v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_seen: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), shrunk: Default::default(), shrunk_ok: Default::default(), aside: Default::default(), runs: Default::default(), swept: Default::default(), tools: self.tools, marks: Default::default(), here: Default::default(), clean_due: None, v4_stars: Default::default() }
     }
 
     pub fn take_warnings(&mut self) -> Vec<String> { std::mem::take(&mut self.warnings) }

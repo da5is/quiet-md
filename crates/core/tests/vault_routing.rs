@@ -229,6 +229,10 @@ fn five_thousand_notes_are_indexed() {
     let t = std::time::Instant::now();
     s.topic(&topic).unwrap();
     took("asked again", t);
+    let t = std::time::Instant::now();
+    let job = s.links_job(&topic).unwrap();
+    took("made ready to ask on another thread", t);
+    job.run().unwrap();
     let page = id_of(&list, &at(2500));
     let mut doc = s.load_for_edit(&page, false).unwrap();
     doc.blocks.extend(fdl_core::markdown::parse_file("## [[Topic 7]]\n\nNew.\n", "", None).blocks);
@@ -251,4 +255,82 @@ fn five_thousand_notes_are_indexed() {
     let t = std::time::Instant::now();
     assert_eq!(s.topic(&topic).unwrap().topic, then);
     took("index built from it, asked", t);
+}
+
+/// The page an ambiguous link was said to mean, and how a topic is listed: kept on this computer by
+/// the pages' ids, through a rename and another launch, with the vault as it was.
+#[test]
+fn what_a_link_was_said_to_mean_is_remembered() {
+    use fdl_core::topic_list::{Filter, Order, View, What};
+    let dir = vault("choices");
+    std::fs::write(dir.join("pages/Asks.md"), "## [[Same]]\n\nWhich?\n").unwrap();
+    std::fs::write(dir.join("pages/Too.md"), "## [[Same]]\n\nHere too.\n").unwrap();
+    let before = tree(&dir);
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    let list = s.list();
+    let (a, b, asks) = (id_of(&list, "topics/Same.md"), id_of(&list, "pages/Same.md"), id_of(&list, "pages/Asks.md"));
+    let of = |s: &mut Store, id: &str| s.topic(id).unwrap().topic.routed.iter().map(|c| (c.source.clone(), c.ambiguous.len(), c.chosen.len())).collect::<Vec<_>>();
+    let both = [("pages/Asks.md".to_string(), 2, 0), ("pages/Too.md".to_string(), 2, 0)];
+    assert!(of(&mut s, &a) == both && of(&mut s, &b) == both);
+    s.choose_link(&asks, "Same", Some(&a)).unwrap();
+    // For that page's link only.
+    let after = |s: &mut Store| assert_eq!((of(s, &a), of(s, &b)), (vec![("pages/Asks.md".into(), 0, 2), both[1].clone()], vec![both[1].clone()]));
+    after(&mut s);
+    let v = View { order: Order::Strongest, filters: vec![Filter { what: What::Daily, not: true }], ..Default::default() };
+    s.set_topic_view(&a, &v).unwrap();
+    drop(s);
+    assert!(before == tree(&dir));
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    s.list();
+    after(&mut s);
+    assert_eq!((s.topic_view(&a), s.topic_view(&b)), (v, View::default()));
+    s.choose_link(&asks, "same", None).unwrap();
+    s.set_topic_view(&a, &View::default()).unwrap();
+    assert!(of(&mut s, &a) == both && of(&mut s, &b) == both);
+    s.choose_link(&asks, "Same", Some(&b)).unwrap();
+    s.rename(&b, "Other").unwrap();
+    assert_eq!(of(&mut s, &b).len(), 2, "both links follow the renamed page's name");
+    assert!(before.iter().filter(|(p, _)| p.starts_with("topics/")).all(|(p, v)| tree(&dir).get(p) == Some(v)));
+}
+
+/// A topic's sections as their pages have them, read on another thread; and an answer asked for
+/// before the last save doesn't put the index back.
+#[test]
+fn a_topics_sections_are_read_elsewhere() {
+    use fdl_core::store::Want;
+    let dir = vault("sections");
+    std::fs::write(dir.join("pages/Shows.md"), "## [[Alpha]]\n\n![[Plan]]\n\n![[twin.png]]\n\n- one\n    - two\n").unwrap();
+    let before = tree(&dir);
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+    let list = s.list();
+    let (alpha, page) = (id_of(&list, "topics/Alpha.md"), id_of(&list, "pages/Shows.md"));
+    let t = s.topic(&alpha).unwrap();
+    let mut wants: Vec<Want> = vec![];
+    for c in &t.topic.routed {
+        let id = &t.ids[&c.source];
+        match wants.iter_mut().find(|w| w.page == *id) { Some(w) => w.keys.push(c.route.scope.clone()), None => wants.push(Want { page: id.clone(), keys: vec![c.route.scope.clone()] }) }
+    }
+    let job = s.sections_job(wants.clone());
+    let got = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(got.iter().flatten().all(Option::is_some) && got.iter().flatten().count() == 16);
+    let shows = got[wants.iter().position(|w| w.page == page).unwrap()][0].as_ref().unwrap();
+    assert_eq!((shows.blocks.len(), &*shows.text), (4, "alpha\n![[plan]]\none\ntwo"));
+    assert_eq!(shows.embeds["Plan"].as_deref(), Some(id_of(&list, "pages/Plan.md").as_str()));
+    assert!(matches!(&shows.blocks[2].kind, fdl_core::model::BlockKind::Image { src, .. } if src.ends_with("twin.png")));
+    assert!(before == tree(&dir));
+    // Changed since: not guessed at. A page that is gone: none of it.
+    std::fs::write(dir.join("pages/Shows.md"), "## [[Alpha]] now\n").unwrap();
+    std::fs::remove_file(dir.join("dailynotes/2026-01/2026-01-07.md")).unwrap();
+    let got = s.sections_job(wants.clone()).run();
+    let at = |rel: &str| &got[wants.iter().position(|w| w.page == id_of(&list, rel)).unwrap()];
+    assert!(at("pages/Shows.md")[0].is_none() && at("dailynotes/2026-01/2026-01-07.md").iter().all(Option::is_none));
+    // Asked before a save and run after an answer that has it.
+    s.list();
+    let old = s.links_job(&alpha).unwrap();
+    let mut doc = s.load_for_edit(&page, false).unwrap();
+    doc.blocks.extend(fdl_core::markdown::parse_file("## [[Alpha]]\n\nNew.\n", "", None).blocks);
+    s.save(&page, &doc).unwrap();
+    let now = s.topic(&alpha).unwrap().topic;
+    assert_eq!(old.run().unwrap().topic, now);
+    assert_eq!(s.topic(&alpha).unwrap().topic, now);
 }

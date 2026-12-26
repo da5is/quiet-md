@@ -36,6 +36,8 @@ pub struct Card {
     pub route: Route,
     /// The files the link may mean, when it is not only this page: shown as such, never chosen.
     pub ambiguous: Vec<String>,
+    /// The files it may mean by its name, of which the person chose this page (`LinkIndex::set_choices`); else empty.
+    pub chosen: Vec<String>,
     /// The other pages linked from the same scope, in its order.
     pub with: Vec<String>,
 }
@@ -85,7 +87,15 @@ pub struct LinkIndex {
     copies: BTreeMap<String, Copy>,
     /// Pages whose links are to be resolved again.
     due: BTreeSet<String>,
+    choices: Choices,
 }
+
+/// The files the person chose for ambiguous links: by the page a link is in and the name it asks
+/// for (`choice_key`), the file. Each holds in that page only, and only while the name may mean that file.
+pub type Choices = BTreeMap<(String, String), String>;
+
+/// The name a choice for a link to `target` goes by.
+pub fn choice_key(target: &str) -> String { target.trim().trim_start_matches('/').to_lowercase() }
 
 fn dir_of(path: &str) -> &str { path.rsplit_once('/').map_or("", |p| p.0) }
 fn name_of(path: &str) -> &str { path.rsplit('/').next().unwrap_or(path) }
@@ -123,7 +133,7 @@ impl LinkIndex {
     /// An empty index of a vault whose daily notes are named by `days`, on `computer`.
     pub fn new(days: DayFormat, computer: &str) -> LinkIndex {
         LinkIndex { days, computer: computer.trim().to_uppercase(), files: Default::default(), names: Default::default(), hidden: Default::default(), pages: Default::default(), wants: Default::default(),
-            to: Default::default(), twins: Default::default(), copies: Default::default(), due: Default::default() }
+            to: Default::default(), twins: Default::default(), copies: Default::default(), due: Default::default(), choices: Default::default() }
     }
 
     // ---- what is there
@@ -202,9 +212,25 @@ impl LinkIndex {
         out
     }
 
+    /// What was chosen for ambiguous links, all of it: the pages where that changed are resolved again.
+    pub fn set_choices(&mut self, choices: Choices) {
+        if choices == self.choices { return }
+        let changed = choices.iter().filter(|(k, v)| self.choices.get(*k) != Some(v)).chain(self.choices.iter().filter(|(k, _)| !choices.contains_key(*k)));
+        let pages: Vec<String> = changed.map(|(k, _)| k.0.clone()).filter(|p| self.pages.contains_key(p)).collect();
+        self.due.extend(pages);
+        self.choices = choices;
+    }
+
     // ---- what a name means
 
     fn means(&self, r: &Route, from: &str) -> Resolved {
+        let m = self.by_name(r, from);
+        let Resolved::Ambiguous(all) = &m else { return m };
+        match self.choice(r, from) { Some(p) if all.contains(p) => Resolved::One(p.clone()), _ => m }
+    }
+    fn choice(&self, r: &Route, from: &str) -> Option<&String> { if self.choices.is_empty() { None } else { self.choices.get(&(from.to_string(), choice_key(&r.target))) } }
+
+    fn by_name(&self, r: &Route, from: &str) -> Resolved {
         // `[…](…)` is a path from the page's folder first; Obsidian also takes one from the vault's top, or a name.
         if r.path {
             let p = norm(dir_of(from), &r.target);
@@ -298,7 +324,8 @@ impl LinkIndex {
                     }
                 };
                 let ambiguous = if let Resolved::Ambiguous(l) = &p.means[i] { l.clone() } else { vec![] };
-                list.push(Card { source: source.clone(), date: p.date, route: r.clone(), ambiguous, with: Self::with(p, i, page, source) });
+                let chosen = if self.choice(r, source).is_some_and(|c| c == page) && let Resolved::Ambiguous(l) = self.by_name(r, source) { l } else { vec![] };
+                list.push(Card { source: source.clone(), date: p.date, route: r.clone(), ambiguous, chosen, with: Self::with(p, i, page, source) });
             }
         }
         out
