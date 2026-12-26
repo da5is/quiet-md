@@ -43,6 +43,40 @@ pub fn on_external_change(_cx: &mut App, changes: &Changes) {
     let _ = changes;
 }
 
+/// A page whose file can't be read or taken in (locked, no permission, half written for good): it shows what it was,
+/// and the person is told so once, not before the trouble has had the time to pass.
+#[derive(Default)]
+pub struct Unfollowed(Option<(String, web_time::Instant, bool)>);
+
+/// How long a file may fail to be read before its page says so.
+const UNREAD: std::time::Duration = std::time::Duration::from_secs(6);
+
+impl Unfollowed {
+    /// Page `id`'s file was looked at at `now` and `read`, or not: whether to say now that the page no longer follows it.
+    pub fn looked(&mut self, id: &str, read: bool, now: web_time::Instant) -> bool {
+        if read { self.0 = None; return false }
+        match &mut self.0 {
+            Some((page, since, told)) if page == id => { let say = !*told && now.duration_since(*since) >= UNREAD; *told |= say; say }
+            _ => { self.0 = Some((id.to_string(), now, false)); false }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_stops_following_its_file_says_so_once() {
+        let (mut u, t0) = (Unfollowed::default(), web_time::Instant::now());
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let mut said = |looks: &[(&str, bool, u64)]| looks.iter().map(|&(id, ok, s)| u.looked(id, ok, at(s))).collect::<Vec<_>>();
+        assert_eq!(said(&[("a", false, 0), ("a", false, 2), ("a", true, 4), ("a", false, 6), ("a", false, 8)]), [false; 5], "it passed");
+        assert_eq!(said(&[("a", false, 12), ("a", false, 14), ("a", false, 300)]), [true, false, false], "once");
+        assert_eq!(said(&[("b", false, 301), ("b", false, 308), ("b", true, 310), ("b", false, 312), ("b", false, 320)]), [false, true, false, false, true], "each page, and again after it was read");
+    }
+}
+
 thread_local! { pub(crate) static RUNNING: Cell<bool> = const { Cell::new(false) }; }
 
 /// A window shown again: look now.

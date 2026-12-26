@@ -343,7 +343,8 @@ pub fn quit(cx: &mut App) {
         .filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
         .map(|w| w.update(cx, |ws, _, cx| { ws.save_tabs(); ws.save_before(cx, |_, _, cx| cx.defer(quit)) }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
-    if ready {
+    // (once for all windows; the first says what couldn't be kept)
+    if ready && crate::app::workspaces(cx).into_iter().next().is_none_or(|w| w.update(cx, |ws, _, cx| ws.save_linked(cx)).unwrap_or(true)) {
         crate::usage::quitting();
         crate::devtools::mark("quitting");
         cx.quit();
@@ -485,6 +486,8 @@ pub struct Workspace {
     /// The files a feature's change writes, while `Ask::WhenSaved` runs it (`session`).
     pub(crate) tracking: Option<(crate::store::FileChanges, &'static str)>,
     pub quick_note: bool,
+    /// Whether the page in front still follows its file.
+    unfollowed: crate::disk_poll::Unfollowed,
     /// Whose size this window's frame is written down as.
     pub frame: crate::quick_note::Frame,
     /// The note this 快速笔记 window made, and the title it was given: closed
@@ -776,8 +779,11 @@ impl Workspace {
                     && let Err(error) = this.store.recover_later(&ed.read(cx).core.doc) {
                     crate::logging::write(&format!("Could not preserve unsaved document: {error:#}"));
                 }
-                // What was written last stays a version, as when the page is left (#488).
+                if !this.store.file_task_busy() && let Err(e) = crate::editor::linked::save_open(cx) { crate::logging::write(&format!("Could not preserve a page edited inside another: {e:#}")); }
+                // What was written last is what was last seen of it, as when the page is left (#488); a 数据表 behind too.
                 if !this.unsaved && let Some(id) = &this.current { this.store.forget_loaded(id); }
+                for (id, _) in this.parked_pages_open() { this.store.table_left(&id); }
+                this.store.each(|s| s.tell_later());
                 async {}
             }),
         ];
@@ -786,7 +792,7 @@ impl Workspace {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
                 w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state(); w.save_place(cx);
-                let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
+                let saved = w.save_before(cx, |w, window, cx| w.close_window(window, cx)) && w.save_linked(cx);
                 if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
             }).unwrap_or(true)
@@ -830,6 +836,7 @@ impl Workspace {
         let mut ws = Workspace {
             tracking: None,
             quick_note: quick,
+            unfollowed: Default::default(),
             frame,
             quick_made: None,
             settings_from: View::Default,
@@ -1283,6 +1290,8 @@ impl Workspace {
             }),
             None => self.store.load_for_edit(id, shared).map(|d| (d, None)),
         };
+        // Its file lost text while the page was closed, or an older version took its place: what was there is in a copy.
+        self.show_copy_of(id, cx);
         let (doc, rest) = match loaded {
             Ok((d, r)) => (Ok(d), r),
             Err(e) => (Err(e), None),
@@ -1448,7 +1457,15 @@ impl Workspace {
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::quick_note::persist(cx);
-        if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() }) { self.drop_blank_quick_note(cx); self.forget_on_close(window, cx); window.remove_window(); }
+        if self.save_before(cx, |w, window, cx| w.close_window(window, cx)) && self.save_linked(cx) { self.drop_blank_quick_note(cx); self.forget_on_close(window, cx); window.remove_window(); }
+    }
+
+    /// The pages edited inside others (a 嵌入, a 记录详情) are written, or kept, before their views go; false when one
+    /// can be neither, which is said.
+    fn save_linked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Err(e) = crate::editor::linked::save_open(cx) else { return true };
+        self.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::l10n::text("文档保存失败")).description(crate::l10n::diagnostic(&e.to_string())), cx);
+        false
     }
 
     /// The window is going, saved: its tabs are written down before the layout is cleared, and the
@@ -1829,6 +1846,7 @@ impl Workspace {
             merged: |id, m, cx| Self::for_linked(cx, |w, cx| w.show_outside_merge(id, m, cx)),
             bars: |id, cx| Self::for_linked(cx, |w, cx| w.refresh_conflict_bars(id, cx)),
             pick: |id, ed, record, keep, cx| Self::for_linked(cx, |w, cx| w.resolve_linked(id, ed, record, keep, cx)),
+            copies: |id, cx| Self::for_linked(cx, |w, cx| w.show_copy_of(id, cx)),
         });
     }
 
@@ -1992,9 +2010,16 @@ impl Workspace {
             .filter(|p| p.entity_id() != cx.entity_id())
             .any(|p| { let w = p.read(cx); w.unsaved && w.current.as_ref().is_some_and(|c| self.store.same_file(c, &id)) }) { return true }
         match self.store.with(Some(&id), |s| s.refresh_external(&id)) {
-            Ok(Some(doc)) => { self.adopt_external(&id, doc, cx); self.show_copy_of(&id, cx); self.follow_shrunk(&id, cx); true }
-            Ok(None) => { self.follow_shrunk(&id, cx); true }
-            Err(_) => { self.follow_shrunk(&id, cx); false }
+            Ok(Some(doc)) => { self.unfollowed.looked(&id, true, web_time::Instant::now()); self.adopt_external(&id, doc, cx); self.show_copy_of(&id, cx); self.follow_shrunk(&id, cx); true }
+            Ok(None) => { self.unfollowed.looked(&id, true, web_time::Instant::now()); self.follow_shrunk(&id, cx); true }
+            Err(e) => {
+                self.follow_shrunk(&id, cx);
+                // (one held back has its bar)
+                if self.unfollowed.looked(&id, e.is::<crate::store::Shrunk>(), web_time::Instant::now()) {
+                    self.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::l10n::tr("读不到这篇文档的文件，这里显示的是之前的内容", "This page’s file can’t be read, so the page shows what it held before")).description(crate::l10n::diagnostic(&e.to_string())), cx);
+                }
+                false
+            }
         }
     }
 
@@ -2165,6 +2190,7 @@ impl Workspace {
                 }
                 self.sort(cx);
                 self.take_outside_merge(&id, cx);
+                self.show_copy_of(&id, cx);
                 self.follow_shrunk(&id, cx);
             }
             Err(e) => self.status = SaveStatus::Failed(crate::localized_format!("保存失败：{}", "Could not save: {}", crate::l10n::diagnostic(&e.to_string()))),

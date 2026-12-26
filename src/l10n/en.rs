@@ -778,6 +778,7 @@ pub(super) fn diagnostic_for(message: &str, english: bool) -> String {
         ("{}还在 iCloud 上没有下载，这次没有读取", "{} is still only in iCloud and wasn't read this time"),
         ("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", "{} was moved to iCloud (Optimise Mac Storage) and couldn't be downloaded in time, so nothing was saved, so as not to overwrite another device's data. Check that you're online and iCloud Drive is working, then try again"),
         ("上次退出时未保存的文档，副本在 {}", "A document left unsaved when Quiet last quit is kept at {}"),
+        ("之前的内容有一份副本在 {}", "A copy of the earlier text is kept at {}"),
         ("上次保存时留下的内容，副本在 {}", "Text left behind by an earlier save is kept at {}"),
         ("文件在别处突然变空或少了大部分内容，为免丢失，没有载入也没有覆盖", "The file suddenly became empty or lost most of its contents elsewhere. So that nothing is lost, it was neither loaded nor overwritten"),
         ("无法读取文件，没有覆盖：{}", "Could not read the file, so it was not overwritten: {}"),
