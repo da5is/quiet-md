@@ -474,9 +474,10 @@ fn save_any(id: &str, cx: &mut App) {
     let of = editors(id, None);
     if let Some(e) = of.iter().find(|e| { let c = &e.read(cx).core; c.scope_typed() && c.scope_lost().is_none() }) { save(id, e, cx); }
     if !changed(id) { return }
-    // (one that is gone left what was typed in it to the tab behind)
-    let whole = of.iter().find(|e| !e.read(cx).core.is_within()).cloned().or_else(|| if showing(id, cx).is_empty() { behind(id, cx).into_iter().next() } else { None });
-    match whole { Some(e) => { save(id, &e, cx); } None => if typed(id, cx).is_empty() { saved_now(id); } }
+    if let Some(e) = of.iter().find(|e| !e.read(cx).core.is_within()) { save(id, e, cx); return }
+    // One that is gone left what was typed in it to the tab behind, which takes what was merged just now first (`take_merge`).
+    if showing(id, cx).is_empty() && !behind(id, cx).is_empty() { later(id, cx, |h, id, cx| if changed(id) && let Some(e) = (h.behind)(id, cx).into_iter().next() { save(id, &e, cx); }); }
+    else if typed(id, cx).is_empty() { saved_now(id); }
 }
 
 /// What is typed in page `id`'s sections is in its file, or in no page but its own.
