@@ -644,8 +644,9 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
 
 /// Runs that failed once: a heading typed in one of two views of a section that were both refused, both saved after, the section changed
 /// outside meanwhile (the views lost what is under the heading, so a tab's save would have taken it out of the file); a card closed while
-/// the tab's save was on its way.
+/// the tab's save was on its way; a heading typed in another view, taken out of the page with a refused card; a refused card of one of two alike,
+/// which the file and the page took for different ones.
 #[gpui::test]
 fn runs_that_failed_once(cx: &mut gpui::TestAppContext) {
-    for seed in [70935, 72339] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
+    for seed in [70935, 72339, 200343, 202370, 202445] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
 }

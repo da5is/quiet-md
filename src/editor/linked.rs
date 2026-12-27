@@ -234,7 +234,7 @@ fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all
         });
     }
     // (typed in another view, where the card shows nothing of it, and taken out with the rest: a copy, as it is in no view then)
-    for (c, lost) in &were { if (*lost || c.scope_item().is_some()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), cx) { log::error!("恢复副本 {id}: {e:#}"); } }
+    for (c, lost) in &were { if (*lost || c.scope_item().is_some() || c.takes_along()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), cx) { log::error!("恢复副本 {id}: {e:#}"); } }
     were.sort_by_key(|c| c.0.scope_item().is_some());
     let (cores, lost): (Vec<&Core>, Vec<bool>) = were.iter().map(|w| (&w.0, w.1)).unzip();
     if let Some(page) = Core::page_without(&cores, &lost, &stay) { give(id, page, all, cx); }
@@ -266,6 +266,14 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             // One refused is asked about again once it is another text, or its file is.
             e.core.is_within() && e.core.scope_typed() && e.core.scope_lost().is_none() && !e.held.as_ref().is_some_and(|h| h.generation == e.core.generation && h.stamp == stamp)
         }).collect();
+        // One set apart is saved only where the others' page has it too: of twins the file may give it another one's place.
+        if (views.iter().any(|e| e.read(cx).core.scope_apart()) || gone.is_some_and(|c| c.scope_apart())) && let Some(page) = live_page(id, &all, cx) && let Ok(file) = store.with(Some(id), |s| s.load(id)) {
+            use crate::store::NotWithin::Lost;
+            let strays = |c: &Core| c.scope_apart() && !c.same_of_twins(&page, &file);
+            if gone.is_some_and(strays) { refused = Some(Lost(fdl_core::sections::Found::NotUnique)); gone = None; }
+            let out: Vec<Out> = views.iter().filter(|e| strays(&e.read(cx).core)).map(|e| (e.clone(), Lost(fdl_core::sections::Found::NotUnique), None)).collect();
+            if !out.is_empty() { set_out(id, out, None, stamp, &all, cx); continue }
+        }
         let (views, mut scopes): (Vec<_>, Vec<_>) = views.into_iter().filter_map(|e| { let s = e.read(cx).core.scope_save()?; Some((e, s)) }).unzip();
         scopes.extend(gone.and_then(|c| c.scope_save()));
         if scopes.is_empty() { return end(refused, None) }

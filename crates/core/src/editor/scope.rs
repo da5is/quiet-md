@@ -306,6 +306,25 @@ impl Core {
         self.cut_off() > 0 || w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
     }
 
+    /// What stands after the scope under a heading typed in another view goes out of the page with it (`page_without`).
+    pub fn takes_along(&self) -> bool { self.cut_off() > 0 }
+
+    /// Of several scopes of the same words, whether the one its `file` has for this is the one it is in `page`, the other views'. If
+    /// not, a save would put it in one of them there and in another here.
+    pub fn same_of_twins(&self, page: &Document, file: &Document) -> bool {
+        let Some((w, f)) = self.within.as_ref().and_then(|w| Some((w, w.filed.as_ref()?))) else { return true };
+        let from = |at: Place| if w.part == Part::Item { at } else { Place { from: at.from - 1, ..at } };
+        let Some(there) = f.place(file).ok().and_then(|at| Some(from(at).blocks(file)?.first()?.id)) else { return true };
+        // (which of those of its words it is, whatever a comment hides: hidden, it has no name to be found by)
+        let which = |d: &Document, id: BlockId| {
+            let (mut n, mut at) = (0, None);
+            d.for_each_block(|b| if b.text.text.trim() == f.key.text.trim() { if b.id == id { at = Some(n) } n += 1; });
+            (at, n)
+        };
+        let (a, b) = (which(page, w.head), which(file, there));
+        a.0.is_none() || a.1.max(b.1) < 2 || a == b
+    }
+
     /// The scope was saved merged with a change made outside, as `blocks`: they are taken in. `file`: the page as that is now.
     pub fn take_saved(&mut self, blocks: &[Block], file: Option<&Document>) {
         let (mut whole, mut n) = (self.whole().into_owned(), self.scope_filed_all().len());
