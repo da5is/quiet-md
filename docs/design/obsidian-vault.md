@@ -290,7 +290,7 @@ A card pressed becomes an editor of that section (`linked::open_scope`, `src/edi
 
 Run that way it found more, each about once in some thousands of runs, all fixed and kept in `runs_that_failed_once`:
 
-- A `%%` left open in a card hides the headings after it. When what followed the section was called otherwise by then, all the sections after it were taken for a part of it, and the card's save took them out of the file, or its page out of the other views (`own_end`; seeds 300206 and 902262). The card is lost now where it is not to be told.
+- A `%%` left open in a card hides the headings after it. When what followed the section was called otherwise by then, all the sections after it were taken for a part of it, and the card's save took them out of the file, or its page out of the other views (`own_end`; seeds 300206 and 902262). The card is lost now where it is not to be told. The same where a card with such a comment was lost and went out of the page with all it held (`Next::cut`; 5005493 and 6006255).
 - An item was said to be saved with the section around it, which held an older one of it (704710).
 - A card closed while a tab's save was on its way, the tab closed too: its text was written over what another program had written since, instead of being merged with it (1005301).
 - With "Show more" not pressed, what a refused card doesn't show was counted from the section's end, though another view had put a line there: a line of the section went out of the page (`rest_from`; 1007201).
@@ -298,7 +298,7 @@ Run that way it found more, each about once in some thousands of runs, all fixed
 - Two refused cards of one section, both saved: the file had more than the views' page, which a tab would have saved over it. The page takes the file's then (`linked::level`; 1101134).
 - A heading typed under a list item that then stopped being one is written set in and read as a section of its own. Each save put it there once more; its words were never gone (`Filed::place`; 1104992).
 
-Two kinds of failure are left, about one run in ten thousand, and neither loses a word. A tab's or a day's page that can't be written line by line is written anew, so the list marks, escapes and blank lines of other parts may change, never their words (1102720, 1106626, 3005618, 4003526, 4010539; the last of the known limits above). And 4004475, the second of the limits about lost cards.
+What is left, about one run in five thousand, loses no word. A tab's or a day's page that can't be written line by line is written anew, so the list marks, escapes and blank lines of other parts may change, never their words (1102720, 1106626, 3005618, 4003526, 4010539; the last of the known limits above). 4004475 is the limit about lost cards above. And a card can lose its heading to an edit in another one while something typed in it stays in the page the views show, though not in the file, until that is read again: the card has it, and its recovery copy (6003774).
 
 **Cost.** In a page of a million characters: a letter and its frame in a card 0.7 ms, 2 ms with a second card of the page following; opening the card 65 ms; the first save up to 300 ms, later ones about 100 ms (60 ms for a page shown whole inside another). `quick` profile, a two-core Linux machine (`a_card_of_a_long_page` prints them).
 

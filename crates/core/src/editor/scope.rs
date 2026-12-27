@@ -280,7 +280,7 @@ impl Core {
         let head = |c: &Core| c.within.as_ref().map(|w| w.head);
         for (i, c) in out.iter().enumerate() {
             // (one in another goes with it; of two of one section, the one that is longer by a heading typed in it)
-            let long = |c: &Core| c.scope_filed_all().len();
+            let long = |c: &Core| (c.scope_filed_all().len(), c.scope_filed().map_or(0, |f| f.was.len()));
             if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { (long(o), i) > (long(c), j) } else { o.scope_holds(c) }) { continue }
             let (Some(w), Some(filed)) = (&c.within, c.scope_filed()) else { continue };
             let mut up = vec![];
@@ -288,6 +288,8 @@ impl Core {
             let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_filed_all().len());
             // (what followed it in the file is no more its own to take out)
             let n = w.beyond.and_then(|b| whole.blocks.get(from..from + n)?.iter().position(|x| x.id == b)).filter(|_| up.is_empty()).unwrap_or(n);
+            // (nor the sections of others that a comment opened in it hides: they would go out of the page with it, and out of the file with that)
+            let n = if up.is_empty() { whole.blocks.get(from..from + n).map_or(n, |b| filed.next.cut(b)) } else { n };
             let stay = if lost.get(i) == Some(&true) || w.part == Part::Item || c.cut_off() > 0 { 0 } else { w.hidden.min(n).min(filed.was.len()) };
             // (nor does what another view of it that is out too has of that part)
             let stay = out.iter().filter(|o| head(o) == head(c)).map(|o| o.scope_hidden()).fold(stay, usize::min);

@@ -53,6 +53,12 @@ impl Next {
         Next::Heading { inside: count(of), on: count(rest), words }
     }
 
+    /// How far a section goes among `blocks`, all taken for its own: to the heading that followed it in its file, if that is one of them by now.
+    pub(crate) fn cut(&self, blocks: &[Block]) -> usize {
+        let Next::Heading { words, inside, .. } = self else { return blocks.len() };
+        (0..blocks.len()).filter(|&i| is_heading(&blocks[i], words)).nth(*inside).unwrap_or(blocks.len())
+    }
+
     /// Where it is among `blocks`, those from the section's heading on. Err: it is not there, or there are more or fewer like it than were.
     pub(crate) fn find(&self, blocks: &[Block]) -> Result<usize, Found> {
         match self {
