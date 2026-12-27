@@ -545,7 +545,8 @@ impl Core {
         // (a caret put in what an edit made, which was taken back meanwhile)
         if self.within.is_some() && [self.sel.head, self.sel.anchor].iter().any(|p| p.block == TITLE || self.block(p.block).is_none()) { self.fix_selection(); }
         let Some(w) = &self.within else { return true };
-        let Some(good) = w.good.as_ref().filter(|g| g.generation != self.generation) else { return true };
+        // (an edit made of others may go on after the last of these was looked at, at one generation with it: what it put in then is no less the item's)
+        let Some(good) = w.good.as_ref().filter(|g| g.generation != self.generation || g.doc != self.doc) else { return true };
         let blocks = &self.doc.blocks;
         let line = |bs: &[Block]| bs.first().map(sections::own_links);
         let ok = blocks.first().zip(good.doc.blocks.first()).is_some_and(|(b, was)| b.id == w.head && same_line(&b.kind, &was.kind)) && line(blocks) == line(&good.doc.blocks) && {

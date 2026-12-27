@@ -226,3 +226,24 @@ fn the_lines_of_a_scope_in_another() {
     }
     assert_eq!(only_within(old, &old.replace("z", "y"), &[(2, 8), (5, 6)]), None);
 }
+
+/// Several blocks put in under an item at once (files dropped on it), then an edit of its own line that is taken back: that one alone, not what was put in before it.
+#[test]
+fn an_edit_taken_back_leaves_the_one_before() {
+    let doc = parse_file("- call [[Alpha]] today\n    - child\n", "", None);
+    let key = sections::scope_at(&doc, &[], 0).unwrap().0;
+    let mut c = Core::within(doc, &key, 0).unwrap();
+    let (item, child) = (c.doc.blocks[0].id, c.doc.blocks[0].children[0].id);
+    c.sel = Selection::caret(Pos::new(child, 5));
+    let two: Vec<Block> = [BlockKind::Divider, BlockKind::Divider].map(|k| Block::new(k, Default::default())).to_vec();
+    c.insert_blocks(two);
+    c.settle();
+    let was = c.doc.clone();
+    assert_eq!(was.blocks[0].children.len(), 3);
+    c.sel = Selection::caret(Pos::new(item, 8));
+    c.backspace();
+    c.settle();
+    assert!(c.take_refused(), "the link stays");
+    assert_eq!(c.doc.blocks, was.blocks);
+    assert!(c.undo() && c.doc.blocks[0].children.len() == 1);
+}
