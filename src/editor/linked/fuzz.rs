@@ -79,6 +79,8 @@ struct World<'a> {
     day: Option<(Entity<Editor>, bool)>,
     /// The tab's save on another thread: what it wrote, and the tab's text it was of.
     job: Option<(fdl_core::store::Written, u64, fdl_core::model::Document)>,
+    /// The words of the cards let go of while that was on its way: they are saved after it.
+    late: BTreeSet<String>,
 }
 
 impl World<'_> {
@@ -185,6 +187,7 @@ impl World<'_> {
         if TAB_OWN.get() && let Some(t) = any_tab() { typed.extend(self.differs(&t).unwrap_or_default()); }
         // (a look may save the day, or what a closed one left to the tab: all of the page)
         let whole = CHANGED.with(|c| c.borrow().contains(&id)) && (self.day.is_some() || any_tab().is_some());
+        typed.extend(self.late.iter().cloned());
         self.saved(typed, whole, f)
     }
 
@@ -487,6 +490,12 @@ impl World<'_> {
             20 if !self.cards.is_empty() => {
                 let i = self.rng.below(self.cards.len());
                 let (e, pending) = self.cards.remove(i);
+                if let Some((_, _, doc)) = &self.job {
+                    // (what that save writes and was taken out since is taken out by the card's)
+                    let sent = marks(&doc_text(doc));
+                    let words = self.cx.update(|cx| { let c = &e.read(cx).core; if !c.scope_typed() { return BTreeSet::new() } let here = marks(&doc_text(&c.whole())); marks(&doc_text(&c.doc)).into_iter().chain(c.scope_filed().into_iter().flat_map(|f| marks(&doc_text(&fdl_core::model::Document { blocks: f.was.to_vec(), ..Default::default() })))).chain(sent.difference(&here).cloned()).collect() });
+                    self.late.extend(words);
+                }
                 if self.rng.chance(50) {
                     if pending && self.rng.chance(70) { self.save(|w| w.cx.update(|cx| { save(&id, &e, cx); }))?; }
                     self.log.push(format!("card {i} closed"));
@@ -511,7 +520,7 @@ impl World<'_> {
     }
 
     /// What waited for the tab's save on another thread is written.
-    fn wait(&mut self) -> Result<(), String> { self.land()?; self.save(|w| { w.cx.executor().advance_clock(std::time::Duration::from_millis(100)); w.cx.run_until_parked(); }) }
+    fn wait(&mut self) -> Result<(), String> { self.land()?; self.save(|w| { w.cx.executor().advance_clock(std::time::Duration::from_millis(100)); w.cx.run_until_parked(); })?; self.late.clear(); Ok(()) }
 
     /// Nothing is going on: all that can be is saved, and every view shows what the file has.
     fn quiet(&mut self) -> Result<(), String> {
@@ -586,7 +595,7 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     UNSAVED.with(|c| c.borrow_mut().clear());
     TEST_HOST.set(Some(&TABS));
     let window = cx.add_window(|_, _| Nothing);
-    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx, day: None, job: None };
+    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx, day: None, job: None, late: BTreeSet::new() };
     let page = w.page();
     vfs::write(&w.file, &page).unwrap();
     w.gone = w.all.difference(&marks(&page)).cloned().collect();
@@ -631,4 +640,12 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
     println!("{n} seeds, {counts:?}");
     let which = fails.iter().map(|f| f.lines().next().unwrap_or_default().chars().take(80).collect::<String>()).collect::<Vec<_>>().join("\n  ");
     assert!(fails.is_empty(), "{} of {n} seeds fail:\n  {which}\n{}", fails.len(), fails.iter().take(4).cloned().collect::<Vec<_>>().join("\n========\n"));
+}
+
+/// Runs that failed once: a heading typed in one of two views of a section that were both refused, both saved after, the section changed
+/// outside meanwhile (the views lost what is under the heading, so a tab's save would have taken it out of the file); a card closed while
+/// the tab's save was on its way.
+#[gpui::test]
+fn runs_that_failed_once(cx: &mut gpui::TestAppContext) {
+    for seed in [70935, 72339] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
 }

@@ -306,9 +306,14 @@ impl Core {
         self.cut_off() > 0 || w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
     }
 
-    /// The scope was saved merged with a change made outside, as `blocks`: they are taken in.
-    pub fn take_saved(&mut self, blocks: &[Block]) {
-        let (mut whole, n) = (self.whole().into_owned(), self.scope_filed_all().len());
+    /// The scope was saved merged with a change made outside, as `blocks`: they are taken in. `file`: the page as that is now.
+    pub fn take_saved(&mut self, blocks: &[Block], file: Option<&Document>) {
+        let (mut whole, mut n) = (self.whole().into_owned(), self.scope_filed_all().len());
+        // What another view split off this and saved is the file's own section by now, not a part of what was saved here.
+        if self.scope_apart() && let (Some(w), over @ 1..) = (&self.within, self.cut_off()) {
+            let next = whole.blocks.get(w.at.from as usize + n - over).and_then(heading);
+            if next.is_some() && file.zip(self.scope_filed()).and_then(|(d, f)| d.blocks.get(f.place(d).ok()?.to as usize)).and_then(heading) == next { n -= over; }
+        }
         let Some(w) = &mut self.within else { return };
         if let Some(l) = list_mut(&mut whole, &w.at.up) { let from = w.at.from as usize; l.splice(from..from + n, blocks.iter().cloned()); }
         (w.apart, w.typed) = (None, false);

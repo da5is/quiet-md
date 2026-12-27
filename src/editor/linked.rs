@@ -291,7 +291,7 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             let page = live_page(id, &all, cx);
             if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = core.scope_filed() { keep_other(id, f, page, had, cx); }
             if page.is_none_or(|p| core.follow(p, None)) {
-                match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b), None => core.filed() }
+                match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b, store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().as_ref()), None => core.filed() }
                 give(id, core.whole_shared(), &all, cx);
             }
         }
@@ -306,9 +306,10 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
             if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed().cloned() { keep_other(id, &f, page, had, cx); }
             if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
+            let file = merged.as_ref().filter(|_| was_apart).and_then(|_| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten());
             e.update(cx, |e, cx| {
                 e.held = None;
-                match merged { Some(b) if !outside => { let g = e.core.generation; e.core.take_saved(&b); if e.core.generation != g { e.taken_in(cx); } } _ => e.core.filed() }
+                match merged { Some(b) if !outside => { let g = e.core.generation; e.core.take_saved(&b, file.as_ref()); if e.core.generation != g { e.taken_in(cx); } } _ => e.core.filed() }
                 e.modified = meta.modified;
                 cx.notify();
             });
