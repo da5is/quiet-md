@@ -304,12 +304,13 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn render_doc_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !self.doc_menu { return vec![]; }
-        let Some(id) = self.current.clone() else { return vec![] };
+    /// The page in front as its 「…」 describes it; none without one.
+    pub(crate) fn doc_shown(&self, cx: &App) -> Option<Shown> {
+        if self.view != crate::shell::View::Doc { return None }
+        let id = self.current.clone()?;
         let entry = self.entries.iter().find(|e| e.id == id);
         let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
-        let shown = Shown {
+        Some(Shown {
             title: entry.map(|e| crate::l10n::display_title(&e.title).to_string()).unwrap_or_default().into(),
             pinned: entry.is_some_and(|e| e.meta.pinned),
             width: entry.and_then(|e| e.meta.width).unwrap_or_else(crate::prefs::page_width),
@@ -327,7 +328,12 @@ impl Workspace {
             window: self.window,
             page,
             id,
-        };
+        })
+    }
+
+    pub(crate) fn render_doc_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.doc_menu { return vec![]; }
+        let Some(shown) = self.doc_shown(cx) else { return vec![] };
         let ws = cx.entity().downgrade();
         let to: crate::docmenu::OnAct = std::rc::Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.doc_act(a, window, cx)); });
         if crate::theme::compact(f32::from(window.viewport_size().width)) {
@@ -338,7 +344,7 @@ impl Workspace {
     }
 
     /// What a row of the 「…」 asks.
-    fn doc_act(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn doc_act(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
         match a {
             Act::Close => self.close_doc_menu(cx),
             Act::Sub(s) => if self.doc_sub != s { self.doc_sub = s; cx.notify(); },

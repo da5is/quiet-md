@@ -42,7 +42,7 @@ LAYERS = [
     ('桌面·编辑器视图', r'app/(editor|mermaid|spelling|typewriter|search|comments_page)$'),
     ('桌面·数据库视图', r'app/(table|folder_table)$'),
     ('桌面·存储接入', r'app/(local_folders|disk_poll|transfer|export|import_apps|import_sources|folder_zip|html|loading|onboarding)$'),
-    ('桌面·侧栏与文件夹', r'app/(sidebar\w*|folders|folder_\w+|tabs|home\w*|tree\w*|move_dialog|trash|masonry|docmenu|docinfo|copy_path|pin_drag|quick_note|modes|assets_page|page_keys|lock_ui|restore|file_history|thumb_text|templates)$'),
+    ('桌面·侧栏与文件夹', r'app/(sidebar\w*|folders|folder_\w+|tabs|home\w*|tree\w*|move_dialog|command_palette|graph|trash|masonry|docmenu|docinfo|copy_path|pin_drag|quick_note|modes|assets_page|page_keys|lock_ui|restore|file_history|thumb_text|templates)$'),
     ('桌面·同步界面', r'app/(cloud|profile\w*|mirror_settings|feishu)$'),
     ('桌面·移动与网页', r'app/(phone\w*|ios_\w+|web\w*)$'),
     ('桌面·AI 面板', r'app/(agent_\w+)$'),

@@ -7,7 +7,7 @@ use crate::design::{MenuItem, MenuSeparator, menu};
 use gpui::*;
 
 mod view;
-pub(crate) use view::{Act, OnAct, Shown, menu, sheet};
+pub(crate) use view::{Act, OnAct, Shown, commands, menu, sheet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DocSub {

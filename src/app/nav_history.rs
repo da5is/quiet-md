@@ -162,7 +162,7 @@ impl Workspace {
     /// A dialog is open, or a layer holds the keyboard: 后退 / 前进 (keys, menu or mouse) leave the
     /// page behind it alone.
     pub(crate) fn layer_open(&self, window: &Window) -> bool {
-        self.search_open || self.move_dlg.is_some() || self.confirm.is_some() || self.dialog_focus.is_open()
+        self.search_open || self.palette.is_some() || self.move_dlg.is_some() || self.confirm.is_some() || self.dialog_focus.is_open()
             || window.context_stack().iter().any(|c| LAYERS.iter().any(|l| c.contains(l)))
     }
 

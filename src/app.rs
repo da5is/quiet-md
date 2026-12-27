@@ -52,6 +52,7 @@ pub(crate) mod page;
 pub(crate) mod session;
 pub(crate) mod focus;
 pub(crate) mod regions;
+pub(crate) mod command_palette;
 pub(crate) mod on_top;
 pub(crate) mod zoom;
 pub(crate) mod phone;
@@ -220,6 +221,8 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 match crate::l10n::lang() { L::Zh => "显示", L::ZhTw => "顯示", L::En => "View", L::Ja => "表示", L::Ko => "보기", L::Fr => "Présentation", L::Es => "Visualización", L::Ar => "عرض", L::Tr => "Görüntü", L::Vi => "Xem" }.into()
             },
             items: vec![
+                MenuItem::action(tr("命令面板…", "Command Palette…"), crate::command_palette::OpenCommands),
+                MenuItem::separator(),
                 MenuItem::action(tr("放大", "Zoom In"), crate::shell::ZoomInText),
                 MenuItem::action(tr("缩小", "Zoom Out"), crate::shell::ZoomOutText),
                 MenuItem::action(tr("实际大小", "Actual Size"), crate::shell::ResetTextZoom),
@@ -544,6 +547,8 @@ pub struct Workspace {
     pub(crate) window: AnyWindowHandle,
     /// The search dialog (command-center style) is open.
     pub search_open: bool,
+    /// The command palette while it is open.
+    pub(crate) palette: Option<command_palette::Palette>,
     /// The document being read off the main thread because it was still
     /// only in iCloud (#406); opened when it arrives unless another was.
     pub downloading: Option<String>,
@@ -872,6 +877,7 @@ impl Workspace {
             tree_writes: Default::default(),
             window: window.window_handle(),
             search_open: false,
+            palette: None,
             downloading: None,
             opening: None,
             preloaded: None,
@@ -3392,7 +3398,7 @@ impl Workspace {
                     return;
                 }
                 // 专注模式: Esc leaves (the editor, when it has the caret, after its own uses of Esc)
-                if ev.keystroke.key == "escape" && w.focus_mode.on() && !w.search_open && !w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) {
+                if ev.keystroke.key == "escape" && w.focus_mode.on() && !w.search_open && w.palette.is_none() && !w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) {
                     w.leave_focus(window, cx); cx.stop_propagation(); return;
                 }
                 // Esc shuts a row's menu or the 新建 menu (Radix's DropdownMenu), in 批量操作 or not
@@ -3400,13 +3406,14 @@ impl Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                if ev.keystroke.key != "escape" || !w.batch.read(cx).on() || w.search_open || w.rename.is_some() {
+                if ev.keystroke.key != "escape" || !w.batch.read(cx).on() || w.search_open || w.palette.is_some() || w.rename.is_some() {
                     return;
                 }
                 w.batch.update(cx, |b, _| b.ids = None);
                 cx.stop_propagation();
                 cx.notify();
             }))
+            .on_action(cx.listener(|w, _: &crate::command_palette::OpenCommands, window, cx| command_palette::toggle(w, window, cx)))
             .on_action(cx.listener(|w, _: &FocusSearch, window, cx| {
                 if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); }
                 cx.stop_propagation();
@@ -3447,6 +3454,7 @@ impl Workspace {
             .children(export_md)
             .children(import_apps)
             .children(search)
+            .children(self.palette.as_ref().map(|p| p.layer.view.clone()))
             .children(resize_overlay)
             .children(folder_drag_overlay)
             .when(self.file_history.busy || self.store.file_task_busy(), |d| d.child(deferred(div().id("file-history-pending").absolute().inset_0().occlude()

@@ -54,20 +54,99 @@ fn ask(to: &OnAct, a: Act) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
     move |_, window, cx| to(a.clone(), window, cx)
 }
 
+/// The rows the page's menu lists.
+fn listed(m: &Shown) -> Vec<Item> {
+    let (page, reading, read_only_file) = (m.page, m.reading, m.read_only_file);
+    let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
+    items(page, child).into_iter().filter(|i| !(read_only_file && matches!(page, Page::Doc) && matches!(i, Item::View)) && !((read_only_file || reading) && matches!(i, Item::UploadPictures)) && !(matches!(i, Item::Lint) && (!m.vaulted || read_only_file || reading))).collect()
+}
+
+/// A row that does one thing, as the menu draws it and the command palette lists it: its glyph and
+/// words, its key (the action's name, its built-in keys), whether its switch is on, what it asks.
+pub(crate) struct Row { pub(crate) id: &'static str, glyph: &'static str, pub(crate) label: &'static str, pub(crate) keys: Option<(&'static str, &'static str)>, on: Option<bool>, pub(crate) act: Act }
+
+/// `item` as a row; none for a rule and for what opens a submenu.
+fn row(item: Item, m: &Shown) -> Option<Row> {
+    use crate::l10n::{text, tr};
+    let id = || m.id.clone();
+    let r = |rid, glyph, label, act| Some(Row { id: rid, glyph, label, keys: None, on: None, act });
+    let keyed = |r: Option<Row>, action, keys| r.map(|r| Row { keys: Some((action, keys)), ..r });
+    let switch = |r: Option<Row>, on| r.map(|r| Row { on: Some(on), ..r });
+    match item {
+        Item::Rule | Item::Setup | Item::View | Item::CopyMenu | Item::Export => None,
+        Item::Read => switch(keyed(r("dm-read", "eye-open", text("阅读模式"), Act::Read(!m.reading)), "workspace::ReadMode", "⌃ + ⌥ + V"), m.reading),
+        Item::Typewriter => switch(keyed(r("dm-typewriter", crate::typewriter::ICON, tr("打字机模式", "Typewriter Mode"), Act::Close), "workspace::ToggleTypewriter", if cfg!(target_os = "macos") { "⌘ + Control + T" } else { "Alt + Shift + T" }), crate::prefs::typewriter()),
+        // 段落聚焦: its own switch, in 专注模式 or out of it (typewriter.rs)
+        Item::Paragraph => switch(keyed(r("dm-paragraph-focus", "pen-line", tr("段落聚焦", "Paragraph Focus"), Act::Close), "workspace::ToggleParagraphFocus", "⌘ + ⇧ + F"), crate::prefs::paragraph_focus()),
+        Item::FocusToggle => r("dm-focus-toggle", crate::focus::ICON, if m.focus { tr("退出专注模式", "Exit Focus Mode") } else { tr("进入专注模式", "Enter Focus Mode") }, Act::FocusSwitch).map(|r| Row { keys: Some(crate::focus::KEYS), ..r }),
+        Item::Refs => switch(r("dm-refs", "list", text("显示引用列表"), Act::Refs(!m.refs_shown)), m.refs_shown),
+        // 阅读位置标记 (#710): the page's own button goes back (`editor::place`)
+        Item::Mark => r("dm-mark", "pin", tr("标记阅读位置", "Mark Place"), Act::Mark),
+        Item::OnTop => switch(r("dm-on-top", crate::on_top::ICON, tr("窗口保持在最前", "Keep Window on Top"), Act::OnTop(!m.on_top)), m.on_top),
+        Item::Find => keyed(r("dm-find", "text-search", text("查找和替换"), Act::Find), "workspace::FindInDoc", "⌘ + F"),
+        Item::Move => r("dm-move", "folder-input", text("移动到"), Act::Move(id())),
+        Item::Pin => r("dm-pin", if m.pinned { "pin-off" } else { "pin" }, if m.pinned { text("从“置顶”移除") } else { text("添加到“置顶”") }, Act::Pin(id())),
+        Item::Lock => { let locked = m.store.lock_of(&m.id).is_some(); r("dm-lock", if locked { "lock-open" } else { "lock" }, if locked { tr("解锁", "Unlock") } else { tr("锁定", "Lock") }, Act::Lock(id())) }
+        Item::Child => r("dm-child", "plus", tr("新建子文档", "New child page"), Act::Child(id())),
+        // as the sidebar row's: from a main window a window of its own, sized and with the sidebar as
+        // this one; from a document's own window, the window showing it comes forward (`show_document`)
+        Item::Window => r("dm-window", "copy", text("在新窗口中打开"), Act::Window(id())),
+        Item::Copy => r("dm-copy", "copy", text("创建副本"), Act::Copy(id())),
+        // 存为模板 (#603): a copy in the top-level folder's templates folder, for 新建 › 从模板新建
+        Item::Template => r("dm-template", "template", tr("存为模板", "Save as Template"), Act::Template(id())),
+        Item::UploadPictures => r("dm-picgo", "export", tr("上传本文全部本地图片", "Upload All Local Images"), Act::UploadPictures),
+        Item::CopyMd => keyed(r("dm-copy-md", "doc-md", text("复制为 Markdown"), Act::CopyMd), "editor::CopyMarkdown", "⌘ + ⇧ + C"),
+        // 复制路径 / 复制相对路径 (#549), as the sidebar row's: the file, for an AI tool to open
+        Item::CopyPath => keyed(r("dm-copy-path", "copy", tr("复制路径", "Copy Path"), Act::CopyPath { id: id(), rel: false }), "workspace::CopyPath", "⌘ + ⌥ + ⇧ + C"),
+        Item::CopyRel => keyed(r("dm-copy-rel", "copy", tr("复制相对路径", "Copy Relative Path"), Act::CopyPath { id: id(), rel: true }), "workspace::CopyRelativePath", "⌘ + ⌥ + ⇧ + R"),
+        Item::Print => r("dm-print", "printer", text("打印"), Act::Print(id())),
+        Item::Lint => keyed(r("dm-lint", "text-search", tr("整理这篇笔记", "Lint This Note"), Act::Lint), "editor::LintNote", ""),
+        Item::IndentAll => r("dm-indent-all", "indent-increase", text("全文首行缩进"), Act::IndentAll),
+        Item::Info => r("dm-info", "info", text("文档信息"), Act::Info),
+        // 全文评论: a comment on the whole page, in the box at its end (the top bar has no 评论: the
+        // floating tab shows only on a page with comments, 飞书's)
+        Item::PageComment => r("dm-page-comment", "comment", tr("全文评论", "Comment on page"), Act::PageComment),
+        // 历史评论 (飞书's): the page's solved comments
+        Item::Comments => r("dm-comments", "comment", tr("历史评论", "Comment history"), Act::Comments),
+        Item::Delete => r("dm-delete", "bin", text("删除"), Act::Delete(id())),
+        // in no other menu (the menu bar has none): here, with its key
+        Item::Shortcuts => keyed(r("dm-shortcuts", "keyboard", text("快捷键"), Act::Shortcuts), "workspace::ToggleShortcuts", "⌘ + /"),
+        Item::Settings => keyed(r("dm-settings", "settings-gear", text("设置"), Act::Settings), "workspace::OpenSettings", "⌘ + ,"),
+    }
+}
+
+/// 导出 ›'s formats: a board file has no Markdown; a board (open or a file) has its picture and its `.excalidraw`.
+fn exports(m: &Shown) -> Vec<(&'static str, &'static str, Act)> {
+    let mut v = vec![];
+    if m.page == Page::Table { return v }
+    if crate::printing::SUPPORTED { v.push(("dm-pdf", "PDF", Act::Pdf(m.id.clone()))); }
+    if m.page != Page::BoardFile { v.push(("dm-md", "Markdown", Act::ExportMd(m.id.clone()))); }
+    if matches!(m.page, Page::Board | Page::BoardFile) { v.extend([("dm-board-image", "PNG / SVG…", Act::BoardFiles(false)), ("dm-board-scene", "Excalidraw", Act::BoardFiles(true))]); }
+    v
+}
+
+/// Everything the page's 「…」 does, submenus too, for the command palette: each row, and 导出's formats
+/// (`true`: a format, to be named with 导出).
+pub(crate) fn commands(m: &Shown) -> Vec<(Row, bool)> {
+    let (list, sub) = (listed(m), sub_items(m.page));
+    let view = if list.contains(&Item::View) { sub.view } else { vec![] };
+    let copy = if list.contains(&Item::CopyMenu) { sub.copy } else { vec![] };
+    let indent = (m.page == Page::Doc && !m.reading && !m.read_only_file).then_some(Item::IndentAll);
+    let print = (crate::printing::SUPPORTED && m.page != Page::Table).then_some(Item::Print);
+    list.into_iter().chain(indent).chain(view).chain(copy).chain(print).filter_map(|i| Some((row(i, m)?, false)))
+        .chain(exports(m).into_iter().map(|(id, label, act)| (Row { id, glyph: "export", label, keys: None, on: None, act }, true))).collect()
+}
+
 /// The header's 「…」 for the open page as `m` describes it: the menu off the button and its
 /// submenus. A phone's is a sheet (`sheet`).
 pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
-    let Shown { id, page, pinned, width, refs_shown, reading, on_top, focus, sub, .. } = m.clone();
-    let (id, page, pinned, width, refs_shown, reading, on_top, focus, sub) = (id.clone(), page, pinned, width, refs_shown, reading, on_top, focus, sub);
-    let typewriter = crate::prefs::typewriter();
+    let Shown { id, page, width, sub, .. } = m.clone();
     let hover_sub = |s: Option<DocSub>| {
         let to = to.clone();
         crate::design::sub_hover(move |hovered: &bool, window, cx| if *hovered && sub != s { to(Act::Sub(s), window, cx) })
     };
     let sub_bounds = m.sub_bounds.clone();
-    let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
-    let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(page, Page::Doc) && matches!(i, Item::View)) && !((read_only_file || reading) && matches!(i, Item::UploadPictures)) && !(matches!(i, Item::Lint) && (!m.vaulted || read_only_file || reading))).collect();
+    let list = listed(m);
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
@@ -79,134 +158,37 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
                 to(Act::Close, window, cx);
             }
         } });
-    let paragraph = crate::prefs::paragraph_focus();
     // A row, in the menu or in one of its submenus; `stay`: the submenu its pointer keeps open
     // (none in the menu itself).
     let make = |item: Item, stay: Option<DocSub>| -> AnyElement {
-        let (pin_id, mv_id, del_id, dup_id, print_id, child_id, window_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-        let tpl_id = dup_id.clone();
         // a row that opens a submenu: lit while it is open, levelled with by its submenu (`record_row`)
         let opener = |key: &'static str, glyph: &'static str, label: &'static str, s: DocSub| {
             let open = sub == Some(s);
             menu_item(key, glyph, label, true, open).child(crate::design::record_row(key)).opens(open_sub(s)).on_hover(hover_sub(Some(s))).into_any_element()
         };
-        let k = crate::shortcuts::hint;
         match item {
             Item::Rule => divider().into_any_element(),
             Item::Setup => opener("dm-width", "page-width", crate::l10n::tr("页面设置", "Page Setup"), DocSub::Width),
             Item::View => opener("dm-view", "eye", crate::l10n::tr("视图", "View"), DocSub::View),
             Item::CopyMenu => opener("dm-copy-menu", "copy", crate::l10n::text("复制"), DocSub::Copy),
             Item::Export => opener("dm-export", "export", crate::l10n::tr("导出", "Export"), DocSub::Export),
-            // switch rows keep the menu open (`MenuItem::switch`): the click flips, nothing else
-            Item::Read => menu_item("dm-read", "eye-open", crate::l10n::text("阅读模式"), false, false)
-                .switch(reading)
-                .shortcut(k("workspace::ReadMode", "⌃ + ⌥ + V"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Read(!reading))).into_any_element(),
-            Item::Typewriter => menu_item("dm-typewriter", crate::typewriter::ICON, crate::l10n::tr("打字机模式", "Typewriter Mode"), false, false)
-                .switch(typewriter)
-                .shortcut(k("workspace::ToggleTypewriter", if cfg!(target_os = "macos") { "⌘ + Control + T" } else { "Alt + Shift + T" }))
-                .on_hover(hover_sub(stay))
-                .on_click(move |_, window, cx| crate::typewriter::set(!typewriter, false, window, cx)).into_any_element(),
-            // 段落聚焦: its own switch, in 专注模式 or out of it (typewriter.rs)
-            Item::Paragraph => menu_item("dm-paragraph-focus", "pen-line", crate::l10n::tr("段落聚焦", "Paragraph Focus"), false, false)
-                .switch(paragraph)
-                .shortcut(k("workspace::ToggleParagraphFocus", "⌘ + ⇧ + F"))
-                .on_hover(hover_sub(stay))
-                .on_click(move |_, window, cx| crate::typewriter::set_paragraph_focus(!paragraph, false, window, cx)).into_any_element(),
-            Item::FocusToggle => menu_item("dm-focus-toggle", crate::focus::ICON, if focus { crate::l10n::tr("退出专注模式", "Exit Focus Mode") } else { crate::l10n::tr("进入专注模式", "Enter Focus Mode") }, false, false)
-                .shortcut(crate::focus::hint())
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::FocusSwitch)).into_any_element(),
-            Item::Refs => menu_item("dm-refs", "list", crate::l10n::text("显示引用列表"), false, false)
-                .switch(refs_shown)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Refs(!refs_shown))).into_any_element(),
-            // 阅读位置标记 (#710): the page's own button goes back (`editor::place`)
-            Item::Mark => menu_item("dm-mark", "pin", crate::l10n::tr("标记阅读位置", "Mark Place"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Mark)).into_any_element(),
-            Item::OnTop => menu_item("dm-on-top", crate::on_top::ICON, crate::l10n::tr("窗口保持在最前", "Keep Window on Top"), false, false)
-                .switch(on_top)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::OnTop(!on_top))).into_any_element(),
-            Item::Find => menu_item("dm-find", "text-search", crate::l10n::text("查找和替换"), false, false)
-                .shortcut(k("workspace::FindInDoc", "⌘ + F"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Find)).into_any_element(),
-            Item::Move => menu_item("dm-move", "folder-input", crate::l10n::text("移动到"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Move(mv_id))).into_any_element(),
-            Item::Pin => menu_item("dm-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::l10n::text("从“置顶”移除") } else { crate::l10n::text("添加到“置顶”") }, false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Pin(pin_id))).into_any_element(),
             // 锁定 / 解锁 (lock_ui.rs)
             Item::Lock => crate::lock_ui::lock_row("dm-lock", &id, &m.store, m.window).on_hover(hover_sub(stay)).into_any_element(),
-            Item::Child => menu_item("dm-child", "plus", crate::l10n::tr("新建子文档", "New child page"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Child(child_id))).into_any_element(),
-            // as the sidebar row's: from a main window a window of its own, sized and with the sidebar as
-            // this one; from a document's own window, the window showing it comes forward (`show_document`)
-            Item::Window => menu_item("dm-window", "copy", crate::l10n::text("在新窗口中打开"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Window(window_id))).into_any_element(),
-            Item::Copy => menu_item("dm-copy", "copy", crate::l10n::text("创建副本"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Copy(dup_id))).into_any_element(),
-            // 存为模板 (#603): a copy in the top-level folder's templates folder, for 新建 › 从模板新建
-            Item::Template => menu_item("dm-template", "template", crate::l10n::tr("存为模板", "Save as Template"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Template(tpl_id))).into_any_element(),
-            Item::UploadPictures => menu_item("dm-picgo", "export", crate::l10n::tr("上传本文全部本地图片", "Upload All Local Images"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::UploadPictures)).into_any_element(),
-            Item::CopyMd => menu_item("dm-copy-md", "doc-md", crate::l10n::text("复制为 Markdown"), false, false)
-                .shortcut(k("editor::CopyMarkdown", "⌘ + ⇧ + C"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::CopyMd)).into_any_element(),
-            // 复制路径 / 复制相对路径 (#549), as the sidebar row's: the file, for an AI tool to open
-            Item::CopyPath | Item::CopyRel => {
-                let rel = item == Item::CopyRel;
-                let (key, label, action, keys) = if rel { ("dm-copy-rel", crate::l10n::tr("复制相对路径", "Copy Relative Path"), "workspace::CopyRelativePath", "⌘ + ⌥ + ⇧ + R") } else { ("dm-copy-path", crate::l10n::tr("复制路径", "Copy Path"), "workspace::CopyPath", "⌘ + ⌥ + ⇧ + C") };
-                menu_item(key, "copy", label, false, false)
-                    .shortcut(k(action, keys))
-                    .on_hover(hover_sub(stay))
-                    .on_click(ask(to, Act::CopyPath { id: print_id, rel })).into_any_element()
+            _ => {
+                let Some(r) = row(item, m) else { return div().into_any_element() };
+                let el = menu_item(r.id, r.glyph, r.label, false, false)
+                    // switch rows keep the menu open (`MenuItem::switch`): the click flips, nothing else
+                    .when_some(r.on, |d, on| d.switch(on))
+                    .when_some(r.keys.map(|(action, keys)| crate::shortcuts::hint(action, keys)).filter(|k| !k.is_empty()), |d, k| d.shortcut(k))
+                    .when(item == Item::PageComment, |d| d.children(crate::devtools::anchor_probe("dm-page-comment")))
+                    .on_hover(hover_sub(stay));
+                // 打字机模式 and 段落聚焦 are preferences, not the window's
+                match item {
+                    Item::Typewriter => { let on = crate::prefs::typewriter(); el.on_click(move |_, window, cx| crate::typewriter::set(!on, false, window, cx)) }
+                    Item::Paragraph => { let on = crate::prefs::paragraph_focus(); el.on_click(move |_, window, cx| crate::typewriter::set_paragraph_focus(!on, false, window, cx)) }
+                    _ => el.on_click(ask(to, r.act)),
+                }.into_any_element()
             }
-            Item::Print => menu_item("dm-print", "printer", crate::l10n::text("打印"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Print(print_id))).into_any_element(),
-            Item::Lint => menu_item("dm-lint", "text-search", crate::l10n::tr("整理这篇笔记", "Lint This Note"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Lint)).into_any_element(),
-            Item::IndentAll => menu_item("dm-indent-all", "indent-increase", crate::l10n::text("全文首行缩进"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::IndentAll)).into_any_element(),
-            Item::Info => menu_item("dm-info", "info", crate::l10n::text("文档信息"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Info)).into_any_element(),
-            // 全文评论: a comment on the whole page, in the box at its end (the top bar has no 评论: the
-            // floating tab shows only on a page with comments, 飞书's)
-            Item::PageComment => menu_item("dm-page-comment", "comment", crate::l10n::tr("全文评论", "Comment on page"), false, false)
-                .children(crate::devtools::anchor_probe("dm-page-comment"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::PageComment)).into_any_element(),
-            // 历史评论 (飞书's): the page's solved comments
-            Item::Comments => menu_item("dm-comments", "comment", crate::l10n::tr("历史评论", "Comment history"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Comments)).into_any_element(),
-            Item::Delete => menu_item("dm-delete", "bin", crate::l10n::text("删除"), false, false)
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Delete(del_id))).into_any_element(),
-            // in no other menu (the menu bar has none): here, with its key
-            Item::Shortcuts => menu_item("dm-shortcuts", "keyboard", crate::l10n::text("快捷键"), false, false)
-                .shortcut(k("workspace::ToggleShortcuts", "⌘ + /"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Shortcuts)).into_any_element(),
-            Item::Settings => menu_item("dm-settings", "settings-gear", crate::l10n::text("设置"), false, false)
-                .shortcut(k("workspace::OpenSettings", "⌘ + ,"))
-                .on_hover(hover_sub(stay))
-                .on_click(ask(to, Act::Settings)).into_any_element(),
         }
     };
     for item in &list { menu = menu.child(make(*item, None)); }
@@ -243,16 +225,10 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
         Some(DocSub::View) => vec![("dm-view", view())],
         Some(DocSub::Copy) => vec![("dm-copy-menu", sub_menu("dm-copy-sub", lists.copy.clone(), DocSub::Copy, None, crate::design::menu_w::LG))],
         Some(DocSub::Export) => {
-            let (pdf, md) = (id.clone(), id.clone());
-            let mut m = Popover::new("dm-export-menu").menu().submenu().keyboard(shut_to(None)).w(px(crate::design::menu_w::SM)).child(recorder())
-                .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(ask(to, Act::Pdf(pdf)))))
-                // a board file has no Markdown; a board (open or a file) has its picture and its `.excalidraw`
-                .when(page != Page::BoardFile, |d| d.child(sub_item("dm-md", "Markdown").on_click(ask(to, Act::ExportMd(md)))))
-                .when(matches!(page, Page::Board | Page::BoardFile), |d| d
-                    .child(sub_item("dm-board-image", "PNG / SVG…").on_click(ask(to, Act::BoardFiles(false))))
-                    .child(sub_item("dm-board-scene", "Excalidraw").on_click(ask(to, Act::BoardFiles(true)))));
-            if crate::printing::SUPPORTED { m = m.child(divider()).child(make(Item::Print, Some(DocSub::Export))); }
-            vec![("dm-export", m.into_any_element())]
+            let mut p = Popover::new("dm-export-menu").menu().submenu().keyboard(shut_to(None)).w(px(crate::design::menu_w::SM)).child(recorder())
+                .children(exports(m).into_iter().map(|(id, label, act)| sub_item(id, label).on_click(ask(to, act))));
+            if crate::printing::SUPPORTED { p = p.child(divider()).child(make(Item::Print, Some(DocSub::Export))); }
+            vec![("dm-export", p.into_any_element())]
         }
         Some(DocSub::Width) | None => vec![],
     };

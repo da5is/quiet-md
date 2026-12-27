@@ -16,7 +16,9 @@ actions!(workspace, [ToggleFocus]);
 /// Ctrl+. is Microsoft Pinyin's 中英文标点 switch, and F11 is already full screen there.
 pub const KEY: &str = if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-shift-enter" };
 /// The key as the UI writes it.
-pub fn hint() -> &'static str { crate::shortcuts::hint("workspace::ToggleFocus", if cfg!(target_os = "macos") { "⌘ + ." } else { "Ctrl + Shift + Enter" }) }
+/// Its action and built-in keys, as the menus write them.
+pub const KEYS: (&str, &str) = ("workspace::ToggleFocus", if cfg!(target_os = "macos") { "⌘ + ." } else { "Ctrl + Shift + Enter" });
+pub fn hint() -> &'static str { crate::shortcuts::hint(KEYS.0, KEYS.1) }
 
 pub fn bind_keys(cx: &mut App) {
     // Bound as written on each platform (`pc_binding` would read ctrl-shift-enter as Cocoa's).

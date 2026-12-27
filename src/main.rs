@@ -83,6 +83,7 @@ mod disk_watch;
 mod disk_poll;
 mod docinfo;
 mod copy_path;
+mod command_palette;
 mod docmenu;
 mod editor;
 mod rich_text;
@@ -384,6 +385,7 @@ pub(crate) fn init_app(cx: &mut App) {
     board::bind_keys(cx);
     board::bind_late_keys(cx);
     regions::bind_keys(cx);
+    command_palette::bind_keys(cx);
     drop(keys);
     perf::timed("prefs", crate::prefs::load);
     settings::apply_appearance(&crate::prefs::prefs().appearance);
