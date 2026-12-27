@@ -547,6 +547,9 @@ fn the_guide_is_the_skills_reference() {
     assert!(skill.starts_with("---\nname: quiet-md\ndescription: "), "the frontmatter comes first");
 }
 
+/// Built as a fork's packages are (ci.yml, windows.yml): it counts and sends nothing.
+const SILENT: bool = match option_env!("QUIET_BUILD_NO_TELEMETRY") { Some(v) => !v.is_empty(), None => false };
+
 /// `quiet` counting into `usage` (a file of the test's own), nothing in the environment turning it off.
 fn counted(lib: &Path, usage: &Path, args: &[&str], url: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_quiet"));
@@ -561,6 +564,12 @@ fn counted(lib: &Path, usage: &Path, args: &[&str], url: Option<&str>) -> Output
 fn usage_is_counted_by_command_name_only() {
     let lib = library(&[("Secret plan", PLAN)]);
     let usage = lib.with_extension("usage.json");
+    // A fork's build (ci.yml, windows.yml) counts nothing, whatever is asked of it.
+    if SILENT {
+        let first = counted(&lib, &usage, &["read", "Secret plan"], None);
+        assert!(!usage.exists() && !String::from_utf8_lossy(&first.stderr).contains("telemetry"));
+        return
+    }
     let first = counted(&lib, &usage, &["read", "Secret plan"], None);
     assert!(String::from_utf8_lossy(&first.stderr).contains("quiet telemetry off"), "said once that it counts");
     let again = counted(&lib, &usage, &["table", "add", "Secret plan", "--set", "x=1"], None);
@@ -593,6 +602,7 @@ fn usage_is_counted_by_command_name_only() {
 
 #[test]
 fn finished_days_are_sent_and_forgotten() {
+    if SILENT { return }
     use std::io::{Read, Write};
     let lib = library(&[]);
     let usage = lib.with_extension("usage.json");

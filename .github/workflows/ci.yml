@@ -95,6 +95,9 @@ jobs:
     runs-on: windows-2022
     # The build, tests and packaging take 60 to 75 minutes, and the sync fuzz comes on top.
     timeout-minutes: 120
+    env:
+      # A fork's packages report nothing to Quiet's servers (src/crash.rs, `build_is_silent`), as in windows.yml.
+      QUIET_BUILD_NO_TELEMETRY: ${{ github.repository != 's1dashu/quiet-md' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
