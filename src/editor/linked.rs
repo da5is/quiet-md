@@ -52,6 +52,8 @@ thread_local! {
     static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The pages edited in one since it was last saved, those above among them.
     static CHANGED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    /// Those of them typed in where all of the page is: a section's save doesn't write that, and it is a tab's when that view is gone.
+    static BESIDE: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
 
 /// The views' editors of document `id`, but `but`.
@@ -383,6 +385,7 @@ pub(crate) fn mirror(id: &str, editor: &Entity<Editor>, cx: &mut App) {
     editor.update(cx, |e, _| e.core.scope_edited());
     if !editor.read(cx).core.in_step() { return }
     CHANGED.with(|c| c.borrow_mut().insert(id.to_string()));
+    if !editor.read(cx).core.is_within() { BESIDE.with(|b| b.borrow_mut().insert(id.to_string())); }
     let core = editor.read(cx).core.clone();
     if let Some(host) = host() { (host.mirror)(id, &core, cx) }
     for e in editors(id, Some(editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
@@ -407,7 +410,7 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
         Ok(meta) => {
             let wrote = meta.is_some();
             // (a view of all of the page may have more, which is its own to save)
-            let left = within && editors(id, None).iter().any(|e| !e.read(cx).core.is_within());
+            let left = within && (editors(id, None).iter().any(|e| !e.read(cx).core.is_within()) || BESIDE.with(|b| b.borrow().contains(id)) && !behind(id, cx).is_empty());
             if left { UNSAVED.with(|u| u.borrow_mut().remove(id)); } else { saved_now(id); }
             // changed outside since it was read: the save merged the two, every view of it takes the merge,
             // and where both changed the same words its bar comes up, as when a window saves
@@ -479,7 +482,7 @@ fn save_any(id: &str, cx: &mut App) {
 /// What is typed in page `id`'s sections is in its file, or in no page but its own.
 pub(crate) fn settle(id: &str, cx: &mut App) { if !typed(id, cx).is_empty() { save_any(id, cx); } }
 
-fn saved_now(id: &str) -> bool { let u = UNSAVED.with(|u| u.borrow_mut().remove(id)).is_some(); CHANGED.with(|c| c.borrow_mut().remove(id)) || u }
+fn saved_now(id: &str) -> bool { BESIDE.with(|b| b.borrow_mut().remove(id)); let u = UNSAVED.with(|u| u.borrow_mut().remove(id)).is_some(); CHANGED.with(|c| c.borrow_mut().remove(id)) || u }
 
 /// Page `id`'s file is not there any more, nor under another name.
 fn gone(id: &str, store: &SharedStore) -> bool { store.file_path(id).is_none_or(|p| matches!(p.try_exists(), Ok(false))) }

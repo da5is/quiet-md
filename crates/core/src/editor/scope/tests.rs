@@ -270,3 +270,18 @@ fn a_heading_typed_inside_takes_nothing_from_the_section_around() {
     let now = words(&a.scope_save().unwrap().now);
     assert!(now.contains("one|New|two") && now.ends_with("last"), "{now}");
 }
+
+/// A page read anew has other ids: two editors of one section are still known for that once both have it, also one that was out of step.
+#[test]
+fn two_of_one_section_are_told_after_the_page_was_read_anew() {
+    let read = || parse_file("# Day\n\n## [[Alpha]]\n\none\n\n## After\n\nend\n", "n", None);
+    let doc = read();
+    let key = crate::sections::scope_at(&doc, &[], 1).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &key, 0).unwrap(), Core::within(doc, &key, 0).unwrap());
+    a.filed();
+    b.filed();
+    a.set_apart(a.scope_blocks());
+    let page = Arc::new(read());
+    assert!(a.follow(page.clone(), None) && b.follow(page, None));
+    assert!(a.scope_holds(&b) && b.scope_holds(&a));
+}

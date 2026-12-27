@@ -400,6 +400,8 @@ impl Core {
             let all = Place { to: at.to + if w.part == Part::Item { 0 } else { hidden as u32 }, ..at.clone() };
             if w.lost.is_some() && !w.apart.as_ref().is_some_and(|b| alike(b, all.blocks(&whole).unwrap_or_default())) { return false }
             let w = self.within.as_mut().unwrap();
+            // (read anew, the heading has another id)
+            if w.part != Part::Item && let Some(h) = whole.blocks.get((at.from as usize).wrapping_sub(1)) { w.head = h.id; }
             (w.whole, w.at, w.hidden, w.lost) = (whole, at, hidden, None);
             self.shared = Shared::default();
             return true
@@ -407,6 +409,8 @@ impl Core {
         if self.doc.comments != whole.comments { self.generation += 1; self.doc.comments.clone_from(&whole.comments); }
         if new == &old[..] {
             let w = self.within.as_mut().unwrap();
+            // (read anew, the heading has another id)
+            if w.part != Part::Item && let Some(h) = whole.blocks.get((at.from as usize).wrapping_sub(1)) { w.head = h.id; }
             (w.whole, w.at, w.hidden, w.lost) = (whole, at, hidden, None);
             self.shared = Shared::default();
             self.keep_good();

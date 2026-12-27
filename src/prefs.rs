@@ -45,9 +45,16 @@ pub fn lint_on_save() -> bool { LINT_ON_SAVE.load(Ordering::Relaxed) }
 #[cfg(test)]
 pub fn set_lint_on_save(on: bool) { LINT_ON_SAVE.store(on, Ordering::Relaxed); }
 pub fn lint_off() -> Vec<String> { LINT_OFF.read().unwrap_or_else(|e| e.into_inner()).clone() }
-pub fn day_stream() -> bool { DAY_STREAM.load(Ordering::Relaxed) }
+pub fn day_stream() -> bool {
+    #[cfg(test)]
+    if let Some(on) = DAY_STREAM_HERE.get() { return on }
+    DAY_STREAM.load(Ordering::Relaxed)
+}
+// (a test's own, on its thread: others run beside it)
 #[cfg(test)]
-pub fn set_day_stream(on: bool) { DAY_STREAM.store(on, Ordering::Relaxed); }
+thread_local! { static DAY_STREAM_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub fn set_day_stream(on: bool) { DAY_STREAM_HERE.set(Some(on)); }
 pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && !crate::reduce_motion::on() }
 /// 打字机模式 is on (typewriter.rs).
 pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
