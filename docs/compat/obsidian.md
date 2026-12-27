@@ -13,7 +13,7 @@
 2. **整篇回退**（`write_file_with`）：拼接结果读回不一致时整篇按标准形式重写。2026-12-02 已改：先试完整转义；标准形式本身也读不回时保留没动的行（随机 3000 个文件里，回退的 2 例都属于这种）。剩：标准形式能读回、拼接却读不回时仍整篇重写，随机测试里没出现，待改成逐块回退。
 3. ~~粘贴图片进隐藏的 `.assets/`~~：2026-12-02 已修（#513）。库里的 Obsidian 库保存 Markdown 时，用到的库内图片和附件复制到 `attachmentFolderPath`，粘贴的图片命名为 `Pasted image <时间>`，链接按 `useMarkdownLinks`、`newLinkFormat` 写。剩：「导入 Markdown」新建的文件第一次写入时仍链到 `.assets/`，下次改到图片那一块才搬。
 4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。`.quiet/` 不再放进 Obsidian 库（2026-12-25），改在本机应用数据里。
-5. 笔记 / PDF 嵌入不渲染、块 ID 链接 2026-12-26 起跳转；改名更新 `![[…]]` 已修。
+5. 笔记的一部分 / PDF 嵌入不渲染（单独一行的 `![[Note]]` 显示为预览）、块 ID 链接 2026-12-26 起跳转；改名更新 `![[…]]` 已修。
 6. 属性栏已有（2026-12-05）；还不认 `aliases` / `tags`，没有标签索引（front-matter.md 第二期）。
 7. `.canvas` 被忽略，`.base` 打开成它所选文件夹的表格；`==高亮==`、`%%注释%%` 在 Obsidian 库里画成高亮和淡色（2026-12-26），文字不变。
 
@@ -63,7 +63,7 @@
 | `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | `compat_obsidian` |
 | `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：库里的 Obsidian 库写成 `![[名字\|宽度]]`，库外的本机文件写成 `![](路径)` 或 `<img width>`（等价改写） | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
 | 粘贴/插入图片和附件的位置 | 往返 | 保存时复制到 `attachmentFolderPath`（`/` 或不设＝库根，`./`＝同目录，`./x`＝同目录下的 x，其他＝库内文件夹）。命名为 `<笔记名>-<原文件名>`，粘贴的图片用时间代替文件名，重名时加 `-1`；直接粘贴、拖入、选择的文件马上复制（`src/editor/attach.rs`），其余保存时复制；`useMarkdownLinks` 为假时写 `![[…]]`，否则写 `![](…)`；路径按 `newLinkFormat`（默认 shortest） | 复制出的副本不再搬动，`.assets/` 里的原件由未用资源清理处理 | `markdown::Attach`、`Writer::attached`、`store.rs` `write_doc_against` | `markdown::tests::attachments_follow_the_vaults_settings`、`store::tests::pictures_in_an_obsidian_vault_go_where_the_vault_keeps_attachments`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written` |
-| `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开（用户定：不做嵌入渲染） | 不变；改名时跟着更新 | `markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
+| `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | 单独一行的 `![[Note]]` 显示为那篇笔记的预览（嵌入，#831）；带 `#标题`、`#^id` 的和文字中间的**显示为原文** | 不变；改名时跟着更新 | `markdown::wiki_page_embeds`、`markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | `![[doc.pdf#page=3]]`、`![[表.xlsx]]` | 往返 | 仓库里单独一行、或列表项（含待办、有序）里只有它时是文件卡片，点一下用默认应用打开；在文字中间是链接；其他文件夹里是原文 | 不变 | `paste::lone_embed`、`markdown::wiki_file_embeds` | `compat_obsidian`、`a_list_items_sole_image_round_trips` |
 
 ### 块
@@ -122,7 +122,7 @@
 
 ## Obsidian Linter
 
-读 `.obsidian/plugins/obsidian-linter/data.json`（只读，任何版本；读不懂就用默认规则），支持 15 条规则：`file-name-heading`（只给 Quiet 里新建、有内容、没有 H1 的笔记）、`header-increment`（只提示，预览后才改）、`heading-blank-lines`、代码块 / 表格 / 引用 / 分隔线前后空行、`consecutive-blank-lines`、`unordered-list-style`、`ordered-list-style`、`emphasis-style`、`strong-style`、`no-bare-urls`、`trailing-spaces`、`line-break-at-document-end`。只在 Ctrl+S 时整理改过的行，或在预览确认后整理整篇；YAML 规则和其他规则忽略。和插件的差别见 docs/design/obsidian-vault.md 6.4。实现：`crates/core/src/lint.rs`、`src/editor/lint.rs`、`quiet lint`；测试：`lint::tests`、`store::lint::tests`、`tools/harness/vault_lint.py`。
+读 `.obsidian/plugins/obsidian-linter/data.json`（只读，任何版本；文件在但读不出来就不整理；没有这个文件时，Ctrl+S 默认不整理，在设置里打开后或手动整理时用 Quiet 自己的规则），支持 15 条规则：`file-name-heading`（只给 Quiet 里新建、有内容、没有 H1 的笔记）、`header-increment`（只提示，预览后才改）、`heading-blank-lines`、代码块 / 表格 / 引用 / 分隔线前后空行、`consecutive-blank-lines`、`unordered-list-style`、`ordered-list-style`、`emphasis-style`、`strong-style`、`no-bare-urls`、`trailing-spaces`、`line-break-at-document-end`。只在 Ctrl+S 时整理改过的行，或在预览确认后整理整篇；YAML 规则和其他规则忽略。和插件的差别见 docs/design/obsidian-vault.md 6.4。实现：`crates/core/src/lint.rs`、`src/editor/lint.rs`、`quiet lint`；测试：`lint::tests`、`store::lint::tests`、`tools/harness/vault_lint.py`。
 
 ## 语料测试
 
