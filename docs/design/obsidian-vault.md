@@ -2,6 +2,8 @@
 
 Status: phases 0 to 6 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Phase 6: the graph, the command palette, other files in the list, comments and highlights, unlinked mentions, a topic on paper (6.3, 6.6 to 6.11). The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
+How to use it, and the checks by hand on Windows: [OBSIDIAN_VAULT.md](../OBSIDIAN_VAULT.md).
+
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
 ## 1. Goal
