@@ -56,23 +56,126 @@ pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> 
     Ok(())
 }
 /// `from` in the place of the file `to`, which is kept as `backup` (ReplaceFileW: `to` keeps its creation
-/// time, permissions and streams). When it fails `to` is as it was: the one failure that has already
-/// moved it away (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) is put right.
+/// time, permissions and streams). When it fails `to` is as it was, or the error says where it is (`put_back`).
 #[cfg(windows)]
 pub fn replace_file(from: &Path, to: &Path, backup: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let (a, b, c) = (wide(from), wide(to), wide(backup));
+    let (a, b, c) = (wide(from)?, wide(to)?, wide(backup)?);
     let marked = lock_flag(to);
     if marked { set_lock_flag(to, false)?; }
     // SAFETY: strings ending in a nul, alive for the call; the reserved arguments null.
     let r = if unsafe { ReplaceFileW(b.as_ptr(), a.as_ptr(), c.as_ptr(), 0, std::ptr::null(), std::ptr::null()) } != 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
-    if r.is_err() && !to.fs_exists() && backup.fs_exists() { let _ = std::fs::rename(backup, to); }
+    let r = r.map_err(|e| put_back(e, to, backup, &mut |a, b| std::fs::rename(a, b), &mut |ms| std::thread::sleep(std::time::Duration::from_millis(ms))));
     if marked { let _ = set_lock_flag(to, true); }
     r?;
     crate::journal::saw(crate::journal::Op::Rename(from.to_path_buf(), to.to_path_buf()));
     Ok(())
+}
+
+/// ReplaceFileW failed with `e`. In a few of its failures (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, 1177, and it is not to be relied on that
+/// 1176 is none of them) `to` has been moved to `backup` by then: it is moved back, tried as long as a virus scanner or a sync service may hold it.
+/// What is to be told: `e` with `to` in its place, or else where what it held is.
+#[cfg(any(windows, test))]
+fn put_back(e: io::Error, to: &Path, backup: &Path, rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>, rest: &mut dyn FnMut(u64)) -> io::Error {
+    if !backup.fs_exists() { return e }
+    let mut why = None;
+    // (never over what another program has put there since)
+    for ms in [5, 10, 20, 40, 80, 160, 320, 400, 0] {
+        if to.fs_exists() { break }
+        match rename(backup, to) { Ok(()) => return e, Err(r) => why = Some(r) }
+        if ms > 0 { rest(ms); }
+    }
+    let why = why.map(|r| format!("; {r}")).unwrap_or_default();
+    io::Error::other(format!("没有保存，原来的文件也没能放回原处，它现在是 {}（{e}{why}）", backup.display()))
+}
+
+/// `path` as a Windows call takes it whatever its length, a nul after it. (`std::fs` does the same by itself.)
+#[cfg(windows)]
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut w = verbatim(std::path::absolute(path)?.as_os_str().encode_wide().collect());
+    w.push(0);
+    Ok(w)
+}
+
+/// An absolute path without `.`, `..` or `/` in it, as Windows takes it past 260 characters: `\\?\C:\…`, `\\?\UNC\server\share\…`.
+#[cfg(any(windows, test))]
+fn verbatim(path: Vec<u16>) -> Vec<u16> {
+    let is = |s: &str| path.iter().copied().take(s.len()).eq(s.encode_utf16());
+    let with = |s: &str, from: usize| s.encode_utf16().chain(path[from..].iter().copied()).collect();
+    // (`\\?\…` is that already, `\\.\…` names a device)
+    if is(r"\\?\") || is(r"\\.\") { path } else if is(r"\\") { with(r"\\?\UNC\", 2) } else if path.get(1) == Some(&(b':' as u16)) { with(r"\\?\", 0) } else { path }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_is_given_verbatim() {
+        let of = |p: &str| String::from_utf16(&verbatim(p.encode_utf16().collect())).unwrap();
+        assert_eq!(of(r"C:\Users\x\OneDrive - Contoso, Inc\a b.md"), r"\\?\C:\Users\x\OneDrive - Contoso, Inc\a b.md");
+        assert_eq!(of(r"\\server\share\a.md"), r"\\?\UNC\server\share\a.md");
+        for as_is in [r"\\?\C:\a.md", r"\\?\UNC\server\share\a.md", r"\\.\NUL", "a.md", ""] { assert_eq!(of(as_is), as_is); }
+    }
+
+    /// The failure that has moved the file away: moved back as soon as whoever holds it lets go, or the error says where it is.
+    #[test]
+    fn a_file_moved_away_by_a_failed_replace_comes_back() {
+        for code in [1176, 1177] {
+            let d = TestDir::new("quiet-put-back");
+            create_dir_all(&d).unwrap();
+            let (to, backup) = (d.join("n.md"), d.join("n.md.x.tmp"));
+            let gone = || { write(&backup, "the note").unwrap(); let _ = remove_file(&to); };
+            let fail = |rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>| { let mut waited = 0; (put_back(io::Error::from_raw_os_error(code), &to, &backup, rename, &mut |ms| waited += ms), waited) };
+            gone();
+            let mut busy = 3;
+            let (e, waited) = fail(&mut |a, b| if busy > 0 { busy -= 1; Err(io::Error::from_raw_os_error(5)) } else { std::fs::rename(a, b) });
+            assert_eq!((e.raw_os_error(), waited), (Some(code), 35));
+            assert!(read_to_string(&to).unwrap() == "the note" && !backup.fs_exists());
+            // held for good: nothing is lost sight of
+            gone();
+            let (e, _) = fail(&mut |_, _| Err(io::Error::from_raw_os_error(5)));
+            assert!(e.raw_os_error().is_none() && e.to_string().contains("n.md.x.tmp"), "{e}");
+            assert_eq!(read_to_string(&backup).unwrap(), "the note");
+            // another program's file there by now is not written over
+            let (e, _) = fail(&mut |_, _| { write(&to, "theirs").unwrap(); Err(io::Error::from_raw_os_error(5)) });
+            assert!(e.to_string().contains("n.md.x.tmp") && read_to_string(&to).unwrap() == "theirs");
+            // where nothing was moved, there is nothing to do
+            remove_file(&backup).unwrap();
+            assert_eq!(fail(&mut |_, _| panic!("moved")).0.raw_os_error(), Some(code));
+        }
+    }
+
+    /// OneDrive's folders make long paths: the three names given to the system may each be past 260 characters.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_a_long_path_is_replaced_and_kept() {
+        let d = TestDir::new("quiet-long-path");
+        let mut dir = d.join("OneDrive - Contoso, Inc");
+        while dir.as_os_str().len() < 300 { dir = dir.join("a folder, with spaces and a comma in its name"); }
+        create_dir_all(&dir).unwrap();
+        let (to, from, backup) = (dir.join("Some note, of a long name.md"), dir.join("Some note, of a long name.md.a.tmp"), dir.join("Some note, of a long name.md.b.tmp"));
+        write(&to, "before").unwrap();
+        write(&from, "after").unwrap();
+        replace_file(&from, &to, &backup).unwrap();
+        assert_eq!((read_to_string(&to).unwrap(), read_to_string(&backup).unwrap(), from.fs_exists()), ("after".into(), "before".into(), false));
+        // only the backup's name is past it, as with a path of 219 characters and more
+        let mut dir = d.join("b");
+        create_dir_all(&dir).unwrap();
+        let more = 235 - dir.as_os_str().len().min(200);
+        dir = dir.join("c".repeat(more.saturating_sub(8).max(1)));
+        create_dir_all(&dir).unwrap();
+        let to = dir.join("n.md");
+        write(&to, "before").unwrap();
+        let mut backup = to.clone().into_os_string();
+        backup.push(".0d1f2a3b-0000-0000-0000-000000000000.tmp");
+        write(dir.join("t"), "after").unwrap();
+        replace_file(&dir.join("t"), &to, Path::new(&backup)).unwrap();
+        assert_eq!((read_to_string(&to).unwrap(), read_to_string(&backup).unwrap()), ("after".into(), "before".into()));
+        // asked for its attributes as its folder lists them
+        assert!(!is_dataless(&to) && listed_attributes(&to) != 0);
+    }
 }
 #[cfg(not(target_family = "wasm"))]
 pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
@@ -243,16 +346,16 @@ fn recalled(attributes: u32) -> bool { attributes & (0x0040_0000 | 0x0004_0000) 
 /// itself would open it. 0 when there is none.
 #[cfg(windows)]
 fn listed_attributes(path: &Path) -> u32 {
-    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let Ok(wide) = wide(path) else { return 0 };
     // SAFETY: a plain C struct of integers, for which all zeroes is a value.
     let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: a string ending in a nul, and a struct of the right size, both alive for the call.
     let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
     if h == INVALID_HANDLE_VALUE {
-        // (a path too long for it: what the file says, opened for its attributes alone)
+        // (not listed, or not to be: what the file says, opened for its attributes alone)
         return std::fs::symlink_metadata(path).map_or(0, |m| m.file_attributes());
     }
     // SAFETY: the handle just made, closed once.

@@ -158,19 +158,28 @@ fn swap(tmp: &Path, path: &Path, backup: &Path) -> std::io::Result<bool> {
         return crate::vfs::rename(tmp, path).map(|_| true)
     }
     #[cfg(windows)]
-    for wait in [5, 10, 20, 40, 80, 160, 320, 400, 0] {
-        match crate::vfs::replace_file(tmp, path, backup) {
-            // (as `replace`: a file the virus scanner or OneDrive has open for a moment)
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 1175)) && wait > 0 => std::thread::sleep(std::time::Duration::from_millis(wait)),
-            // A disk or share without it (FAT, some network drives), or one a filter won't have it on.
-            Err(e) if matches!(e.raw_os_error(), Some(1 | 50 | 87)) => break,
-            Err(e) => return Err(e),
-            Ok(()) => return Ok(true),
-        }
-    }
+    if swap_by(path, &mut || crate::vfs::replace_file(tmp, path, backup), &mut |ms| std::thread::sleep(std::time::Duration::from_millis(ms)))? { return Ok(true) }
     #[cfg(not(windows))]
     let _ = backup;
     replace(tmp, path).map(|_| false)
+}
+
+/// `replace`, ReplaceFileW's, tried again while another program has the file open for a moment. False: it is to be renamed over instead.
+#[cfg(any(windows, test))]
+fn swap_by(path: &Path, replace: &mut dyn FnMut() -> std::io::Result<()>, rest: &mut dyn FnMut(u64)) -> std::io::Result<bool> {
+    for wait in [5, 10, 20, 40, 80, 160, 320, 400, 0] {
+        let Err(e) = replace() else { return Ok(true) };
+        match e.raw_os_error() {
+            // A disk or share without it (FAT, some network drives), one a filter won't have it on, or a name it finds too long though the disk has it.
+            Some(1 | 3 | 50 | 87 | 206) => return Ok(false),
+            // (neither the file nor what replaced it is there: only the new one)
+            Some(1176 | 1177) if !path.fs_exists() => return Ok(false),
+            // (as `replace`: a file the virus scanner or OneDrive has open for a moment. By 1176 and 1177 it is in its place again: `vfs::put_back`)
+            Some(5 | 32 | 1175 | 1176 | 1177) if wait > 0 => rest(wait),
+            _ => return Err(e),
+        }
+    }
+    unreachable!("the last wait is none")
 }
 
 pub(crate) fn not_written(path: &Path) -> anyhow::Error {
@@ -236,6 +245,25 @@ pub(crate) fn text_if_there(path: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(anyhow::anyhow!("无法读取文件，没有覆盖：{e}")),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replace_that_fails_is_tried_again_or_done_by_a_rename() {
+    let d = crate::vfs::TestDir::new("quiet-swap-by");
+    crate::vfs::create_dir_all(&d).unwrap();
+    let path = d.join("n.md");
+    crate::vfs::write(&path, "n").unwrap();
+    let go = |codes: &[i32]| { let (mut n, mut waited) = (0, 0); let r = swap_by(&path, &mut || { n += 1; codes.get(n - 1).map_or(Ok(()), |c| Err(std::io::Error::from_raw_os_error(*c))) }, &mut |ms| waited += ms); (r.map_err(|e| e.raw_os_error()), n, waited) };
+    assert_eq!(go(&[]), (Ok(true), 1, 0));
+    assert_eq!(go(&[5, 32, 1175, 1176, 1177]), (Ok(true), 6, 155));
+    assert_eq!(go(&[5; 20]), (Err(Some(5)), 9, 1035));
+    for c in [1, 3, 50, 87, 206] { assert_eq!(go(&[c]), (Ok(false), 1, 0)); }
+    assert_eq!(go(&[2]), (Err(Some(2)), 1, 0));
+    // (an error of `put_back`'s, which says where the note is, has no number: told at once)
+    assert!(swap_by(&path, &mut || Err(std::io::Error::other("moved")), &mut |_| panic!("tried again")).is_err());
+    crate::vfs::remove_file(&path).unwrap();
+    assert_eq!(go(&[1176]), (Ok(false), 1, 0));
 }
 
 #[cfg(test)]

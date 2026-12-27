@@ -785,6 +785,7 @@ pub(super) fn diagnostic_for(message: &str, english: bool) -> String {
         ("这一段已不在它的笔记里，没有写入", "This section is no longer in its note, so nothing was written"),
         ("写入会改动这一段以外的内容，没有写入", "Writing it would change other parts of its note, so nothing was written"),
         ("这里的 %% 会和这一段以外的 %% 连成注释，没有写入", "A %% here would make a comment with one outside this section, so nothing was written"),
+        ("没有保存，原来的文件也没能放回原处，它现在是 {}（{}）", "Not saved, and the file as it was could not be put back in its place. It is now {} ({})"),
         ("无法读取文件，没有覆盖：{}", "Could not read the file, so it was not overwritten: {}"),
         ("无法保存另一个程序写入的内容，没有覆盖文件：{}", "Could not keep what another app wrote, so the file was not overwritten: {}"),
         ("这篇文档还在从云端下载，请稍后再打开", "This document is still downloading from the cloud. Open it again in a moment."),
