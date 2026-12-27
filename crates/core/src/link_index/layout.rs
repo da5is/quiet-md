@@ -213,7 +213,7 @@ mod tests {
         let own = (1..20).map(|i| far(at[0], at[i])).sum::<f32>() / 19.;
         let other = (1..20).map(|i| far(at[20], at[i])).sum::<f32>() / 19.;
         assert!(own * 1.6 < other, "{own} {other}");
-        let d = |i: usize| if i % 20 == 0 && i < 40 { 19 } else if i == 40 { 0 } else { 1 };
+        let d = |i: usize| if i.is_multiple_of(20) && i < 40 { 19 } else if i == 40 { 0 } else { 1 };
         for i in 0..41 { for j in i + 1..41 { assert!(far(at[i], at[j]) >= radius(d(i)) + radius(d(j)) - 0.5, "{i} {j}"); } }
     }
 
