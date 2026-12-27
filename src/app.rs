@@ -791,7 +791,7 @@ impl Workspace {
                     && let Err(error) = this.store.recover_later(&ed.read(cx).core.doc) {
                     crate::logging::write(&format!("Could not preserve unsaved document: {error:#}"));
                 }
-                if !this.store.file_task_busy() && let Err(e) = crate::editor::linked::save_open(cx) { crate::logging::write(&format!("Could not preserve a page edited inside another: {e:#}")); }
+                if !this.store.file_task_busy() && let Err(e) = crate::editor::linked::save_quitting(cx) { crate::logging::write(&format!("Could not preserve a page edited inside another: {e:#}")); }
                 // What was written last is what was last seen of it, as when the page is left (#488); a 数据表 behind too.
                 if !this.unsaved && let Some(id) = &this.current { this.store.forget_loaded(id); }
                 for (id, _) in this.parked_pages_open() { this.store.table_left(&id); }
@@ -1218,12 +1218,8 @@ impl Workspace {
     /// The rest of `ed`'s page, if it was opened from its first part and the rest is parsed
     /// (`wait`: parsed now if it isn't yet, as before a save). False while it is still on its way.
     pub(crate) fn take_rest(&mut self, id: &str, ed: &Entity<Editor>, wait: bool, cx: &mut Context<Self>) -> bool {
-        let Some(whole) = (match &ed.read(cx).rest { Some((r, _)) => r.take(wait), None => return true }) else { return false };
         let _s = crate::devtools::span("take_rest");
-        let mut raw = Some(whole);
-        let whole = match self.store.with(Some(id), |s| Ok(s.finish_markdown_rest(id, raw.take().unwrap_or_default()))) { Ok(d) => d, Err(_) => raw.unwrap_or_default() };
-        ed.update(cx, |e, cx| e.take_rest(whole, cx));
-        true
+        crate::editor::linked::take_rest(id, ed, &self.store, wait, cx)
     }
 
     /// An editor's word about the library, whichever tab it is in: a 数据库's 笔记 cells
@@ -1358,7 +1354,7 @@ impl Workspace {
         let shared = cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
             .any(|w| w.update(cx, |ws, _, _| ws.current.as_deref() == Some(id) || !ws.parked_editors(id).is_empty()).unwrap_or(false))
             || !self.parked_editors(id).is_empty()
-            || !crate::editor::linked::editors(id, None).is_empty();
+            || crate::editor::linked::editors(id, None).iter().any(|e| e.read(cx).core.in_step());
         // A big page opened from its first part (`MarkdownRest`) unless it is to come back further on
         // than that (阅读位置).
         let top = self.store.scroll_top(id);
@@ -1414,7 +1410,8 @@ impl Workspace {
             e
         });
         // Reuse the live state, including unsaved edits and undo history.
-        if let Some(peer) = self.document_peers(id, window, cx).first().cloned() {
+        // (a section that was lost, or could not be saved, has a page of its own)
+        if let Some(peer) = self.document_peers(id, window, cx).into_iter().find(|p| p.read(cx).core.in_step()) {
             // (one opened from its first part takes its rest first: this one would never get it)
             self.take_rest(id, &peer, true, cx);
             let core = peer.read(cx).core.clone();
@@ -1441,6 +1438,8 @@ impl Workspace {
             && self.document_peers(previous, window, cx).is_empty() { self.store.forget_loaded(previous); }
         self.editor = Some(editor);
         self.current = Some(id.to_string());
+        // (it has what is typed in a card or a day and not saved: taken in from the file, that would be gone)
+        if crate::editor::linked::unsaved(id, cx) { self.unsaved = true; }
         // The disk loop looks at the new document's file now (a page read off the main thread may have
         // been written meanwhile, its change reported while another was open), and follows its folder
         // if it is outside the top-level folders.
@@ -1832,7 +1831,8 @@ impl Workspace {
         let row = r.id.clone();
         let r = Rename { id: self.note_or(&r.id), ..r };
         if commit && old.is_some_and(|o| o != title) {
-            if let Some(peer) = self.document_peers(&r.id, window, cx).first() {
+            // (a section has no title to change)
+            if let Some(peer) = self.document_peers(&r.id, window, cx).iter().find(|p| !p.read(cx).core.is_within()) {
                 peer.update(cx, |e, cx| e.set_title(&title, cx));
             } else {
                 // The open document's words are on disk before its file is written with the new title.
@@ -1899,10 +1899,11 @@ impl Workspace {
             let parked = h.update(cx, |ws, _, _| { ws.parked_unsaved(id, &[], true); ws.parked_editors(id) }).unwrap_or_default();
             for ed in parked { ed.update(cx, |e, cx| e.receive_document(core, cx)); }
         }
+        let (title, icon) = crate::editor::linked::title_of(core);
         for (ws, ed) in Self::showing(id, cx) {
             ed.update(cx, |e, cx| e.receive_document(core, cx));
             ws.update(cx, |ws, cx| {
-                for entry in ws.entries.edit().iter_mut().filter(|e| e.id == id) { entry.title = core.doc.title.text.clone(); entry.icon = core.doc.icon.clone(); }
+                for entry in ws.entries.edit().iter_mut().filter(|e| e.id == id) { entry.title = title.clone(); entry.icon = icon.clone(); }
                 ws.unsaved = true;
                 cx.notify();
             });
@@ -2159,6 +2160,12 @@ impl Workspace {
         // A rename or move on its way lands first: this save then goes where the file is.
         self.settle_tree_writes(cx);
         if links { self.follow_moved_links(cx); }
+        if !crate::editor::linked::editors(&id, None).is_empty() {
+            let mut all = vec![ed.clone()];
+            all.extend(self.parked_editors(&id));
+            for peer in Self::other_workspaces(cx) { let w = peer.read(cx); all.extend(w.parked_editors(&id)); if w.current.as_deref().is_some_and(|c| self.store.same_file(c, &id)) { all.extend(w.editor.clone()); } }
+            crate::editor::linked::before_saving(&id, &all, cx);
+        }
         Some((id, ed))
     }
 
@@ -2226,6 +2233,7 @@ impl Workspace {
                     self.unsaved = false;
                 }
                 self.sort(cx);
+                crate::editor::linked::page_saved(&id, clean, cx);
                 self.take_outside_merge(&id, cx);
                 self.show_copy_of(&id, cx);
                 self.follow_shrunk(&id, cx);
@@ -2291,7 +2299,12 @@ impl Workspace {
     fn land_save_job(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(l) = self.autosave.land(&self.store, self.current.as_deref(), self.editor.as_ref(), cx) else { return };
         match l.done {
-            Some((row, r)) => { let failed = r.is_err(); self.after_saving(&l.id, &l.ed, row, r, l.clean && !failed, cx); }
+            Some((row, r)) => {
+                let failed = r.is_err();
+                // (a card typed in since goes by what the file has now)
+                if !failed && !l.clean && l.here && !crate::editor::linked::editors(&l.id, None).is_empty() && let Some(d) = self.autosave.wrote().cloned() { crate::editor::linked::page_saved_as(&l.id, &d, cx); }
+                self.after_saving(&l.id, &l.ed, row, r, l.clean && !failed, cx);
+            }
             // Not as it was when taken (changed outside, moved): saved here, which merges.
             None => if l.here { self.unsaved = true; self.flush_in_use(cx); },
         }

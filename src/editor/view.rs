@@ -450,6 +450,10 @@ pub struct Editor {
     pub embedded: bool,
     /// Drawn whole, at its own height, inside another page: a section on a topic page (topic.rs).
     pub(super) flow: Option<super::topic::Flow>,
+    /// Of a section: what is typed in it could not be saved (`linked::hold`).
+    pub(super) held: Option<super::linked::Held>,
+    /// Read-only because its section is not to be found in its page (`follow_lost`).
+    lost: bool,
     /// The older daily notes under today's (days.rs), and the page that was asked for.
     pub(super) days: Option<Box<super::days::Days>>,
     pub(super) days_for: Option<String>,
@@ -460,8 +464,6 @@ pub struct Editor {
     pub draft: Option<Draft>,
     /// Its vault shows no name above a note's text (`VaultProfile::inline_title`).
     pub title_off: bool,
-    /// Of a section: which text of its page's file `core.scope_filed` is about (`linked::refile`).
-    pub(super) filed: Option<u64>,
     /// What is sent to this page, under its text: a page of an Obsidian vault only (topic.rs).
     pub(super) topic: Option<Box<super::topic::Pane>>,
     /// The library `topic` was last asked for (`sync_topic`).
@@ -895,13 +897,14 @@ impl Editor {
             embeds: Default::default(),
             embedded: false,
             flow: None,
+            held: None,
+            lost: false,
             days: None,
             days_for: None,
             attach: Default::default(),
             lint: Default::default(),
             draft: None,
             title_off: false,
-            filed: None,
             topic: None,
             topic_seen: None,
             attached: vec![],
@@ -1017,7 +1020,7 @@ impl Editor {
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.
     pub fn receive_markdown(&mut self, next: &Core, cx: &mut Context<Self>) {
-        if self.core.is_within() || next.is_within() { return self.follow_page(next, None, cx) }
+        if self.core.is_within() || next.is_within() { self.follow_page(next.whole_shared(), None, cx); return self.in_file() }
         self.multi_ime = None;
         let old_units = self.core.units();
         let new_units = next.units();
@@ -1042,7 +1045,7 @@ impl Editor {
     /// A whole revision written outside, or the merge a save made with one
     /// (`Store::take_outside_merge`): one undo step, the caret where its text went.
     pub fn receive_external(&mut self, next: &crate::model::Document, cx: &mut Context<Self>) {
-        if self.core.is_within() { return self.follow_page(&Core::new(next.clone()), None, cx) }
+        if self.core.is_within() { self.follow_page(std::sync::Arc::new(next.clone()), None, cx); return self.in_file() }
         let mut core = self.core.clone();
         core.take_revision(next.clone());
         let sel = core.sel;
@@ -1080,7 +1083,7 @@ impl Editor {
     /// Call after every command: emits Changed, keeps menus consistent,
     /// scrolls the caret into view and restarts the caret blink.
     pub fn receive_document(&mut self, core: &Core, cx: &mut Context<Self>) {
-        if self.core.is_within() || core.is_within() { return self.follow_page(core, core.last_kind(), cx) }
+        if self.core.is_within() || core.is_within() { return self.follow_page(core.whole_shared(), core.last_kind(), cx) }
         self.multi_ime = None;
         let sel = self.core.sel;
         let generation = self.core.generation;
@@ -1104,13 +1107,29 @@ impl Editor {
 
     /// The page as another view of it has it, where one of the two has only a section of it (`editor::scope`): what
     /// changed is taken as a step of this view's own history; a section that did not change is left as it is.
-    fn follow_page(&mut self, core: &Core, typed: Option<core::EditKind>, cx: &mut Context<Self>) {
+    pub(super) fn follow_page(&mut self, page: std::sync::Arc<crate::model::Document>, typed: Option<core::EditKind>, cx: &mut Context<Self>) {
         let (generation, board_at) = (self.core.generation, self.open_board_at());
-        self.core.follow(core.whole_shared(), typed);
+        let was_lost = self.core.scope_lost().is_some();
+        self.core.follow(page, typed);
+        self.follow_lost(cx);
+        // What is typed and only here may be saved now: its section is back, or its file another.
+        if self.core.only_here() && self.core.scope_lost().is_none() && (was_lost || typed.is_none()) { cx.emit(EditorEvent::Changed); }
         if self.core.generation == generation { return cx.notify() }
         self.multi_ime = None;
         self.settled(board_at, cx);
     }
+
+    /// The page just followed is what its file holds.
+    fn in_file(&mut self) { if self.core.is_within() && self.core.in_step() { self.core.filed(); self.held = None; } }
+
+    /// A section not to be found in its page can't be typed in, while it is not: it would be in no page.
+    pub(super) fn follow_lost(&mut self, cx: &mut Context<Self>) {
+        let lost = self.core.scope_lost().is_some();
+        if std::mem::replace(&mut self.lost, lost) != lost { self.set_read_only(lost, cx); }
+    }
+
+    /// The core took in more than was typed here (`Core::take_saved`).
+    pub(super) fn taken_in(&mut self, cx: &mut Context<Self>) { let at = self.open_board_at(); self.multi_ime = None; self.settled(at, cx); }
 
     /// The document changed from outside this view: nothing is left of what was going on in the old one.
     fn settled(&mut self, board_at: Option<usize>, cx: &mut Context<Self>) {

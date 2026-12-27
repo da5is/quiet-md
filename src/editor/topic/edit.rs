@@ -103,7 +103,7 @@ impl Edit {
     pub(super) fn probe(&self, needle: &str, frame: u64, cx: &App) -> Option<Bounds<Pixels>> { if self.used + 1 < frame { return None } self.head.iter().chain([&self.editor]).find_map(|e| e.read(cx).text_probe(needle, cx)) }
     fn lost(&self, cx: &App) -> bool { self.editor.read(cx).core.scope_lost().is_some() }
     /// What is typed is only here: its page has not taken it.
-    fn kept(&self, cx: &App) -> bool { if self.lost(cx) { self.editor.read(cx).core.scope_typed() } else { self.pending.get() || linked::trouble(&self.source).is_some() } }
+    fn kept(&self, cx: &App) -> bool { if self.lost(cx) { self.editor.read(cx).core.scope_typed() } else { self.pending.get() || linked::why_not(&self.source, self.editor.read(cx)).is_some() } }
 }
 
 /// Where `p` is in `e`, a card's read-only editor, as the editor of the scope has it. None: in the section's heading.
@@ -117,6 +117,7 @@ fn place(e: &Editor, part: Part, p: Pos) -> Option<(Vec<Seg>, usize)> {
 fn save(id: &str, editor: &Entity<Editor>, page: &WeakEntity<Editor>, cx: &mut App) {
     let saved = linked::save(id, editor, cx);
     let _ = page.update(cx, |e, cx| {
+        e.end_split_cards(cx);
         e.sync_topic_edits(cx);
         if let Some(s) = saved { cx.emit(EditorEvent::NoteSaved(Box::new(s))); }
         cx.notify();
@@ -143,6 +144,8 @@ impl Editor {
         // Another view of the page may be in this window, which can't be asked while it is handling this.
         let (me, window) = (cx.weak_entity(), window.window_handle());
         cx.defer(move |cx| {
+            // (what is typed in another card of it, left by this press, is saved, or is that card's alone: a `%%` open there hides the headings below)
+            linked::settle(&source, cx);
             let peer = linked::peer(&source, cx);
             let _ = window.update(cx, |_, window, cx| me.update(cx, |e, cx| if e.begin_edit(key, &card, &source, peer, window, cx) { e.enter_card(key, what, window, cx) }));
         });
@@ -218,7 +221,7 @@ impl Editor {
                 EditorEvent::CaretAt(at) => e.show_card_caret(ed, *at, cx),
                 EditorEvent::ShowMore(part) => {
                     let part = *part;
-                    ed.update(cx, |e, cx| { e.core.show_all(); e.filed = None; if let Some(f) = &mut e.flow { f.more.clear(); } cx.notify(); });
+                    ed.update(cx, |e, cx| { e.core.show_all(); if let Some(f) = &mut e.flow { f.more.clear(); } cx.notify(); });
                     e.topic_session(|s| { s.opened.entry(key).or_default().insert(part); }, cx);
                 }
                 EditorEvent::CloudPick(record, keep) => linked::pick(&id, ed, record.clone(), *keep, cx),
@@ -357,9 +360,19 @@ impl Editor {
         cx.defer(move |cx| {
             let Ok(Some((id, ed, pending))) = me.update(cx, |e, _| { let x = e.topic.as_mut()?.edits.get_mut(&key)?; x.hint = false; Some((x.source.clone(), x.editor.clone(), x.pending.clone())) }) else { return };
             if pending.replace(false) { save(&id, &ed, &me, cx); }
-            ed.update(cx, |e, cx| { let n = e.core.generation; e.core.clear_block_sel(); e.core.sel = Selection::caret(e.core.sel.head); if e.core.scope_split() { e.filed = None; } e.core.end_scope(); if e.core.generation != n { e.vim.reset_for_document(); } cx.notify(); });
-            let _ = me.update(cx, |e, cx| { e.sync_topic_edits(cx); e.list_topic_again(cx); });
+            ed.update(cx, |e, cx| { e.core.clear_block_sel(); e.core.sel = Selection::caret(e.core.sel.head); cx.notify(); });
+            let _ = me.update(cx, |e, cx| { e.end_split_cards(cx); e.sync_topic_edits(cx); e.list_topic_again(cx); });
         });
+    }
+
+    /// A card the caret has left follows the rules again: one split by a heading typed in it shows only its own part, once the other is in the file too.
+    fn end_split_cards(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &self.topic else { return };
+        for (_, x) in p.edits.iter().filter(|(k, _)| p.active != Some(**k)) {
+            let c = &x.editor.read(cx).core;
+            if !c.scope_split() || c.scope_typed() { continue }
+            x.editor.update(cx, |e, cx| { e.core.end_scope(); e.vim.reset_for_document(); cx.notify(); });
+        }
     }
 
     /// The list again from what the index said last, those left where they belong.
@@ -436,14 +449,16 @@ impl Editor {
             Some(_) if gone => Some(tr("这一段所在的笔记不在了，所以没有写进去。你写的内容还在这里", "The note this was in is gone, so nothing was written. What you typed is still here").to_string()),
             Some(fdl_core::sections::Found::NotUnique) => Some(tr("笔记里现在有几处可能是这一段，所以没有写进去。你写的内容还在这里", "Its note now has several sections this may be, so nothing was written to it. What you typed is still here").to_string()),
             Some(_) => Some(tr("这一段已不在它的笔记里，所以没有写进去。你写的内容还在这里", "This section is no longer in its note, so nothing was written to it. What you typed is still here").to_string()),
-            None => linked::trouble(&source).map(|e| { let e = crate::l10n::diagnostic(&e); crate::localized_format!("还没有保存：{e}", "Not saved yet: {e}") }),
+            None => linked::why_not(&source, editor.read(cx)).map(|e| { let e = crate::l10n::diagnostic(&e); crate::localized_format!("还没有保存：{e}", "Not saved yet: {e}") }),
         };
+        // (one that can't be saved is let go of as one that is lost)
+        let held = core.only_here();
         let trouble = why.map(|why| {
             let copy = editor.clone();
             press(note(div())).mb(px(10.)).text_color(color::warning_foreground()).child(StatusDot::new().size(px(6.))).child(div().min_w_0().child(ui_text(why)))
                 .child(Button::outline("topic-kept-copy").sized(ButtonSize::Xs).label(tr("复制内容", "Copy text")).on_click(move |_, _, cx| copy.update(cx, |e, cx| e.copy_section(cx))).children(crate::devtools::anchor_probe("topic-kept-copy")))
                 .when(!gone, |d| d.child(open("topic-kept-open", cx)))
-                .when(lost.is_some(), |d| d.child(Button::ghost("topic-kept-drop").sized(ButtonSize::Xs).label(tr("收起", "Dismiss")).on_click(cx.listener(move |e, _, window, cx| e.drop_edit(key, window, cx))).children(crate::devtools::anchor_probe("topic-kept-drop"))))
+                .when(lost.is_some() || held, |d| d.child(Button::ghost("topic-kept-drop").sized(ButtonSize::Xs).label(tr("收起", "Dismiss")).on_click(cx.listener(move |e, _, window, cx| e.drop_edit(key, window, cx))).children(crate::devtools::anchor_probe("topic-kept-drop"))))
         });
         let tip = if item { tr("链接和这一行的类型决定它去哪里，只能在笔记里改", "The link and the kind of this line decide where it goes, so they are changed in its note") } else { tr("标题决定这一段去哪里，只能在笔记里改", "The heading decides where this section goes, so it is changed in its note") };
         let said = (hint && lost.is_none()).then(|| press(note(div())).py(px(4.)).text_color(color::muted_foreground()).child(icon("lock", 14., color::muted_foreground())).child(div().min_w_0().child(ui_text(tip))).child(open("topic-locked-open", cx)).children(crate::devtools::anchor_probe("topic-locked")));

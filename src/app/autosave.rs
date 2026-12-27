@@ -148,6 +148,9 @@ impl Autosave {
         Some(cx.background_spawn(async move { let w = job.run(); set(&filled, Hop::Written(w)); }))
     }
 
+    /// The page as the job just landed wrote it (`land`), when its editor is still in front.
+    pub(crate) fn wrote(&self) -> Option<&Document> { self.copy.as_ref().map(|c| &c.2) }
+
     /// The job on its way, waited for (or written here, when it is between its threads) and taken
     /// back: what it did, for the window open on `current` in `editor` to follow.
     pub(crate) fn land(&mut self, store: &SharedStore, current: Option<&str>, editor: Option<&Entity<Editor>>, cx: &App) -> Option<Landed> {

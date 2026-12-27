@@ -90,7 +90,8 @@ fn run(seed: u64, steps: usize) {
         said(&d)
     };
     let before = { let mut d = doc.clone(); let w = c.within.as_ref().unwrap(); list_mut(&mut d, &w.at.up).unwrap().splice(w.at.from as usize..w.at.to as usize, []); said(&d) };
-    c.filed(Some(within));
+    c.filed();
+    let mut now = within;
     let own = c.doc.blocks.first().map(sections::own_links);
     let (mut vim, mut base) = (crate::editor::vim::VimState::default(), Core::new(c.doc.clone()));
     let mut log: Vec<String> = vec![];
@@ -111,12 +112,14 @@ fn run(seed: u64, steps: usize) {
         if rng.chance(25) || n + 1 == steps {
             SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if !says(&whole, &disk) { UNSAYABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed); continue }
-            let now = c.scope_filed().unwrap().1.unwrap();
             match write(&whole, &disk, now) {
                 Some(new) => {
                     if only_within(&text, &new, &[within]).is_none() { fail(&c, &log, format!("bytes outside changed: {:?}\n---- first\n{text}", new)) }
                     disk = new;
-                    c.filed(only_within(&text, &disk, &[within]).map(|l| l[0]));
+                    now = only_within(&text, &disk, &[within]).unwrap()[0].unwrap();
+                    c.filed();
+                    let f = c.scope_filed().unwrap();
+                    if !f.place(&whole).is_ok_and(|p| p.blocks(&whole).unwrap() == &f.was[..]) { panic!("scope seed {seed}: not found where it is {log:?}: {:?} {:?}\n{:?}", f.place(&whole), c.scope_place(), f.place(&whole).ok().map(|p| (p.blocks(&whole).unwrap().to_vec(), f.was.clone()))) }
                 }
                 None => { NOT_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if std::env::var_os("FDL_FUZZ_TRACE").is_some() { eprintln!("seed {seed} step {n}: not written, {key:?} {up:?} {i} {:?} lines {now:?}\n{disk}\n-----\n{}\n---- only\n{}", c.scope_place(), crate::markdown::write_file(&whole, "", None), write_narrow(&whole, &Options { original: Some(&disk), ..Default::default() }).map(|e| e.text).unwrap_or_default()); } }
             }
@@ -176,7 +179,9 @@ fn run_views(seed: u64, steps: usize) {
         for j in (0..views.len()).filter(|j| *j != k) {
             if views[j].scope_lost().is_some() { continue }
             let kind = views[k].last_kind();
-            if views[j].follow(now.clone(), kind) && *views[j].whole() != whole { panic!("views seed {seed}, step {n}: view {j} has another page\nlast steps:\n  {}\n{}\n----\n{}\n---- before\n{}", tail(), crate::docxml::serialize(&whole), crate::docxml::serialize(&views[j].whole()), crate::docxml::serialize(&before)) }
+            // (what is in a view's own heading comes under it there, as the file has it)
+            let flat = |d: &Document| { let mut d = d.clone(); while let Some(i) = d.blocks.iter().position(|b| matches!(b.kind, BlockKind::Heading { .. }) && !b.children.is_empty()) { take_under(&mut d, i); } d };
+            if views[j].follow(now.clone(), kind) && *views[j].whole() != whole && flat(&views[j].whole()) != flat(&whole) { panic!("views seed {seed}, step {n}: view {j} has another page\nlast steps:\n  {}\n{}\n----\n{}\n---- before\n{}", tail(), crate::docxml::serialize(&whole), crate::docxml::serialize(&views[j].whole()), crate::docxml::serialize(&before)) }
         }
     }
 }
@@ -185,4 +190,158 @@ fn run_views(seed: u64, steps: usize) {
 fn views_of_one_page_stay_one_page() {
     let fails = run_seeds(seeds_from_env(150), |seed| run_views(seed, 60));
     assert!(fails.is_empty(), "{}", report(&fails));
+}
+
+/// A `%%` typed in a section pairs with one further down the page: what is between is hidden, not the section's.
+#[test]
+fn a_comment_mark_typed_takes_in_no_section_below() {
+    let text = "## [[Alpha]]\n\none\n\n## [[Beta]]\n\nbeta text\n\n%% note %%\n\n## Rest\n\nz\n";
+    let doc = parse_file(text, "", None);
+    let key = sections::scope_at(&doc, &[], 0).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &key, 0).unwrap(), Core::within(doc, &key, 0).unwrap());
+    let id = a.units()[0].id;
+    a.sel = Selection::caret(Pos::new(id, 3));
+    a.enter();
+    a.insert_text("%% to do");
+    assert!(b.follow(a.whole_shared(), None));
+    assert_eq!(b.doc.plain_text(), "one\n%% to do");
+    // read anew, no block known by its id
+    let mut c = b.clone();
+    assert!(c.follow(Arc::new(parse_file(&crate::markdown::write_file(&a.whole(), "", None), "", None)), None));
+    assert_eq!(c.doc.plain_text(), "one\n%% to do");
+    for v in [&mut b, &mut c] {
+        v.select_all();
+        v.backspace();
+        assert!(v.whole().plain_text().ends_with("Beta\nbeta text\n%% note %%\nRest\nz"), "{:?}", v.whole().plain_text());
+    }
+}
+
+/// Lines within lines: an item in a section that is edited too.
+#[test]
+fn the_lines_of_a_scope_in_another() {
+    let old = "## A\n\none\n\n- item\n  - kid\n\nend\n\n## B\n\nz\n";
+    for (new, to) in [(old.replace("one", "one typed"), 8), (old.replace("kid", "kid\n  - kid2"), 9)] {
+        assert_eq!(only_within(old, &new, &[(2, 8), (5, 6)]), Some(vec![Some((2, to)), None]), "the one inside is looked up again");
+        assert_eq!(only_within(old, &new, &[(5, 6), (2, 8)]), Some(vec![None, Some((2, to))]));
+    }
+    assert_eq!(only_within(old, &old.replace("z", "y"), &[(2, 8), (5, 6)]), None);
+}
+
+/// Several blocks put in under an item at once (files dropped on it), then an edit of its own line that is taken back: that one alone, not what was put in before it.
+#[test]
+fn an_edit_taken_back_leaves_the_one_before() {
+    let doc = parse_file("- call [[Alpha]] today\n    - child\n", "", None);
+    let key = sections::scope_at(&doc, &[], 0).unwrap().0;
+    let mut c = Core::within(doc, &key, 0).unwrap();
+    let (item, child) = (c.doc.blocks[0].id, c.doc.blocks[0].children[0].id);
+    c.sel = Selection::caret(Pos::new(child, 5));
+    let two: Vec<Block> = [BlockKind::Divider, BlockKind::Divider].map(|k| Block::new(k, Default::default())).to_vec();
+    c.insert_blocks(two);
+    c.settle();
+    let was = c.doc.clone();
+    assert_eq!(was.blocks[0].children.len(), 3);
+    c.sel = Selection::caret(Pos::new(item, 8));
+    c.backspace();
+    c.settle();
+    assert!(c.take_refused(), "the link stays");
+    assert_eq!(c.doc.blocks, was.blocks);
+    assert!(c.undo() && c.doc.blocks[0].children.len() == 1);
+}
+
+/// A heading typed in a section inside this one ends this one before what the file has in it still: a save of this one leaves that where it is.
+#[test]
+fn a_heading_typed_inside_takes_nothing_from_the_section_around() {
+    let doc = parse_file("# Day\n\n## [[Alpha]] a\n\nwords\n\n### [[Beta]]\n\none\n\ntwo\n\n### [[Gamma]]\n\nlast\n\n## After\n\nend\n", "n", None);
+    let at = |t: &str| crate::sections::scope_at(&doc, &[], doc.blocks.iter().position(|b| b.text.text.contains(t)).unwrap() as u32).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &at("Alpha"), 0).unwrap(), Core::within(doc.clone(), &at("Beta"), 0).unwrap());
+    a.filed();
+    b.filed();
+    b.checkpoint(EditKind::Other);
+    let one = b.doc.blocks[0].id;
+    b.sel = Selection::caret(Pos::new(one, 3));
+    b.enter();
+    b.insert_text("## ");
+    b.markdown_block_shortcut();
+    b.insert_text("New");
+    b.scope_edited();
+    assert!(a.follow(b.whole_shared(), None));
+    let words = |bs: &[Block]| bs.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>().join("|");
+    assert_eq!(words(&a.doc.blocks), "words|[[Beta]]|one".replace("[[Beta]]", &words(&doc.blocks[3..4])));
+    let now = words(&a.scope_save().unwrap().now);
+    assert!(now.contains("one|New|two") && now.ends_with("last"), "{now}");
+}
+
+/// A page read anew has other ids: two editors of one section are still known for that once both have it, also one that was out of step.
+#[test]
+fn two_of_one_section_are_told_after_the_page_was_read_anew() {
+    let read = || parse_file("# Day\n\n## [[Alpha]]\n\none\n\n## After\n\nend\n", "n", None);
+    let doc = read();
+    let key = crate::sections::scope_at(&doc, &[], 1).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &key, 0).unwrap(), Core::within(doc, &key, 0).unwrap());
+    a.filed();
+    b.filed();
+    a.set_apart(a.scope_blocks());
+    let page = Arc::new(read());
+    assert!(a.follow(page.clone(), None) && b.follow(page, None));
+    assert!(a.scope_holds(&b) && b.scope_holds(&a));
+}
+
+/// Set apart with a heading typed at its end, the last section of its page: one written after it meanwhile is not taken for its own.
+#[test]
+fn a_section_set_apart_takes_no_new_one_after_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    let base = a.scope_blocks();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.enter();
+    a.insert_text("## ");
+    a.markdown_block_shortcut();
+    a.insert_text("New");
+    a.scope_edited();
+    a.set_apart(base);
+    let mut page = doc;
+    page.blocks.extend(parse_file("## Theirs\n\nwords\n", "n", None).blocks);
+    assert!(a.follow(Arc::new(page), None));
+    let t = a.whole().plain_text();
+    assert!(t.contains("New") && t.contains("Theirs") && t.contains("words"), "{t}");
+}
+
+/// The heading after a section made words in another view, what is under it is the section's by the rules; lost, it takes none of that out of the page.
+#[test]
+fn a_lost_section_leaves_what_followed_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n\n## After\n\nend\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.insert_text(" typed");
+    a.scope_edited();
+    let mut page = a.whole().into_owned();
+    page.blocks.iter_mut().find(|b| b.text.text == "After").unwrap().kind = BlockKind::Text;
+    assert!(a.follow(Arc::new(page), None));
+    assert!(a.doc.plain_text().contains("end"));
+    let t = Core::page_without(&[&a], &[true], &[]).unwrap().plain_text();
+    assert!(t.contains("one") && !t.contains("typed") && t.contains("After") && t.contains("end"), "{t}");
+}
+
+/// Set apart, with a section written meanwhile in the middle of it: that is not taken for its own, whose blocks are on both sides.
+#[test]
+fn a_section_set_apart_takes_none_written_into_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n\n### Under\n\ntwo\n\n## After\n\nend\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    let base = a.scope_blocks();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.insert_text(" typed");
+    a.scope_edited();
+    a.set_apart(base);
+    let mut page = doc;
+    let i = page.blocks.iter().position(|b| b.text.text == "Under").unwrap();
+    page.blocks.splice(i..i, parse_file("## Theirs\n\nwords\n", "n", None).blocks);
+    assert!(a.follow(Arc::new(page), None));
+    let t = a.whole().plain_text();
+    assert!(t.contains("one typed") && t.contains("Theirs") && t.contains("words"), "{t}");
 }

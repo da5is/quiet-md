@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
+pub mod filed;
+
 /// What a link does where it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Role {
@@ -188,6 +190,28 @@ pub fn section_end(doc: &Document, i: usize) -> usize {
     if rest().next().is_none() { return doc.blocks.len() }
     let hides = hidden(doc);
     rest().find(|&k| !hides.starts_in(&doc.blocks[k])).unwrap_or(doc.blocks.len())
+}
+
+/// What comments hide of each block outside `scopes` (of which none is in another; a section's without its heading), in order: whether one was open where it
+/// starts, and which of its words. The same before and after an edit of the scopes, or that hid or showed something of the rest.
+pub fn hidden_outside(doc: &Document, scopes: &[Place]) -> Vec<(bool, Vec<Range<usize>>)> {
+    let hides = hidden(doc);
+    if hides.0.is_empty() { return vec![] }
+    fn walk(blocks: &[Block], up: &mut Vec<u32>, scopes: &[Place], hides: &Hides, out: &mut Vec<(bool, Vec<Range<usize>>)>) {
+        for (i, b) in blocks.iter().enumerate() {
+            if scopes.iter().any(|s| s.up == *up && (s.from..s.to).contains(&(i as u32))) { continue }
+            out.push(hides.0.get(&key(b)).cloned().unwrap_or_default());
+            up.push(i as u32);
+            walk(&b.children, up, scopes, hides, out);
+            up.pop();
+            if let BlockKind::Table(t) = &b.kind { for c in t.rows.iter().flatten() { for b in &c.blocks { out.push(hides.0.get(&key(b)).cloned().unwrap_or_default()); } } }
+        }
+    }
+    let mut out = vec![];
+    walk(&doc.blocks, &mut vec![], scopes, &hides, &mut out);
+    // (nothing hidden out here is as no comment at all)
+    if out.iter().all(|h| !h.0 && h.1.is_empty()) { out.clear(); }
+    out
 }
 
 /// The links to files in a block's own words, each as it is written (`quiet-wiki:…`, or a path) and as it shows.

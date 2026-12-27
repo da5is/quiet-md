@@ -231,33 +231,42 @@ impl Narrow<'_> {
 }
 
 /// Where the lines `within` of `old` (from 1, the last included; the first after the last for none) are in `new`, which has
-/// every other line byte for byte and in its place. None where it has not.
-pub fn only_within(old: &str, new: &str, within: &[(u32, u32)]) -> Option<Vec<(u32, u32)>> {
+/// every other line byte for byte and in its place. None where it has not. Of lines that are among others of them too, only
+/// the outermost are told of: where the ones inside are now is to be looked up (`lines_at`).
+pub fn only_within(old: &str, new: &str, within: &[(u32, u32)]) -> Option<Vec<Option<(u32, u32)>>> {
     let lines: Vec<&str> = old.split_inclusive('\n').collect();
     let mut order: Vec<usize> = (0..within.len()).collect();
-    order.sort_by_key(|&i| within[i]);
+    order.sort_by_key(|&i| (within[i].0, std::cmp::Reverse(within[i].1)));
+    // The ranges with none in or over another, each with the one it is the lines of, where it is only that one's.
+    let mut spans: Vec<((usize, usize), Option<usize>)> = vec![];
+    for &i in &order {
+        let from = (within[i].0 as usize).saturating_sub(1).min(lines.len());
+        let to = (within[i].1 as usize).clamp(from, lines.len());
+        match spans.last_mut() {
+            Some((s, of)) if from < s.1 || (from, to) == *s => if to > s.1 { (s.1, *of) = (to, None) },
+            _ => spans.push(((from, to), Some(i))),
+        }
+    }
     // What is kept before each, and after the last.
     let (mut kept, mut at): (Vec<String>, usize) = (vec![], 0);
-    for &i in &order {
-        let a = (within[i].0 as usize).saturating_sub(1).max(at).min(lines.len());
-        kept.push(lines[at..a].concat());
-        at = (within[i].1 as usize).clamp(a, lines.len());
-    }
+    for ((from, to), _) in &spans { kept.push(lines[at..*from].concat()); at = *to; }
     let last = lines[at..].concat();
     let end = new.len().checked_sub(last.len()).filter(|_| new.ends_with(last.as_str()))?;
-    let mut out = vec![(0, 0); within.len()];
+    let mut now = vec![(0, 0); spans.len()];
     let mut pos = 0;
     for (n, k) in kept.iter().enumerate() {
         // (the first is where the file starts, the others wherever the scope before ends now)
         let i = if n == 0 { new[..end].starts_with(k.as_str()).then_some(0)? } else { new.get(pos..end)?.find(k.as_str())? };
-        if n > 0 { let (a, _) = out[order[n - 1]]; out[order[n - 1]] = (a, a + counted(&new[pos..pos + i]) - 1); }
+        if n > 0 { let a: u32 = now[n - 1].0; now[n - 1] = (a, a + counted(&new[pos..pos + i]) - 1); }
         pos += i + k.len();
         // (a file's last line with no line break gets one when a line follows it)
         let broken = !k.is_empty() && !k.ends_with('\n');
-        out[order[n]] = (counted(&new[..pos]) + 1, 0);
+        now[n] = (counted(&new[..pos]) + 1, 0);
         if broken && let Some(r) = new[pos..end].strip_prefix("\r\n").or_else(|| new[pos..end].strip_prefix('\n')) { pos = end - r.len(); }
     }
-    if let Some(&l) = order.last() { let a = out[l].0; out[l] = (a, a + counted(&new[pos..end]) - 1); }
+    if let Some(l) = now.last_mut() { l.1 = l.0 + counted(&new[pos..end]) - 1; } else if new != old { return None }
+    let mut out = vec![None; within.len()];
+    for (l, (_, of)) in now.into_iter().zip(&spans) { if let Some(i) = of { out[*i] = Some(l); } }
     Some(out)
 }
 fn counted(t: &str) -> u32 { t.split_inclusive('\n').count() as u32 }
@@ -266,12 +275,49 @@ fn counted(t: &str) -> u32 { t.split_inclusive('\n').count() as u32 }
 /// of the page, or of the block that `up` leads to (`sections::Place`). A `section`'s are from the line under its heading: the blank ones there may go with what it held.
 pub fn lines_at(text: &str, up: &[u32], blocks: std::ops::Range<u32>, section: bool) -> Option<(u32, u32)> {
     let (doc, spans) = parse_file_with_lines(text, "", None);
-    let (mut list, mut lines) = (&doc.blocks, &spans);
+    lines_in(&doc, &spans, up, blocks, section)
+}
+
+fn lines_in(doc: &Document, spans: &[Lines], up: &[u32], blocks: std::ops::Range<u32>, section: bool) -> Option<(u32, u32)> {
+    let (mut list, mut lines) = (&doc.blocks[..], spans);
     for &u in up { (list, lines) = (&list.get(u as usize)?.children, &lines.get(u as usize)?.kids); }
     let (from, to) = (blocks.start as usize, blocks.end as usize);
     if lines.len() != list.len() || to > lines.len() || from > to { return None }
     let start = if section { lines.get(from.checked_sub(1)?)?.to } else { lines.get(from)?.from };
     Some((start as u32 + 1, if to > from { lines[to - 1].to } else { start } as u32))
+}
+
+/// `lines_at` of several scopes of the page `text` reads as, `doc`: of each what `lines_at` takes.
+pub fn lines_of_all(text: &str, doc: &Document, scopes: &[(&[u32], std::ops::Range<u32>, bool)]) -> Option<Vec<(u32, u32)>> {
+    let (read, spans) = parse_file_with_lines(text, "", None);
+    if read.blocks.len() != doc.blocks.len() { return None }
+    scopes.iter().map(|(up, blocks, section)| lines_in(&read, &spans, up, blocks.clone(), *section)).collect()
+}
+
+/// The lines of file `text`, which reads as `was`, that a save of `doc` over it is about: of the blocks at the top that
+/// changed, with the blank ones beside them; where some come in, those between their neighbours.
+pub fn lines_changed(text: &str, was: &Document, doc: &Document) -> Option<Vec<(u32, u32)>> {
+    let (read, spans) = parse_file_with_lines(text, "", None);
+    if read.blocks.len() != was.blocks.len() || spans.len() != read.blocks.len() { return None }
+    let said = |d: &Document| -> Vec<String> { d.blocks.iter().map(|b| write_file(&Document { blocks: vec![b.clone()], ..Default::default() }, "", None)).collect() };
+    let (a, b) = (said(was), said(doc));
+    let matched = match_pieces(&a.iter().map(String::as_str).collect::<Vec<_>>(), &b.iter().map(String::as_str).collect::<Vec<_>>());
+    let empty = |i: usize| { let b = &was.blocks[i]; b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty() };
+    let mut out = vec![];
+    if was.props != doc.props { out.push((1, spans.first().map_or(0, |l| l.from) as u32)); }
+    let total = text.trim_start_matches('\u{feff}').split_inclusive('\n').count();
+    let mut run = |mut from: usize, mut to: usize| {
+        while from > 0 && empty(from - 1) { from -= 1; }
+        while to < a.len() && empty(to) { to += 1; }
+        let start = if from > 0 { spans[from - 1].to } else { spans.first().map_or(0, |l| l.from) };
+        out.push((start as u32 + 1, spans.get(to).map_or(total, |l| l.from).max(start) as u32));
+    };
+    let (mut i, mut fresh) = (0, false);
+    for m in &matched {
+        match m { None => fresh = true, Some(o) => { if fresh || *o > i { run(i, *o); } (i, fresh) = (o + 1, false); } }
+    }
+    if fresh || i < a.len() { run(i, a.len()); }
+    Some(out)
 }
 
 #[cfg(test)]

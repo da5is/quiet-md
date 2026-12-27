@@ -10,7 +10,7 @@
 
 use super::core::{Core, EditKind, Pos, Selection, Snapshot, TITLE, Unit};
 use crate::model::{Block, BlockId, BlockKind, Document, each_block};
-use crate::sections::{self, Found, Part, Place, ScopeKey};
+use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope, heading}};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,10 +37,15 @@ pub struct Within {
     pub(super) pushed: bool,
     refused: bool,
     lost: Option<Found>,
-    /// Edited here since it was opened.
+    /// Edited here since it was opened, or last saved.
     typed: bool,
-    /// The scope as its file has it, by what finds it and its lines: since it was read or last saved (`filed`).
-    filed: Option<(ScopeKey, Option<(u32, u32)>)>,
+    /// The scope as its file has it, since that was read or last saved (`filed`).
+    filed: Option<Filed>,
+    /// What is typed here is not in the page the other views have, as it could not be saved (`set_apart`): what the file had in its place.
+    apart: Option<Vec<Block>>,
+    /// The block that followed the section in its file, a heading made a line of text in another view: from it on the blocks are the section's by
+    /// the rules, but not what its file has of it.
+    beyond: Option<BlockId>,
 }
 
 /// `Core::whole_shared` as of a generation (a copy of the `Core` keeps none).
@@ -58,6 +63,9 @@ fn alike(a: &[Block], b: &[Block]) -> bool { a.len() == b.len() && a.iter().zip(
 /// The list the blocks at `at` are in.
 fn list<'a>(doc: &'a Document, up: &[u32]) -> Option<&'a Vec<Block>> { let mut at = &doc.blocks; for &i in up { at = &at.get(i as usize)?.children; } Some(at) }
 fn list_mut<'a>(doc: &'a mut Document, up: &[u32]) -> Option<&'a mut Vec<Block>> { let mut at = &mut doc.blocks; for &i in up { at = &mut at.get_mut(i as usize)?.children; } Some(at) }
+
+/// What is in the heading at `i`, a list item with others under it once, comes under it: so the file has it, and it is the section's.
+fn take_under(doc: &mut Document, i: usize) { if let Some(h) = doc.blocks.get_mut(i) { let kids = std::mem::take(&mut h.children); doc.blocks.splice(i + 1..i + 1, kids); } }
 
 /// Where block `id` is.
 fn find_id(blocks: &[Block], id: BlockId, up: &mut Vec<u32>) -> Option<u32> {
@@ -90,13 +98,15 @@ fn same_line(a: &BlockKind, b: &BlockKind) -> bool {
 impl Core {
     /// An editor of the scope `key` names in `whole`, the last `hidden` blocks of the section (or children of
     /// the item) left out of it. Err: it is not to be told which that is, or is not there.
-    pub fn within(whole: Document, key: &ScopeKey, hidden: usize) -> Result<Core, Found> {
+    pub fn within(mut whole: Document, key: &ScopeKey, hidden: usize) -> Result<Core, Found> {
         let at = match sections::find(&whole, key) { Found::One(at) => at, e => return Err(e) };
+        if key.part != Part::Item { take_under(&mut whole, at.from as usize); }
+        let Found::One(at) = sections::find(&whole, key) else { return Err(Found::NotUnique) };
         let mut core = Core::new(Document::default());
         let head = at.blocks(&whole).and_then(|b| b.first()).map(|b| b.id).ok_or(Found::Missing)?;
-        core.within = Some(Box::new(Within { whole: Arc::new(Document::default()), part: key.part, head, at: Place::default(), hidden, blanks: 0, shut: HashSet::new(), good: None, pushed: false, refused: false, lost: None, typed: false, filed: None }));
+        core.within = Some(Box::new(Within { whole: Arc::new(Document::default()), part: key.part, head, at: Place::default(), hidden, blanks: 0, shut: HashSet::new(), good: None, pushed: false, refused: false, lost: None, typed: false, filed: None, apart: None, beyond: None }));
         let whole = Arc::new(whole);
-        let at = core.place_in(&whole).ok_or(Found::Missing)?;
+        let (at, _) = core.place_in(&whole).ok_or(Found::Missing)?;
         core.stand_for(whole, at);
         core.sel = Selection::caret(Pos::new(TITLE, 0));
         core.fix_selection();
@@ -170,36 +180,150 @@ impl Core {
         Some(Place { up: w.at.up.clone(), from: w.at.from, to: w.at.from + self.standing().len() as u32 })
     }
 
-    /// The page's file has the page as it is here, the scope's blocks on `lines` of it (None: not known where): it was read, or saved, just now.
-    pub fn filed(&mut self, lines: Option<(u32, u32)>) {
-        self.found_on(lines);
-        if let Some(w) = &mut self.within { w.typed = false; }
+    /// The page's file has the scope as it is here: it was read, or saved, just now.
+    pub fn filed(&mut self) {
+        // (as a lint has its lines, if it was linted)
+        self.take_respell();
+        let now = self.filed_now();
+        let was = if now.is_none() { Some(Arc::new(self.scope_all())) } else { None };
+        let Some(w) = &mut self.within else { return };
+        // (None: a comment hides its heading. It is not to be found then, nor taken for another)
+        match (now, was, &mut w.filed) { (None, Some(was), Some(f)) => f.was = was, (now, ..) => w.filed = now }
+        (w.typed, w.apart, w.beyond) = (false, None, None);
     }
 
-    /// The same where the file was read or saved without what is typed here since.
-    pub fn found_on(&mut self, lines: Option<(u32, u32)>) {
-        let now = self.scope_now().map(|s| (s.0, lines));
-        if let Some(w) = &mut self.within { w.filed = now; }
+    /// `filed` of an editor made of a page with edits not saved yet: `file` is what that was read from. False: it is not
+    /// to be told which part of the file this is.
+    pub fn filed_in(&mut self, file: &Document) -> bool {
+        let Some(now) = self.filed_now() else { return false };
+        let Ok(at) = now.place(file) else { return false };
+        let (item, mine) = (now.key.part == Part::Item, now.was.len() as u32);
+        let Some((key, _)) = sections::scope_at(file, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
+        // (of several, the same one: the words of one may by now be another's)
+        if (key.of > 1 || now.key.of > 1) && (key.of, key.nth) != (now.key.of, now.key.nth) { return false }
+        if let Some(w) = &mut self.within { (w.filed, w.beyond) = (Some(Filed::of(file, key, &at)), w.beyond.filter(|_| at.to - at.from < mine)); }
+        true
+    }
+
+    /// `filed` where the file has this page as it was a moment ago, `saved`: a save of it on another thread, with what is typed since not in it.
+    pub fn filed_as(&mut self, saved: &Document) -> bool {
+        let Some((mut at, hidden)) = self.place_in(saved) else { return false };
+        let item = self.within.as_ref().is_some_and(|w| w.part == Part::Item);
+        if !item { at.to += hidden as u32; }
+        let Some((key, _)) = sections::scope_at(saved, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
+        if let Some(w) = &mut self.within { (w.filed, w.beyond) = (Some(Filed::of(saved, key, &at)), None); }
+        true
+    }
+
+    fn filed_now(&self) -> Option<Filed> {
+        let key = self.scope_now()?.0;
+        let w = self.within.as_ref()?;
+        Some(Filed::of(&self.whole_shared(), key, &Place { to: w.at.from + self.scope_all().len() as u32, ..w.at.clone() }))
     }
 
     /// A heading typed in the section ends it, and what is under that is still here (`end_scope`).
     pub fn scope_split(&self) -> bool { self.within.as_ref().is_some_and(|w| self.doc.blocks.iter().any(|b| w.ends(b))) }
 
-    /// What the scope is in the file, for a save (`Store::save_within`).
-    pub fn scope_filed(&self) -> Option<&(ScopeKey, Option<(u32, u32)>)> { self.within.as_ref()?.filed.as_ref() }
+    /// What finds the scope in its file.
+    pub fn scope_filed(&self) -> Option<&Filed> { self.within.as_ref()?.filed.as_ref() }
+
+    /// What a save of the scope takes (`Store::save_scopes`). None: it is lost, or its file was never known.
+    pub fn scope_save(&self) -> Option<Scope> {
+        let w = self.within.as_ref().filter(|w| w.lost.is_none())?;
+        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_filed_all(), hidden: if w.part == Part::Item || self.cut_off() > 0 { 0 } else { w.hidden }, base: w.apart.clone(), spelled: self.respelled() })
+    }
+
+    /// The scope's blocks with those not shown at its end.
+    fn scope_all(&self) -> Vec<Block> {
+        let Some(w) = &self.within else { return vec![] };
+        let (whole, n) = (self.whole_shared(), self.standing().len());
+        let n = if w.part == Part::Item { n } else { n + w.left_out().len() };
+        let from = w.at.from as usize;
+        list(&whole, &w.at.up).and_then(|l| l.get(from..from + n)).unwrap_or_default().to_vec()
+    }
+
+    /// So many blocks after the scope are its file's scope's still: a heading typed in another view ends the section before them, which the file
+    /// doesn't have yet. Put in the file's place without them, the section would take them out of it.
+    fn cut_off(&self) -> usize {
+        let Some((w, filed)) = self.within.as_ref().filter(|w| w.part != Part::Item).and_then(|w| Some((w, w.filed.as_ref()?))) else { return 0 };
+        let mine = self.scope_all();
+        if mine.len() >= filed.was.len() && filed.was.iter().zip(&mine).all(|(a, b)| crate::model::same_but_ids(a, b)) { return 0 }
+        let (whole, from) = (self.whole_shared(), w.at.from as usize);
+        let Some(more) = filed.next.find(whole.blocks.get(from..).unwrap_or_default()).ok().and_then(|k| whole.blocks.get(from + mine.len()..from + k)) else { return 0 };
+        // (what another view put after it is not)
+        if more.iter().any(|b| !blank(b) && filed.was.iter().any(|f| crate::model::same_but_ids(f, b)) && !mine.iter().any(|m| crate::model::same_but_ids(m, b))) { more.len() } else { 0 }
+    }
+
+    /// The scope's blocks here that stand for what its file has of it (`cut_off`).
+    fn scope_filed_all(&self) -> Vec<Block> {
+        let mut all = self.scope_all();
+        if let (Some(w), n @ 1..) = (&self.within, self.cut_off()) { let at = w.at.from as usize + all.len(); all.extend_from_slice(&self.whole_shared().blocks[at..at + n]); }
+        all
+    }
+
+    /// What is typed here could not be saved: it stays here, the other views' page goes on without it, and what their
+    /// page becomes is not put in its place. `base`: what the file had of the scope, which this is an edit of.
+    pub fn set_apart(&mut self, base: Vec<Block>) { if let Some(w) = &mut self.within { w.apart = Some(base); } }
+    pub fn scope_apart(&self) -> bool { self.within.as_ref().is_some_and(|w| w.apart.is_some()) }
+
+    /// The page here is the one the other views have: neither lost nor set apart.
+    pub fn in_step(&self) -> bool { self.within.as_ref().is_none_or(|w| w.lost.is_none() && w.apart.is_none()) }
+
+    /// What is typed here is nowhere else: not in the file, nor in another view of the page.
+    pub fn only_here(&self) -> bool { !self.in_step() && self.scope_typed() }
+
+    /// The page the scopes `out` are in, all one page's, without what is typed in them: each as its file last had it. What is typed in the
+    /// scopes `keep` stays, those that are in one of them where that had them. What such a scope has that isn't shown stays the page's own,
+    /// but for the lost ones: another view may have typed there.
+    pub fn page_without(out: &[&Core], lost: &[bool], keep: &[Scope]) -> Option<Arc<Document>> {
+        let mut whole = out.first()?.whole().into_owned();
+        let head = |c: &Core| c.within.as_ref().map(|w| w.head);
+        for (i, c) in out.iter().enumerate() {
+            // (one in another goes with it; of two of one section, the one that is longer by a heading typed in it)
+            let long = |c: &Core| c.scope_filed_all().len();
+            if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { (long(o), i) > (long(c), j) } else { o.scope_holds(c) }) { continue }
+            let (Some(w), Some(filed)) = (&c.within, c.scope_filed()) else { continue };
+            let mut up = vec![];
+            let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
+            let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_filed_all().len());
+            // (what followed it in the file is no more its own to take out)
+            let n = w.beyond.and_then(|b| whole.blocks.get(from..from + n)?.iter().position(|x| x.id == b)).filter(|_| up.is_empty()).unwrap_or(n);
+            let stay = if lost.get(i) == Some(&true) || w.part == Part::Item || c.cut_off() > 0 { 0 } else { w.hidden.min(n).min(filed.was.len()) };
+            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n - stay, filed.was[..filed.was.len() - stay].iter().cloned()); }
+        }
+        for s in keep {
+            let Ok(p) = s.filed.place(&whole) else { continue };
+            if let Some(l) = list_mut(&mut whole, &p.up) { l.splice(p.from as usize..p.to as usize, s.now.iter().cloned()); }
+        }
+        Some(Arc::new(whole))
+    }
+
+    /// What the scope has that isn't shown here is not as its file had it: another view typed there.
+    pub fn hidden_changed(&self) -> bool {
+        let (Some(w), Some(filed)) = (&self.within, self.scope_filed()) else { return false };
+        let kids = |bs: &[Block]| if w.part == Part::Item { bs.first().map(|b| b.children.clone()).unwrap_or_default() } else { bs.to_vec() };
+        let tail = |bs: Vec<Block>| { let n = bs.len().saturating_sub(w.hidden); bs[n..].to_vec() };
+        self.cut_off() > 0 || w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
+    }
+
+    /// The scope was saved merged with a change made outside, as `blocks`: they are taken in.
+    pub fn take_saved(&mut self, blocks: &[Block]) {
+        let (mut whole, n) = (self.whole().into_owned(), self.scope_filed_all().len());
+        let Some(w) = &mut self.within else { return };
+        if let Some(l) = list_mut(&mut whole, &w.at.up) { let from = w.at.from as usize; l.splice(from..from + n, blocks.iter().cloned()); }
+        (w.apart, w.typed) = (None, false);
+        self.follow(Arc::new(whole), None);
+        self.filed();
+    }
+
+    /// Whether `o` is an editor of something in this scope, or of the same.
+    pub fn scope_holds(&self, o: &Core) -> bool { self.within.as_ref().zip(o.within.as_ref()).is_some_and(|(a, b)| a.head == b.head || ids(&self.scope_filed_all()).contains(&b.head)) }
+
+    /// Whether all that is in the scope of `o`, an editor of the same page, is in this one too.
+    pub fn scope_has_all(&self, o: &Core) -> bool { self.in_step() && o.in_step() && ids(&o.scope_all()).is_subset(&ids(&self.scope_filed_all())) }
 
     /// The scope's blocks as they are written, a section's without its heading: what there is to keep of it when it is lost.
     pub fn scope_blocks(&self) -> Vec<Block> { self.standing() }
-
-    /// Puts the scope's blocks where the file had them, in the page `was` read from it. False where that is not to be told.
-    pub fn put_in(&self, was: &mut Document) -> bool {
-        let Some((w, (key, _))) = self.within.as_ref().zip(self.scope_filed()).filter(|_| !self.scope_split()) else { return false };
-        let Found::One(at) = sections::find(was, key) else { return false };
-        let (from, to) = (at.from as usize + usize::from(w.part != Part::Item), at.to as usize - if w.part == Part::Item { 0 } else { w.hidden.min((at.to - at.from) as usize - 1) });
-        let Some(l) = list_mut(was, &at.up).filter(|l| to <= l.len() && from <= to) else { return false };
-        l.splice(from..to, self.standing());
-        true
-    }
 
     /// The section's heading, which is not among the blocks edited.
     pub fn scope_heading(&self) -> Option<&Block> { let w = self.within.as_ref().filter(|w| w.part != Part::Item)?; w.whole.blocks.get(w.at.from.checked_sub(1)? as usize) }
@@ -213,7 +337,14 @@ impl Core {
     /// Edited here since it was opened, or since its page was last seen to have it all (`filed`).
     pub fn scope_typed(&self) -> bool { self.within.as_ref().is_some_and(|w| w.typed) }
 
-    pub fn lose_scope(&mut self, why: Found) { if let Some(w) = &mut self.within { w.lost = Some(why); } }
+    /// `base`: what its file had of it, to know it by should it come back.
+    pub fn lose_scope(&mut self, why: Found, base: Option<Vec<Block>>) {
+        let base = base.or_else(|| Some(self.scope_filed()?.was.to_vec()));
+        if let Some(w) = &mut self.within { w.lost = Some(why); if w.typed && w.apart.is_none() { w.apart = base; } } }
+
+    /// What is typed here is in a copy of its own; there is something typed here.
+    pub fn scope_edited(&mut self) { if let Some(w) = &mut self.within { w.typed = true; } }
+    pub fn scope_kept(&mut self) { if let Some(w) = &mut self.within { w.typed = false; } }
 
     /// Whether an edit was taken back since the last time this was asked: it would have changed what sends the item somewhere, or left it.
     pub fn take_refused(&mut self) -> bool { self.within.as_mut().is_some_and(|w| std::mem::take(&mut w.refused)) }
@@ -247,8 +378,9 @@ impl Core {
     /// history here alone. `typed`: one more letter, a step with those before it. False: it is not to be
     /// told where the scope is now; the blocks stay as they are, and nothing is to be written from them (`scope_lost`).
     /// (An editor of the whole page takes it as one step of its own.)
-    pub fn follow(&mut self, whole: Arc<Document>, typed: Option<EditKind>) -> bool {
+    pub fn follow(&mut self, mut whole: Arc<Document>, typed: Option<EditKind>) -> bool {
         self.settle();
+        if let Some(w) = self.within.as_ref().filter(|w| w.part != Part::Item) && let Some(i) = whole.blocks.iter().position(|b| b.id == w.head && !b.children.is_empty()) { take_under(Arc::make_mut(&mut whole), i); }
         if self.within.is_none() {
             if self.doc == *whole { return true }
             self.checkpoint(typed.unwrap_or(EditKind::Other));
@@ -259,19 +391,36 @@ impl Core {
             return true
         }
         let Some(w) = &self.within else { return false };
-        let Some(at) = self.place_in(&whole) else {
-            let why = self.scope_was_now().map_or(Found::Missing, |k| match sections::find(&whole, &k) { Found::One(_) => Found::Missing, e => e });
-            self.lose_scope(why);
+        let typed_here = w.typed;
+        let Some((at, hidden)) = self.place_in(&whole) else {
+            let key = if self.in_step() { self.scope_was_now() } else { w.filed.as_ref().map(|f| f.key.clone()) };
+            let why = key.map_or(Found::Missing, |k| match sections::find(&whole, &k) { Found::One(_) => Found::Missing, e => e });
+            self.lose_scope(why, None);
             return false
         };
+        if w.part != Part::Item && w.beyond.is_none() && let Some(n) = w.whole.blocks.get(w.at.to as usize + w.hidden).filter(|b| heading(b).is_some()).map(|b| b.id)
+            && whole.blocks.get(at.from as usize..at.to as usize + hidden).is_some_and(|bs| bs.iter().any(|b| b.id == n)) { self.within.as_mut().unwrap().beyond = Some(n); }
+        let Some(w) = &self.within else { return false };
         let new = at.blocks(&whole).unwrap_or_default();
         let old = self.standing();
-        // (typed in since, and lost: what is there now is not to replace it)
-        if w.lost.is_some() && !alike(&old, new) { return false }
+        // What is typed is only here: what is there now does not replace it. One that was lost is there again only as it was.
+        if w.apart.is_some() || w.lost.is_some() && w.typed {
+            let all = Place { to: at.to + if w.part == Part::Item { 0 } else { hidden as u32 }, ..at.clone() };
+            if w.lost.is_some() && !w.apart.as_ref().is_some_and(|b| alike(b, all.blocks(&whole).unwrap_or_default())) { return false }
+            let w = self.within.as_mut().unwrap();
+            // (read anew, the heading has another id)
+            if w.part != Part::Item && let Some(h) = whole.blocks.get((at.from as usize).wrapping_sub(1)) { w.head = h.id; }
+            (w.whole, w.at, w.hidden, w.lost) = (whole, at, hidden, None);
+            self.shared = Shared::default();
+            return true
+        }
         if self.doc.comments != whole.comments { self.generation += 1; self.doc.comments.clone_from(&whole.comments); }
         if new == &old[..] {
             let w = self.within.as_mut().unwrap();
-            (w.whole, w.at, w.lost) = (whole, at, None);
+            // (read anew, the heading has another id)
+            if w.part != Part::Item && let Some(h) = whole.blocks.get((at.from as usize).wrapping_sub(1)) { w.head = h.id; }
+            (w.whole, w.at, w.hidden, w.lost) = (whole, at, hidden, None);
+            self.shared = Shared::default();
             self.keep_good();
             return true
         }
@@ -289,7 +438,10 @@ impl Core {
         };
         let (sel, words): (Selection, Vec<Option<String>>) = (self.sel, us.iter().map(|u| self.text_of(u.id).map(|t| t.text.clone())).collect());
         if moved { self.forget_history() } else if !same { self.checkpoint(typed.unwrap_or(EditKind::Other)); }
+        self.within.as_mut().unwrap().hidden = hidden;
         self.stand_for(whole, at);
+        // (typed in another view: that one's to save)
+        self.within.as_mut().unwrap().typed = typed_here;
         let now = self.units();
         let put = |p: Pos| Pos::new(moved_to(p.block, &us, &words, &now, self, same).unwrap_or(TITLE), p.offset);
         self.sel = Selection { anchor: put(sel.anchor), head: put(sel.head) };
@@ -308,7 +460,8 @@ impl Core {
     /// under it to the section it starts. The history starts over then, as its steps hold that part too.
     pub fn end_scope(&mut self) {
         self.settle();
-        let Some(w) = self.within.as_ref().filter(|w| w.lost.is_none()) else { return };
+        if !self.in_step() { return }
+        let Some(w) = self.within.as_ref() else { return };
         let whole = Arc::new(self.whole().into_owned());
         if w.part == Part::Item || !self.doc.blocks.iter().any(|b| w.ends(b)) {
             let mut at = w.at.clone();
@@ -324,30 +477,48 @@ impl Core {
         self.generation += 1;
         self.stand_for(whole, Place { up: vec![], from: h as u32 + 1, to: end as u32 });
         self.fix_selection();
+        if self.within.as_ref().is_some_and(|w| !w.typed && w.filed.is_some()) { self.filed(); }
     }
 
-    /// Where the scope's blocks are in `whole`, those hidden at its end left out: by its heading's or item's
-    /// id in a page this one was made of, by its words in one read anew.
-    fn place_in(&self, whole: &Document) -> Option<Place> {
+    /// Where the scope's blocks are in `whole`, those hidden at its end left out, and how many these are: by its heading's or item's
+    /// id in a page this one was made of, by its words in one read anew. Never past what followed it: a comment opened in it
+    /// that ends further down hides the headings between, but what they have is not this section's.
+    fn place_in(&self, whole: &Document) -> Option<(Place, usize)> {
         let w = self.within.as_ref()?;
         let mut up = vec![];
         let i = match find_id(&whole.blocks, w.head, &mut up).filter(|_| w.part == Part::Item || up.is_empty()) {
             Some(i) => i,
+            // (half typed, it may be called what another one is in the file)
+            None if !self.in_step() => { let at = w.filed.as_ref()?.place(whole).ok()?; up = at.up; if w.part == Part::Item { at.from } else { at.from - 1 } }
             None => { let Found::One(at) = sections::find(whole, &self.scope_was_now()?) else { return None }; up = at.up; at.from }
         };
         let b = &list(whole, &up)?[i as usize];
-        if w.part == Part::Item { return b.kind.is_list().then(|| Place { up, from: i, to: i + 1 }) }
+        if w.part == Part::Item { return b.kind.is_list().then(|| (Place { up, from: i, to: i + 1 }, w.hidden)) }
         if !matches!(b.kind, BlockKind::Heading { .. }) { return None }
         let from = i as usize + 1;
         let end = sections::section_end(whole, i as usize);
         // Longer here than the rules say while a heading typed in it waits for the caret to leave: as far as what followed it.
-        let kept = self.doc.blocks.iter().any(|b| w.ends(b)).then(|| self.standing()).and_then(|mine| {
-            let there = |n: usize| whole.blocks.get(from..from + n).is_some_and(|b| alike(b, &mine));
-            if there(mine.len()) { return Some(from + mine.len()) }
-            match w.whole.blocks.get(w.at.to as usize) { Some(next) => whole.blocks.iter().position(|b| b.id == next.id).filter(|&k| k >= from), None => Some(whole.blocks.len()) }
-        });
-        let to = kept.unwrap_or_else(|| end.saturating_sub(w.hidden).max(from));
-        Some(Place { up, from: from as u32, to: to as u32 })
+        // (out of step, the page has it as its file did: what was written after it is no part of it)
+        let split = if self.in_step() { self.doc.blocks.iter().any(|b| w.ends(b)) } else { w.filed.as_ref().is_some_and(|f| f.split) };
+        let after = &w.whole.blocks[(w.at.to as usize + w.hidden).min(w.whole.blocks.len())..];
+        // (made a line of text in another view, it ends nothing any more)
+        let by_id = after.first().and_then(|n| (from..whole.blocks.len()).find(|&k| whole.blocks[k].id == n.id)).filter(|&k| heading(&whole.blocks[k]).is_some());
+        let stop = by_id.or_else(|| Next::after(&self.scope_all(), after).find(&whole.blocks[from..]).ok().map(|k| from + k));
+        let end = match stop {
+            Some(k) if split => k,
+            Some(k) => end.min(k),
+            None if split => { let mine = self.scope_all(); if whole.blocks.get(from..from + mine.len()).is_some_and(|b| alike(b, &mine)) { from + mine.len() } else { end } }
+            None => end,
+        };
+        // A heading typed in another view ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
+        // (out of step it takes nothing of the page: sections written between its blocks meanwhile would go with them)
+        let end = if w.typed && !split && self.in_step() {
+            let mine = ids(&self.scope_all());
+            (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| stop.unwrap_or(k + 1))
+        } else { end };
+        let hidden = w.hidden.min(end - from);
+        let to = end - hidden;
+        Some((Place { up, from: from as u32, to: to as u32 }, hidden))
     }
 
     /// `doc` holds the blocks of `whole` at `at` from now on.
@@ -396,6 +567,7 @@ impl Core {
             w.whole.for_each_block(|b| n |= back.contains(&b.id) && !own.contains(&b.id));
             n
         });
+        if let Some(w) = &mut self.within { w.typed = true; }
         if twice { if forward { self.undo_here(); } else { self.redo_here(); } self.forget_history(); self.dirty = false; }
         !twice
     }
@@ -428,7 +600,8 @@ impl Core {
         // (a caret put in what an edit made, which was taken back meanwhile)
         if self.within.is_some() && [self.sel.head, self.sel.anchor].iter().any(|p| p.block == TITLE || self.block(p.block).is_none()) { self.fix_selection(); }
         let Some(w) = &self.within else { return true };
-        let Some(good) = w.good.as_ref().filter(|g| g.generation != self.generation) else { return true };
+        // (an edit made of others may go on after the last of these was looked at, at one generation with it: what it put in then is no less the item's)
+        let Some(good) = w.good.as_ref().filter(|g| g.generation != self.generation || g.doc != self.doc) else { return true };
         let blocks = &self.doc.blocks;
         let line = |bs: &[Block]| bs.first().map(sections::own_links);
         let ok = blocks.first().zip(good.doc.blocks.first()).is_some_and(|(b, was)| b.id == w.head && same_line(&b.kind, &was.kind)) && line(blocks) == line(&good.doc.blocks) && {

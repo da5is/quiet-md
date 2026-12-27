@@ -402,7 +402,7 @@ pub struct Store {
     /// An editor's save that found its file changed outside and merged the two
     /// (`save_editor_since`): the merged document, for the editor to take up.
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
-    /// The section a save is of, while it runs (`save_within`), and what comes of it.
+    /// A save of sections, while it runs (`save_scopes`).
     within: std::cell::RefCell<Option<within::Saving>>,
     /// What the pages of a vault are linted by and in (lint.rs).
     lints: lint::Lints,
@@ -724,7 +724,7 @@ pub use capture::{Attachments, BadName, DayPage, DayRead, DaysJob, Made, make_ne
 mod lint;
 pub use lint::LintJob;
 mod within;
-pub use within::{NotWithin, Within};
+pub use within::{NotWithin, Saved};
 pub mod vault_check;
 pub use vault_links::{LinksJob, PageLinks, Unlinked, UnlinkedMentions, VaultGraph};
 pub use topics::{Section, SectionsJob, Want};
@@ -3858,7 +3858,6 @@ impl Store {
     fn save_editor_once(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         // Looked at once: what is merged, or not, is what is written over (`disk::write_over` tells any write since).
         let disk = self.read_doc_text(id)?;
-        self.scope_there(id, &disk)?;
         if let Some(meta) = self.merge_outside(id, doc, &disk)? { return Ok(meta) }
         #[cfg(test)]
         if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
@@ -3900,10 +3899,7 @@ impl Store {
             self.keep_conflict(id, written.as_bytes(), disk.as_bytes(), &regions, &by).map(Some)
         };
         let kept = match kept { Ok(k) => k, Err(e) => { put_back(self); return Err(e) } };
-        self.scope_merged(true);
-        let wrote = self.write_doc_against(id, &merged, Some(disk.to_string()), false);
-        self.scope_merged(false);
-        let meta = match wrote {
+        let meta = match self.write_doc_against(id, &merged, Some(disk.to_string()), false) {
             Ok(meta) => meta,
             Err(e) => {
                 put_back(self);
@@ -4026,10 +4022,16 @@ impl Store {
         let refreshed;
         let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
         if self.is_markdown(id) && let Err(e) = self.write_comments(id, doc) { self.warnings.push(format!("保存评论失败：{e}")); }
-        // (a lint, or one undone: its lines as that text has them, over the file it was made of)
-        let spelled = self.spelled(id).filter(|_| overwrite && self.is_markdown(id));
-        let (xml, copies) = self.serialize_with_copies(id, doc, spelled.as_deref().or(disk.as_deref()));
-        self.only_scope(disk.as_deref(), &xml)?;
+        // Sections saved on their own were written and compared already, over the file as it is (`save_scopes`).
+        let ready = self.ready_text();
+        // (a lint, or one undone: its lines as that text has them, over the file it was made of. Not a section's save: it is for the page's own)
+        let (sections, relined) = (ready.is_some(), self.relines());
+        let spelled = self.spelled(id).filter(|_| overwrite && !sections && self.is_markdown(id));
+        let (xml, copies) = ready.unwrap_or_else(|| {
+            let as_said = self.serialize_with_copies(id, doc, spelled.as_deref().or(disk.as_deref()));
+            // (a link's definition written outside since that text was made is in no page, so nothing would miss it)
+            if spelled.is_some() && disk.as_deref().is_some_and(|d| !within::keeps_defs(d, &as_said.0)) { self.serialize_with_copies(id, doc, disk.as_deref()) } else { as_said }
+        });
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
             let message = if self.index.get(id).is_some_and(Meta::local) { "文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件" } else { "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本" };
@@ -4072,8 +4074,8 @@ impl Store {
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); self.reads_as_gone(id); }
-        self.spelled_out(id);
-        if same { self.set_loaded(id, disk.unwrap_or(xml)); } else { self.set_saved(id, xml, spelled.is_none()); }
+        if !sections { self.spelled_out(id); }
+        if same { self.set_loaded(id, disk.unwrap_or(xml)); } else { self.set_saved(id, xml, spelled.is_none() && !relined); }
         if same { self.written.borrow_mut().remove(id); }
         else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)

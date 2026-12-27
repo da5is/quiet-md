@@ -28,6 +28,14 @@ pub struct Host {
     pub kept: fn(&std::path::Path, &mut App),
 }
 pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
+// (a test's own windows, on its thread)
+#[cfg(test)]
+thread_local! { pub(crate) static TEST_HOST: std::cell::Cell<Option<&'static Host>> = const { std::cell::Cell::new(None) }; }
+fn host() -> Option<&'static Host> {
+    #[cfg(test)]
+    if let Some(h) = TEST_HOST.get() { return Some(h) }
+    HOST.get()
+}
 
 thread_local! {
     /// Every such view's editor, by document id.
@@ -38,8 +46,14 @@ thread_local! {
     static OF: std::cell::RefCell<std::collections::HashMap<String, (String, String)>> = Default::default();
     /// `save_open` is at it.
     static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pages to be saved once the window's own save of them is done.
+    static AFTER: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    /// `save_quitting` is at it: a window is being updated, and can't be asked.
+    static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The pages edited in one since it was last saved, those above among them.
     static CHANGED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    /// Those of them typed in where all of the page is: a section's save doesn't write that, and it is a tab's when that view is gone.
+    static BESIDE: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
 
 /// The views' editors of document `id`, but `but`.
@@ -51,10 +65,19 @@ pub(crate) fn editors(id: &str, but: Option<&Entity<Editor>>) -> Vec<Entity<Edit
     })
 }
 
-fn behind(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { HOST.get().map(|h| (h.behind)(id, cx)).unwrap_or_default() }
-fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { HOST.get().map(|h| (h.showing)(id, cx)).unwrap_or_default() }
+/// The views of all of page `id`: the windows' pages, the tabs behind, and those inside other pages.
+fn wholes(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { showing(id, cx).into_iter().chain(behind(id, cx)).chain(editors(id, None).into_iter().filter(|e| !e.read(cx).core.is_within())).collect() }
+
+/// The views' sections of page `id` that are the page the others have too (`Core::in_step`), and typed in since they were saved.
+fn typed(id: &str, cx: &App) -> Vec<Entity<Editor>> { editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.in_step() && c.scope_typed() }).collect() }
+
+fn behind(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().filter(|_| !QUITTING.get()).map(|h| (h.behind)(id, cx)).unwrap_or_default() }
+fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { host().filter(|_| !QUITTING.get()).map(|h| (h.showing)(id, cx)).unwrap_or_default() }
 
 fn store(cx: &App) -> Option<SharedStore> { cx.has_global::<SharedStore>().then(|| cx.global::<SharedStore>().clone()) }
+
+/// What is typed in a section could not be saved: of which text, over which file, and why.
+pub(crate) struct Held { generation: u64, stamp: Option<u64>, why: String }
 
 /// Document `id` in an editor of its own, shown inside another view: its live state and save
 /// baseline when it is open elsewhere already.
@@ -82,13 +105,35 @@ pub(crate) fn open_scope(id: &str, key: &ScopeKey, hidden: usize, peer: Option<E
     };
     let editor = made(id, Default::default(), window, cx);
     editor.update(cx, |e, _| e.core.take_over(core));
-    refile(id, &editor, &store, cx);
+    // What is not saved yet in another view is not what the file calls it.
+    let known = if peer.is_none() { editor.update(cx, |e, _| e.core.filed()); true } else {
+        store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().is_some_and(|file| editor.update(cx, |e, _| e.core.filed_in(&file)))
+    };
+    if !known { return Err(crate::store::NotWithin::Lost(fdl_core::sections::Found::NotUnique).into()) }
     shown(id, &editor, cx);
     Ok(editor)
 }
 
-/// Another view of document `id`, if it has one: one document with it.
-pub(crate) fn peer(id: &str, cx: &mut App) -> Option<Entity<Editor>> { showing(id, cx).into_iter().chain(behind(id, cx)).chain(editors(id, None).into_iter().filter(|e| e.read(cx).core.scope_lost().is_none())).next() }
+/// Something typed in a view of page `id` inside another is in no file yet: a view made of it now has that too.
+pub(crate) fn unsaved(id: &str, cx: &App) -> bool { changed(id) || !typed(id, cx).is_empty() }
+
+/// Another view of document `id`, if it has one: one document with it. All of it, when it was opened from its first part.
+/// One whose section was lost, or could not be saved, has a page of its own.
+pub(crate) fn peer(id: &str, cx: &mut App) -> Option<Entity<Editor>> {
+    let all: Vec<_> = showing(id, cx).into_iter().chain(behind(id, cx)).chain(editors(id, None).into_iter().filter(|e| e.read(cx).core.in_step())).collect();
+    let store = store(cx)?;
+    all.into_iter().find(|e| take_rest(id, e, &store, true, cx))
+}
+
+/// The rest of `ed`'s page, if it was opened from its first part and the rest is parsed (`wait`: parsed now if it isn't
+/// yet, as before a save or for another view of it). False while it is still on its way.
+pub(crate) fn take_rest(id: &str, ed: &Entity<Editor>, store: &SharedStore, wait: bool, cx: &mut App) -> bool {
+    let Some(whole) = (match &ed.read(cx).rest { Some((r, _)) => r.take(wait), None => return true }) else { return false };
+    let mut raw = Some(whole);
+    let whole = match store.with(Some(id), |s| Ok(s.finish_markdown_rest(id, raw.take().unwrap_or_default()))) { Ok(d) => d, Err(_) => raw.unwrap_or_default() };
+    ed.update(cx, |e, cx| e.take_rest(whole, cx));
+    true
+}
 
 fn made(id: &str, doc: fdl_core::model::Document, window: &mut Window, cx: &mut App) -> Entity<Editor> {
     let meta = store(cx).and_then(|s| s.listed(|tops| tops.iter().flat_map(|r| &r.1).find(|e| e.id == id).map(|e| e.meta.clone())));
@@ -107,11 +152,7 @@ fn shown(id: &str, editor: &Entity<Editor>, cx: &mut App) {
     if let Some(of) = store(cx).and_then(|s| s.with(Some(id), |s| Ok(s.file_name(id).map(|n| (s.key().to_string(), n)))).ok().flatten()) { OF.with(|o| o.borrow_mut().insert(id.to_string(), of)); }
     // Dropped with what showed it (its tab closed, another page opened there), `close` never called.
     let of = id.to_string();
-    cx.observe_release(editor, move |e, cx| {
-        // (what was typed in a section no longer found is only here)
-        if e.core.scope_lost().is_some() { if !e.core.scope_typed() { return } let (id, doc) = (of.clone(), e.core.whole().into_owned()); return cx.defer(move |cx| keep_said(&id, &doc, cx)) }
-        if CHANGED.with(|c| c.borrow().contains(&of)) { let (id, core) = (of.clone(), e.core.clone()); cx.defer(move |cx| dropped(&id, &core, cx)); }
-    }).detach();
+    cx.observe_release(editor, move |e, cx| { let (id, core) = (of.clone(), e.core.clone()); cx.defer(move |cx| let_go(&id, &core, cx)); }).detach();
     bars_soon(id, cx);
     copies_soon(id, cx);
 }
@@ -127,38 +168,171 @@ fn keep(id: &str, doc: &fdl_core::model::Document, cx: &mut App) -> anyhow::Resu
     if !LEAVING.get() { later(id, cx, move |h, _, cx| (h.kept)(&copy, cx)); }
     Ok(())
 }
-fn keep_said(id: &str, doc: &fdl_core::model::Document, cx: &mut App) { if let Err(e) = keep(id, doc, cx) { log::error!("恢复副本 {id}: {e:#}"); } }
 
-/// The page's file was read, or saved from another view, since `editor` last knew which of its lines the section is on.
-fn refile(id: &str, editor: &Entity<Editor>, store: &SharedStore, cx: &mut App) {
-    let stamp = store.with(Some(id), |s| Ok(s.read_stamp(id))).ok().flatten();
-    if !editor.read(cx).core.is_within() || stamp.is_none() || editor.read(cx).filed == stamp { return }
-    editor.update(cx, |e, _| {
-        let key = e.core.scope_now().map(|s| s.0).filter(|_| !e.core.scope_split());
-        let lines = key.and_then(|k| store.with(Some(id), |s| Ok(s.lines_of(id, &k))).ok().flatten());
-        e.core.found_on(lines);
-        e.filed = stamp;
-    });
+/// Page `id` is about to be written whole by one of `all`, the views of all of it: a section typed in here that its file no
+/// longer has is not to come back with it. (`all` is given, as the window asking is being updated now.)
+pub(crate) fn before_saving(id: &str, all: &[Entity<Editor>], cx: &mut App) {
+    let (views, Some(store)) = (typed(id, cx), store(cx)) else { return };
+    if views.is_empty() || !store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(false) { return }
+    let Ok(now) = store.with(Some(id), |s| s.load(id)) else { return };
+    use crate::store::NotWithin::Lost;
+    let mut out: Vec<Out> = views.iter().filter_map(|e| { let found = e.read(cx).core.scope_filed()?.place(&now).err()?; Some((e.clone(), Lost(found), None)) }).collect();
+    // (what is typed inside one of them would bring it back too)
+    let inside: Vec<Out> = views.into_iter().filter(|e| !out.iter().any(|o| o.0 == *e) && out.iter().any(|o| o.0.read(cx).core.scope_holds(&e.read(cx).core))).map(|e| (e, Lost(fdl_core::sections::Found::Missing), None)).collect();
+    out.extend(inside);
+    set_out(id, out, None, None, all, cx);
 }
 
-/// Page `id` as a view that has only a section of it, or the whole of it, saves it.
-fn write(id: &str, core: &Core, store: &SharedStore, cx: &mut App) -> anyhow::Result<fdl_core::store::Meta> {
-    let doc = core.whole();
-    if !core.is_within() { return store.with(Some(id), |s| s.save_editor(id, &doc)) }
-    if let Some(why) = core.scope_lost() { return Err(crate::store::NotWithin::Lost(why.clone()).into()) }
-    let others = editors(id, None);
-    let elsewhere = !showing(id, cx).is_empty() || !behind(id, cx).is_empty() || others.iter().any(|e| !e.read(cx).core.is_within());
-    let views: Vec<_> = others.into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.scope_lost().is_none() }).collect();
-    let mut scopes: Vec<_> = views.iter().filter_map(|e| e.read(cx).core.scope_filed().cloned()).collect();
-    // (its view is gone already: saved as it goes)
-    if let Some(own) = core.scope_filed() && !scopes.contains(own) { scopes.push(own.clone()); }
-    let (meta, lines) = store.with(Some(id), |s| s.save_within(id, &doc, crate::store::Within { scopes, elsewhere }))?;
-    let stamp = store.with(Some(id), |s| Ok(s.read_stamp(id))).ok().flatten();
-    for (e, l) in views.iter().zip(lines.into_iter().chain(std::iter::repeat(None))) {
-        e.update(cx, |e, _| match l { Some(l) => { e.core.filed(Some(l)); e.filed = stamp; } None => { e.core.filed(None); e.filed = None } });
+/// Page `id` was written whole on another thread, as `saved`, its views' page a moment ago; something was typed since.
+pub(crate) fn page_saved_as(id: &str, saved: &fdl_core::model::Document, cx: &mut App) {
+    for e in editors(id, None) { let c = &e.read(cx).core; if c.is_within() && c.in_step() { e.update(cx, |e, _| { e.core.filed_as(saved); }); } }
+}
+
+/// Page `id` was written whole, as every view of it has it. `all`: nothing was typed since.
+pub(crate) fn page_saved(id: &str, all: bool, cx: &mut App) {
+    if all { saved_now(id); }
+    let views: Vec<_> = editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.in_step() }).collect();
+    if views.is_empty() { return }
+    let file = if all { None } else { store(cx).and_then(|s| s.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten()) };
+    for e in views { e.update(cx, |e, _| match &file { Some(f) => { e.core.filed_in(f); } None => if all { e.core.filed() } }); }
+}
+
+/// `page`, in the views `all` and those inside other pages, but those not in step with them.
+fn give(id: &str, page: std::sync::Arc<fdl_core::model::Document>, all: &[Entity<Editor>], cx: &mut App) {
+    let mut to = all.to_vec();
+    for e in editors(id, None) { if !to.contains(&e) { to.push(e); } }
+    for e in to { if e.read(cx).core.in_step() { let page = page.clone(); e.update(cx, |e, cx| e.follow_page(page, None, cx)); } }
+}
+
+/// The page the views in step have: one of all of it first, which may have more than the others.
+fn live_page(id: &str, all: &[Entity<Editor>], cx: &App) -> Option<std::sync::Arc<fdl_core::model::Document>> { all.iter().cloned().chain(editors(id, None)).find(|e| e.read(cx).core.in_step()).map(|e| e.read(cx).core.whole_shared()) }
+
+/// A section that is not in its file, why, and what the file it was read from had of it.
+type Out = (Entity<Editor>, crate::store::NotWithin, Option<Vec<fdl_core::model::Block>>);
+
+/// Sections that can't be saved keep what they have, and say why. One the file no longer has, or has several that may be it, is lost: nothing is
+/// written from it. What is typed in them is taken out of the page of the other views (`all` and those here), so that these can
+/// be saved, and no save of one brings back what was deleted. `gone`: the same of one whose view is gone.
+fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all: &[Entity<Editor>], cx: &mut App) {
+    let is_lost = |o: &Out| matches!(o.1, crate::store::NotWithin::Lost(_));
+    let mut were: Vec<(Core, bool)> = gone.into_iter().map(|c| (c, true)).chain(out.iter().map(|o| (&o.0.read(cx).core, is_lost(o)))).filter(|(c, _)| c.in_step() && c.scope_typed()).map(|(c, l)| (c.clone(), l)).collect();
+    #[cfg(test)]
+    fuzz::told_out(&were, &out.iter().map(|o| format!("{:?}", o.1)).collect::<Vec<_>>());
+    let stay: Vec<_> = typed(id, cx).into_iter().filter(|e| !out.iter().any(|o| o.0 == *e)).filter(|e| { let c = &e.read(cx).core; were.iter().any(|w| w.0.scope_holds(c)) }).filter_map(|e| e.read(cx).core.scope_save()).collect();
+    for (e, why, base) in out {
+        e.update(cx, |e, cx| {
+            match why {
+                crate::store::NotWithin::Lost(found) => { e.core.lose_scope(found, base); e.follow_lost(cx); }
+                why => {
+                    if e.core.in_step() && let Some(b) = base.or_else(|| Some(e.core.scope_filed()?.was.to_vec())) { e.core.set_apart(b); }
+                    e.held = Some(Held { generation: e.core.generation, stamp, why: why.to_string() });
+                }
+            }
+            cx.notify();
+        });
     }
-    Ok(meta)
+    // (typed in another view, where the card shows nothing of it, and taken out with the rest: a copy, as it is in no view then)
+    for (c, lost) in &were { if (*lost || c.scope_item().is_some()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), cx) { log::error!("恢复副本 {id}: {e:#}"); } }
+    were.sort_by_key(|c| c.0.scope_item().is_some());
+    let (cores, lost): (Vec<&Core>, Vec<bool>) = were.iter().map(|w| (&w.0, w.1)).unzip();
+    if let Some(page) = Core::page_without(&cores, &lost, &stay) { give(id, page, all, cx); }
 }
+
+/// A section that was out of step is saved, and takes the place of what the others' `page` has there: a copy of that where it is not what the
+/// file `had`, as it is in no other view then, nor in the file.
+fn keep_other(id: &str, filed: &fdl_core::sections::filed::Filed, page: &fdl_core::model::Document, had: &fdl_core::model::Document, cx: &mut App) {
+    let Ok(p) = filed.place(had) else { return };
+    let other = filed.place(page).ok().and_then(|q| Some(q.blocks(page)?.to_vec())).unwrap_or_default();
+    let mine = p.blocks(had).unwrap_or_default();
+    let same = other.len() == mine.len() && other.iter().zip(mine).all(|(a, b)| fdl_core::model::same_but_ids(a, b));
+    if !same && let Err(e) = keep(id, page, cx) { log::error!("恢复副本 {id}: {e:#}"); }
+}
+
+/// The sections typed in here, and `gone`, one whose view is gone already, in page `id`'s file, each on its own. The page's
+/// row: None where nothing was written.
+fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &mut App) -> anyhow::Result<Option<fdl_core::store::Meta>> {
+    let all = wholes(id, cx);
+    for e in &all { take_rest(id, e, store, true, cx); }
+    let mut refused = None;
+    let end = |refused: Option<crate::store::NotWithin>, meta| match refused { Some(why) => Err(why.into()), None => Ok(meta) };
+    // (each time round, one more is lost or held)
+    for _ in 0..16 {
+        let stamp = store.with(Some(id), |s| Ok(s.file_stamp(id))).ok().flatten();
+        let outside = store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(false);
+        let views: Vec<_> = editors(id, None).into_iter().filter(|e| {
+            let e = e.read(cx);
+            // One refused is asked about again once it is another text, or its file is.
+            e.core.is_within() && e.core.scope_typed() && e.core.scope_lost().is_none() && !e.held.as_ref().is_some_and(|h| h.generation == e.core.generation && h.stamp == stamp)
+        }).collect();
+        let (views, mut scopes): (Vec<_>, Vec<_>) = views.into_iter().filter_map(|e| { let s = e.read(cx).core.scope_save()?; Some((e, s)) }).unzip();
+        scopes.extend(gone.and_then(|c| c.scope_save()));
+        if scopes.is_empty() { return end(refused, None) }
+        let whole = all.first().map(|e| e.read(cx).core.whole().into_owned());
+        // What the file had, where a view of all of the page may have something else in the place of one that is not in its page.
+        let had = if whole.is_some() && scopes.iter().any(|s| s.base.is_some()) { store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() } else { None };
+        let saved = store.with(Some(id), |s| s.save_scopes(id, &scopes, whole.as_ref()))?;
+        let mut not = saved.not;
+        #[cfg(test)]
+        fuzz::told(&scopes, &not, saved.meta.is_some(), outside);
+        let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
+        // First those that are not in the file: what they are inside of is as it was still.
+        let out: Vec<Out> = views.iter().zip(&not).filter_map(|(e, n)| { let (why, base) = n.clone()?; Some((e.clone(), why, base)) }).collect();
+        let any = left.is_some() || !out.is_empty();
+        // One not to be found any more whose words are in the file all the same, as part of another that was saved: its heading was taken into the text.
+        let (there, out): (Vec<Out>, Vec<Out>) = out.into_iter().partition(|(e, ..)| saved.meta.is_some() && views.iter().zip(&not).any(|(o, n)| n.is_none() && o.read(cx).core.scope_has_all(&e.read(cx).core)));
+        for (e, why, _) in there { if let crate::store::NotWithin::Lost(found) = why { e.update(cx, |e, cx| { e.core.scope_kept(); e.core.lose_scope(found, None); e.follow_lost(cx); cx.notify(); }); } }
+        set_out(id, out, left, stamp, &all, cx);
+        let Some(meta) = saved.meta else { if any { continue } return end(refused, None) };
+        // One whose view is gone, that was not in the others' page: they take it as it is in the file now.
+        if let Some(c) = gone.filter(|c| !c.in_step() && !outside) {
+            let mut core = c.clone();
+            let page = live_page(id, &all, cx);
+            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = core.scope_filed() { keep_other(id, f, page, had, cx); }
+            if page.is_none_or(|p| core.follow(p, None)) {
+                match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b), None => core.filed() }
+                give(id, core.whole_shared(), &all, cx);
+            }
+        }
+        let mut ours = vec![];
+        // (those not in the others' page after the rest, each given to them before the next is one of them)
+        let mut done: Vec<(usize, bool)> = (0..views.len()).filter(|&i| not[i].is_none()).map(|i| (i, !views[i].read(cx).core.in_step())).collect();
+        done.sort_by_key(|d| d.1);
+        for (i, was_apart) in done {
+            let e = &views[i];
+            let merged = saved.merged.get(i).cloned().flatten();
+            // (its page may be an old one: what was not saved did not hold up the others')
+            let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
+            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed().cloned() { keep_other(id, &f, page, had, cx); }
+            if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
+            e.update(cx, |e, cx| {
+                e.held = None;
+                match merged { Some(b) if !outside => { let g = e.core.generation; e.core.take_saved(&b); if e.core.generation != g { e.taken_in(cx); } } _ => e.core.filed() }
+                e.modified = meta.modified;
+                cx.notify();
+            });
+            if was_apart { let page = e.read(cx).core.whole_shared(); give(id, page, &all, cx); }
+            ours.push(e.read(cx).core.clone());
+        }
+        // The others that show what was saved now find it as the file has it.
+        let rest: Vec<_> = editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.in_step() && !c.scope_typed() && !views.contains(e) }).collect();
+        if all.is_empty() { for e in rest { e.update(cx, |e, _| e.core.filed()); } }
+        else {
+            let rest: Vec<_> = rest.into_iter().filter(|e| { let c = &e.read(cx).core; ours.iter().any(|o| o.scope_holds(c) || c.scope_holds(o)) }).collect();
+            if !rest.is_empty() && let Some(file) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() { for e in rest {
+                // (not found in it, of several twins: one that is all in what was saved is as that has it)
+                e.update(cx, |e, _| if !e.core.filed_in(&file) && ours.iter().any(|o| o.scope_has_all(&e.core)) { e.core.filed(); });
+            } }
+        }
+        return end(refused, Some(meta))
+    }
+    end(refused, None)
+}
+
+/// Why what is typed in `e`, a section of page `id`, is not in its file, while it is not.
+pub(crate) fn why_not(id: &str, e: &Editor) -> Option<String> { e.held.as_ref().filter(|_| e.core.only_here()).map(|h| h.why.clone()).or_else(|| trouble(id)) }
+
+/// The title and icon of the page `core` is an editor of, for the lists: a section's own document has none.
+pub(crate) fn title_of(core: &Core) -> (String, Option<String>) { let page = core.whole_shared(); (page.title.text.clone(), page.icon.clone()) }
 
 /// Why page `id`'s last save from here was refused, while it is.
 pub(crate) fn trouble(id: &str) -> Option<String> { UNSAVED.with(|u| u.borrow().get(id).cloned()) }
@@ -170,25 +344,34 @@ pub(crate) fn changed(id: &str) -> bool { CHANGED.with(|c| c.borrow().contains(i
 /// there and not saved is, which merges the two. (A window showing the page looks itself: `Workspace::refresh_external`.)
 pub(crate) fn look(id: &str, cx: &mut App) {
     let all = editors(id, None);
-    let (Some(store), Some(first)) = (store(cx), all.iter().find(|e| e.read(cx).core.scope_lost().is_none())) else { return };
+    let (Some(store), false) = (store(cx), all.is_empty()) else { return };
     if !showing(id, cx).is_empty() { return }
-    if changed(id) { save(id, first, cx); return }
+    if all.iter().any(|e| { let c = &e.read(cx).core; c.scope_typed() && c.scope_lost().is_none() }) || changed(id) { save_any(id, cx); }
+    // (what is not saved is not written over by what is there)
+    if changed(id) || !typed(id, cx).is_empty() { return }
     match store.with(Some(id), |s| s.refresh_external(id)) {
         Ok(Some(doc)) => {
             let core = Core::new(doc);
-            for e in behind(id, cx).iter().chain(&all) { e.update(cx, |e, cx| { e.receive_markdown(&core, cx); e.filed = None; }); refile(id, e, &store, cx); }
+            for e in behind(id, cx).iter().chain(&editors(id, None)) { e.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
             copies_soon(id, cx);
         }
         Ok(None) => {}
         // The file is gone. (One that can't be read just now is looked at again with the next change.)
-        Err(_) if gone(id, &store) => { lose(id, &store, cx); }
+        Err(_) if gone(id, &store) => lose_all(id, cx),
         Err(e) => log::warn!("{id}: {e:#}"),
     }
     bars_soon(id, cx);
 }
 
+/// Page `id`'s file is not there any more: every section of it is lost.
+fn lose_all(id: &str, cx: &mut App) {
+    let all = wholes(id, cx);
+    let out = editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.scope_lost().is_none() }).map(|e| (e, crate::store::NotWithin::Lost(fdl_core::sections::Found::Missing), None)).collect();
+    set_out(id, out, None, None, &all, cx);
+}
+
 /// What the windows do for page `id` once this update is done: the one these views are in is being updated now.
-fn later(id: &str, cx: &mut App, f: impl FnOnce(&Host, &str, &mut App) + 'static) { let id = id.to_string(); if HOST.get().is_some() { cx.defer(move |cx| if let Some(h) = HOST.get() { f(h, &id, cx) }) } }
+fn later(id: &str, cx: &mut App, f: impl FnOnce(&Host, &str, &mut App) + 'static) { let id = id.to_string(); if host().is_some() { cx.defer(move |cx| if let Some(h) = host() { f(h, &id, cx) }) } }
 
 fn bars_soon(id: &str, cx: &mut App) { later(id, cx, |h, id, cx| (h.bars)(id, cx)) }
 
@@ -203,45 +386,56 @@ pub(crate) fn pick(id: &str, editor: &Entity<Editor>, record: std::path::PathBuf
 
 /// `editor` changed: the windows and the other views showing its document follow at once (of a section, with the
 /// whole page it is of: `Editor::receive_document`).
+/// What a section has that is lost, or could not be saved, is that view's alone.
 pub(crate) fn mirror(id: &str, editor: &Entity<Editor>, cx: &mut App) {
+    editor.update(cx, |e, _| e.core.scope_edited());
+    if !editor.read(cx).core.in_step() { return }
     CHANGED.with(|c| c.borrow_mut().insert(id.to_string()));
+    if !editor.read(cx).core.is_within() { BESIDE.with(|b| b.borrow_mut().insert(id.to_string())); }
     let core = editor.read(cx).core.clone();
-    if let Some(host) = HOST.get() { (host.mirror)(id, &core, cx) }
+    if let Some(host) = host() { (host.mirror)(id, &core, cx) }
     for e in editors(id, Some(editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
 }
 
 /// Write `editor`'s document now; the library's lists follow. A file named after its title moves
-/// with a new one: the returned row says where it is.
+/// with a new one: the returned row says where it is. Of a section, all that are typed in of its page are written. None: what is in `editor` is not in the file.
 pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<crate::table::NoteSaved> {
     let store = store(cx)?;
-    refile(id, editor, &store, cx);
-    let core = editor.read(cx).core.clone();
-    let doc = core.whole();
-    match write(id, &core, &store, cx) {
+    // The window's own save of the page is on its way on another thread (`Store::save_job`): what it writes is not a change made outside, so after it.
+    if store.with(Some(id), |s| Ok(s.saving(id))).unwrap_or(false) && !LEAVING.get() { save_after(id, cx); return None }
+    let within = editor.read(cx).core.is_within();
+    let done = if within { write_sections(id, None, &store, cx) } else {
+        let all = wholes(id, cx);
+        before_saving(id, &all, cx);
+        let doc = editor.read(cx).core.doc.clone();
+        let r = store.with(Some(id), |s| s.save_editor(id, &doc));
+        if r.is_ok() { page_saved(id, true, cx); }
+        r.map(Some)
+    };
+    match done {
         Ok(meta) => {
-            saved_now(id);
+            let wrote = meta.is_some();
+            // (a view of all of the page may have more, which is its own to save)
+            let left = within && (editors(id, None).iter().any(|e| !e.read(cx).core.is_within()) || BESIDE.with(|b| b.borrow().contains(id)) && !behind(id, cx).is_empty());
+            if left { UNSAVED.with(|u| u.borrow_mut().remove(id)); } else { saved_now(id); }
             // changed outside since it was read: the save merged the two, every view of it takes the merge,
             // and where both changed the same words its bar comes up, as when a window saves
-            if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
-                if HOST.get().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
-                else if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }
-            }
+            take_merge(id, &store, cx);
             copies_soon(id, cx);
+            bars_soon(id, cx);
+            // (one refused has what is not in the file)
+            let core = editor.read(cx).core.clone();
+            let doc = if core.in_step() { core.whole().into_owned() } else { store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten()? };
+            let meta = match meta { Some(m) => m, None => store.listed(|tops| tops.iter().flat_map(|r| &r.1).find(|e| e.id == id).map(|e| e.meta.clone()))? };
             editor.update(cx, |e, _| e.modified = meta.modified);
             let saved = crate::table::NoteSaved { id: id.to_string(), title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text().into(), meta };
-            store.update_listed(id, |e| { (e.title, e.icon, e.body) = (saved.title.clone(), saved.icon.clone(), saved.body.clone()); e.meta.rel = saved.meta.rel.clone(); e.meta.modified = saved.meta.modified; });
-            Some(saved)
+            if wrote { store.update_listed(id, |e| { (e.title, e.icon, e.body) = (saved.title.clone(), saved.icon.clone(), saved.body.clone()); e.meta.rel = saved.meta.rel.clone(); e.meta.modified = saved.meta.modified; }); }
+            (!core.only_here() && core.in_step()).then_some(saved)
         }
         Err(e) => {
             log::error!("保存失败 {id}: {e:#}");
-            // The section is not in its file any more, or not to be told there: this view keeps what it has, and nothing
-            // is written from it. The others of the page go on as they are when theirs is still there.
-            if (e.is::<crate::store::NotWithin>() || gone(id, &store)) && lose(id, &store, cx) {
-                let left = editors(id, None).into_iter().find(|e| e.read(cx).core.is_within() && e.read(cx).core.scope_lost().is_none());
-                bars_soon(id, cx);
-                let Some(left) = left else { saved_now(id); return None };
-                return save(id, &left, cx)
-            }
+            // Its file is not there: a section keeps what it has.
+            if within && gone(id, &store) { lose_all(id, cx); saved_now(id); bars_soon(id, cx); return None }
             // Nothing is given up: the text stays in the editor and is tried again while it is shown (a
             // file cut down outside, until it is whole again or its bar is answered: `Store::shrunk`).
             let (first, id, ed) = (UNSAVED.with(|u| u.borrow_mut().insert(id.to_string(), format!("{e:#}")).is_none()), id.to_string(), editor.downgrade());
@@ -250,101 +444,145 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
             if first { cx.spawn(async move |cx| loop {
                 cx.background_executor().timer(crate::store::SHRUNK_WAIT + std::time::Duration::from_millis(500)).await;
                 let Some(ed) = ed.upgrade() else { break };
-                if !cx.update(|cx| UNSAVED.with(|u| u.borrow().contains_key(&id)) && save(&id, &ed, cx).is_none()) { break }
+                if !cx.update(|cx| UNSAVED.with(|u| u.borrow().contains_key(&id)) && { save(&id, &ed, cx); UNSAVED.with(|u| u.borrow().contains_key(&id)) }) { break }
             }).detach(); }
             None
         }
     }
 }
 
-fn saved_now(id: &str) -> bool { let u = UNSAVED.with(|u| u.borrow_mut().remove(id)).is_some(); CHANGED.with(|c| c.borrow_mut().remove(id)) || u }
+/// `save_any` of page `id` in a moment, once.
+fn save_after(id: &str, cx: &mut App) {
+    if !AFTER.with(|a| a.borrow_mut().insert(id.to_string())) { return }
+    let id = id.to_string();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
+        cx.update(|cx| { AFTER.with(|a| a.borrow_mut().remove(&id)); save_any(&id, cx); });
+    }).detach();
+}
+
+/// A save that merged a change made outside: every view of the page takes the merge.
+fn take_merge(id: &str, store: &SharedStore, cx: &mut App) {
+    let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) else { return };
+    if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }
+    if host().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
+}
+
+/// Page `id` as a view of all of it had it, `doc`, that is gone or going: written (true), or a recovery copy. The cards of it follow, as after any save.
+fn write_or_keep(id: &str, doc: &fdl_core::model::Document, store: &SharedStore, cx: &mut App) -> anyhow::Result<bool> {
+    let wrote = store.with(Some(id), |s| s.save_or_keep(id, doc))?.is_some();
+    if wrote { page_saved(id, true, cx); take_merge(id, store, cx); }
+    Ok(wrote)
+}
+
+/// Whatever is typed in page `id`'s views and not saved, saved.
+fn save_any(id: &str, cx: &mut App) {
+    let of = editors(id, None);
+    if let Some(e) = of.iter().find(|e| { let c = &e.read(cx).core; c.scope_typed() && c.scope_lost().is_none() }) { save(id, e, cx); }
+    if !changed(id) { return }
+    if let Some(e) = of.iter().find(|e| !e.read(cx).core.is_within()) { save(id, e, cx); return }
+    // One that is gone left what was typed in it to the tab behind, which takes what was merged just now first (`take_merge`).
+    if showing(id, cx).is_empty() && !behind(id, cx).is_empty() { later(id, cx, |h, id, cx| if changed(id) && let Some(e) = (h.behind)(id, cx).into_iter().next() { save(id, &e, cx); }); }
+    else if typed(id, cx).is_empty() { saved_now(id); }
+}
+
+/// What is typed in page `id`'s sections is in its file, or in no page but its own.
+pub(crate) fn settle(id: &str, cx: &mut App) { if !typed(id, cx).is_empty() { save_any(id, cx); } }
+
+fn saved_now(id: &str) -> bool { BESIDE.with(|b| b.borrow_mut().remove(id)); let u = UNSAVED.with(|u| u.borrow_mut().remove(id)).is_some(); CHANGED.with(|c| c.borrow_mut().remove(id)) || u }
 
 /// Page `id`'s file is not there any more, nor under another name.
 fn gone(id: &str, store: &SharedStore) -> bool { store.file_path(id).is_none_or(|p| matches!(p.try_exists(), Ok(false))) }
 
-/// The views of page `id` whose section its file no longer has, or has several that may be it, are lost. Whether any was.
-/// Their edits are taken out of the others, which are saved after them.
-fn lose(id: &str, store: &SharedStore, cx: &mut App) -> bool {
-    let now = match store.with(Some(id), |s| s.load(id)) { Ok(d) => Some(d), Err(_) if gone(id, store) => None, Err(_) => return false };
-    let mut any = false;
-    let views: Vec<_> = editors(id, None).into_iter().filter(|e| e.read(cx).core.is_within() && e.read(cx).core.scope_lost().is_none()).collect();
-    for e in &views {
-        let Some((key, _)) = e.read(cx).core.scope_filed().cloned() else { continue };
-        let found = now.as_ref().map_or(fdl_core::sections::Found::Missing, |d| fdl_core::sections::find(d, &key));
-        if matches!(found, fdl_core::sections::Found::One(_)) { continue }
-        any = true;
-        e.update(cx, |e, cx| { e.core.lose_scope(found); e.set_read_only(true, cx); cx.notify(); });
-    }
-    let left: Vec<_> = views.iter().filter(|e| e.read(cx).core.scope_lost().is_none()).cloned().collect();
-    if any && !left.is_empty() && showing(id, cx).is_empty() && let Some(mut page) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() && left.iter().all(|e| e.read(cx).core.put_in(&mut page)) {
-        let core = Core::new(page);
-        for e in left { e.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
-    }
-    any
-}
+/// `save_open` as the app quits, called from within a window's own update. The windows have saved their pages by then.
+pub(crate) fn save_quitting(cx: &mut App) -> anyhow::Result<()> { QUITTING.set(true); let r = save_open(cx); QUITTING.set(false); r }
 
 /// The app is quitting, or a window closing: every page edited in such a view is written now, not a moment later, and
 /// one that can't be is a recovery copy. An error when one can be neither: only its editor has the text.
 pub(crate) fn save_open(cx: &mut App) -> anyhow::Result<()> {
     let Some(store) = store(cx) else { return Ok(()) };
+    let open: Vec<(String, Entity<Editor>)> = OPEN.with(|o| o.borrow().iter().filter_map(|(i, e)| Some((i.clone(), e.upgrade()?))).collect());
     let mut ids: Vec<String> = CHANGED.with(|c| c.borrow().iter().cloned().collect());
+    ids.extend(open.iter().filter(|(_, e)| { let c = &e.read(cx).core; c.scope_typed() && c.scope_lost().is_none() }).map(|(i, _)| i.clone()));
     ids.sort();
+    ids.dedup();
     let mut failed = None;
+    let mut said = |id: &str, e: anyhow::Error| { log::error!("恢复副本 {id}: {e:#}"); if failed.is_none() { failed = Some(e); } };
     LEAVING.set(true);
     for id in ids {
-        let Some(ed) = editors(&id, None).into_iter().find(|e| e.read(cx).core.scope_lost().is_none()) else { continue };
-        if save(&id, &ed, cx).is_some() { continue }
-        let doc = ed.read(cx).core.whole().into_owned();
-        // (a section's page is not written another way than its save would)
-        let within = ed.read(cx).core.is_within();
-        match if within { keep(&id, &doc, cx).map(|_| None) } else { store.with(Some(&id), |s| s.save_or_keep(&id, &doc)) } {
-            Ok(Some(_)) => { saved_now(&id); }
-            // (still unsaved: should the app go on, it is tried again)
-            Ok(None) => {}
-            Err(e) => { log::error!("恢复副本 {id}: {e:#}"); failed = failed.or(Some(e)); }
+        save_any(&id, cx);
+        // (a section's page is not written another way than its save would. Still unsaved: should the app go on, it is tried again)
+        if let Some(e) = typed(&id, cx).first() { let doc = e.read(cx).core.whole().into_owned(); if let Err(e) = keep(&id, &doc, cx) { said(&id, e) } }
+        else if changed(&id) && let Some(e) = editors(&id, None).into_iter().find(|e| !e.read(cx).core.is_within()) {
+            let doc = e.read(cx).core.doc.clone();
+            if let Err(e) = write_or_keep(&id, &doc, &store, cx) { said(&id, e) }
         }
     }
-    // What sections no longer in their pages have: only in their editors.
-    let lost: Vec<(String, Entity<Editor>)> = OPEN.with(|o| o.borrow().iter().filter_map(|(i, e)| Some((i.clone(), e.upgrade()?))).collect());
-    for (id, ed) in lost {
-        if !{ let c = &ed.read(cx).core; c.scope_lost().is_some() && c.scope_typed() } { continue }
+    // What sections no longer in their pages have, and those that could not be saved: only in their editors.
+    for (id, ed) in open {
+        if !ed.read(cx).core.only_here() { continue }
         let doc = ed.read(cx).core.whole().into_owned();
-        match keep(&id, &doc, cx) { Ok(()) => ed.update(cx, |e, _| e.core.filed(None)), Err(e) => { log::error!("恢复副本 {id}: {e:#}"); failed = failed.or(Some(e)); } }
+        match keep(&id, &doc, cx) { Ok(()) => ed.update(cx, |e, _| if e.core.scope_lost().is_some() { e.core.scope_kept() }), Err(e) => said(&id, e) }
     }
     LEAVING.set(false);
     failed.map_or(Ok(()), Err)
 }
 
-/// The last view of page `id` went with `core` in it not on disk: written, or a recovery copy, as in `save_open`.
-fn dropped(id: &str, core: &Core, cx: &mut App) {
-    if !showing(id, cx).is_empty() || !editors(id, None).is_empty() || !saved_now(id) { return }
+/// A view of page `id` is gone, `core` what it had. What was typed in it and is in no other view that saves it is written, or a
+/// recovery copy, as in `save_open`; the library forgets the page unless a window, a tab behind or another view still shows it.
+fn let_go(id: &str, core: &Core, cx: &mut App) {
     let Some(store) = store(cx) else { return };
-    let kept = if core.is_within() { write(id, core, &store, cx).map(|_| ()).or_else(|_| keep(id, &core.whole(), cx)) } else { store.with(Some(id), |s| s.save_or_keep(id, &core.doc).map(|_| ())) };
+    // (as in `save`: after the window's own save on its way. What is only here is not left to wait: should the app quit, nothing else has it)
+    let mut only = false;
+    if core.is_within() && core.scope_typed() && core.scope_lost().is_none() && !LEAVING.get() && store.with(Some(id), |s| Ok(s.saving(id))).unwrap_or(false) {
+        if core.in_step() {
+            let (id, mut core, store) = (id.to_string(), core.clone(), store.clone());
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
+                cx.update(|cx| {
+                    let all = wholes(&id, cx);
+                    if let Some(p) = live_page(&id, &all, cx) { core.follow(p, None); }
+                    // (that save had what is typed in it, as those still shown are told by `page_saved_as`)
+                    if core.in_step() && let Some(file) = store.with(Some(&id), |s| Ok(s.as_read(&id))).ok().flatten() { core.filed_in(&file); }
+                    let_go(&id, &core, cx)
+                });
+            }).detach();
+            return
+        }
+        only = true;
+    }
+    let whole = !wholes(id, cx).is_empty();
+    let kept = if core.is_within() {
+        if !core.scope_typed() { Ok(()) }
+        else if only || core.scope_lost().is_some() { keep(id, &core.whole(), cx) }
+        else {
+            let done = write_sections(id, Some(core), &store, cx);
+            page_saved(id, false, cx);
+            take_merge(id, &store, cx);
+            done.map(|_| ()).or_else(|e| {
+                log::warn!("{id}: {e:#}");
+                // (a window's page has it too, and saves it, unless it is one that can't be: `set_out`)
+                if !e.is::<crate::store::NotWithin>() && core.in_step() && !showing(id, cx).is_empty() { return Ok(()) }
+                keep(id, &core.whole(), cx)
+            })
+        }
+    } else if changed(id) && !whole { write_or_keep(id, &core.doc, &store, cx).map(|_| ()) } else { Ok(()) };
     if let Err(e) = kept { log::error!("恢复副本 {id}: {e:#}"); }
     copies_soon(id, cx);
-    store.forget_loaded(id);
+    if !whole && editors(id, None).is_empty() { saved_now(id); store.forget_loaded(id); }
 }
 
-/// `editor` is no longer shown: the library forgets the document's baseline unless a window or
-/// another view still shows it.
+/// `editor` is no longer shown (`let_go`).
 pub(crate) fn close(id: &str, editor: &Entity<Editor>, cx: &mut App) {
-    // What a section no longer found has is a recovery copy, once.
-    if editor.read(cx).core.scope_lost().is_some() && editor.read(cx).core.scope_typed() {
-        let doc = editor.read(cx).core.whole().into_owned();
-        editor.update(cx, |e, _| e.core.filed(None));
-        keep_said(id, &doc, cx);
-    }
     OPEN.with(|o| o.borrow_mut().retain(|(_, e)| e.upgrade().is_some_and(|e| &e != editor)));
-    let shown = !showing(id, cx).is_empty() || !editors(id, None).is_empty();
-    if !shown && let Some(store) = store(cx) {
-        // Never written: a recovery copy, before the library forgets the page.
-        if saved_now(id) {
-            let doc = editor.read(cx).core.whole().into_owned();
-            keep_said(id, &doc, cx);
-        }
-        store.forget_loaded(id);
-    }
+    let core = editor.read(cx).core.clone();
+    let_go(id, &core, cx);
+    // What it had is where it is to be, once.
+    editor.update(cx, |e, _| e.core.scope_kept());
 }
+
+#[cfg(test)]
+mod fuzz;
 
 #[cfg(test)]
 mod tests {

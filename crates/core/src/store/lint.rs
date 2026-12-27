@@ -8,6 +8,8 @@
 use super::*;
 use crate::vault::VaultProfile;
 use crate::lint::{Ask, Linted, Rule, Rules};
+use crate::model::Block;
+use crate::sections::{Part, filed::Filed};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -21,13 +23,44 @@ pub(super) struct Lints {
 }
 
 /// A lint to run on another thread.
-pub struct LintJob { text: String, rules: Rules, lines: Option<Vec<(u32, u32)>>, title: Option<String> }
+pub struct LintJob { text: String, rules: Rules, lines: Option<Vec<(u32, u32)>>, title: Option<String>, section: Option<Section> }
+
+/// A section or list item linted in its card: where it is in the page, so many blocks at its end not shown there, and the lines of those that are.
+struct Section { filed: Filed, hidden: usize, lines: (u32, u32) }
+
+/// A section as linted: its blocks, and its lines before and after.
+pub struct LintedSection { pub blocks: Vec<Block>, pub was: String, pub now: String }
 
 impl LintJob {
     /// The page's file as it was asked for.
     pub fn text(&self) -> &str { &self.text }
     pub fn rules(&self) -> &Rules { &self.rules }
-    pub fn run(&self) -> Linted { crate::lint::lint(&self.text, &self.rules, Ask { lines: self.lines.as_deref(), closed: false, title: self.title.as_deref() }) }
+    pub fn run(&self) -> Linted { crate::lint::lint(&self.text, &self.rules, Ask { lines: self.lines.as_deref(), closed: self.section.is_some(), title: self.title.as_deref() }) }
+    /// `linted` for the card it was asked by, which shows `blocks`. None: more would change than the section, or it is not told where.
+    pub fn section(&self, linted: &Linted, blocks: &[Block]) -> Option<LintedSection> {
+        let s = self.section.as_ref()?;
+        let cut = |t: &str, lines: u32| t.split_inclusive('\n').take(lines as usize).map(str::len).sum::<usize>();
+        let (from, to) = (cut(&self.text, s.lines.0 - 1), cut(&self.text, s.lines.1));
+        let (head, tail) = (&self.text[..from], &self.text[to..]);
+        if linted.text.len() < head.len() + tail.len() || !linted.text.starts_with(head) || !linted.text.ends_with(tail) { return None }
+        let (a, b) = (crate::markdown::parse_file(&self.text, "", None), crate::markdown::parse_file(&linted.text, "", None));
+        let p = s.filed.place(&a).ok()?;
+        let blocks = if s.filed.key.part == Part::Item {
+            // (only empty lines between the blocks at the page's top go with a lint: an item is what it was)
+            blocks.to_vec()
+        } else {
+            // The same blocks but for the empty ones: so many of the others come before it, and are in it.
+            let solid = |bs: &[Block]| bs.iter().filter(|b| !crate::lint::empty(b)).count();
+            let nth = |n: usize| b.blocks.iter().enumerate().filter(|(_, b)| !crate::lint::empty(b)).nth(n).map_or(b.blocks.len(), |x| x.0);
+            let (before, within) = (solid(&a.blocks[..p.from as usize]), solid(p.blocks(&a)?));
+            let (from, to) = (nth(before - 1) + 1, nth(before + within));
+            let shown = |bs: &[Block]| bs[..bs.len().saturating_sub(s.hidden)].to_vec();
+            crate::lint::follow_blocks(blocks, &shown(p.blocks(&a)?), &shown(b.blocks.get(from..to)?))?
+        };
+        Some(LintedSection { blocks, was: self.text[from..to].to_string(), now: linted.text[from..linted.text.len() - tail.len()].to_string() })
+    }
+    /// The lines of the page the section has.
+    pub fn section_lines(&self) -> Option<(u32, u32)> { self.section.as_ref().map(|s| s.lines) }
 }
 
 impl Store {
@@ -53,8 +86,42 @@ impl Store {
             Some(runs)
         };
         let title = if rules.has(Rule::FileNameHeading) { self.new_name(id) } else { None };
-        Some(LintJob { text, rules, lines, title })
+        Some(LintJob { text, rules, lines, title, section: None })
     }
+
+    /// `lint_job` of the lines edited here in one section or list item of page `id`, `hidden` of its last blocks not shown where it is edited
+    /// (`Core::scope_filed`, `scope_hidden`): nothing outside it is changed, nor what is not seen.
+    pub fn lint_section(&self, id: &str, filed: &Filed, hidden: usize, off: &[Rule]) -> Option<LintJob> {
+        let rules = self.lint_rules(id)?.but(off);
+        let text = self.loaded.borrow().get(id)?.clone();
+        let (doc, item) = (crate::markdown::parse_file(&text, "", None), filed.key.part == Part::Item);
+        let p = filed.place(&doc).ok()?;
+        let mut parts = vec![(&p.up[..], p.from..p.to, !item)];
+        // (an item's are among its children)
+        let up: Vec<u32> = p.up.iter().copied().chain([p.from]).collect();
+        let kids = p.blocks(&doc)?.first().map_or(0, |b| b.children.len()) as u32;
+        if hidden > 0 { if item { parts.push((&up, kids.checked_sub(hidden as u32)?..kids, false)); } else { parts[0].1.end = p.to.checked_sub(hidden as u32).filter(|t| *t >= p.from)?; } }
+        let at = crate::markdown::lines_of_all(&text, &doc, &parts)?;
+        let (from, to) = (at[0].0, at.get(1).map_or(at[0].1, |h| h.0 - 1));
+        let all: Vec<&str> = text.lines().collect();
+        let blank = |l: u32| l >= from && l <= to && all.get(l as usize - 1).is_some_and(|l| l.trim().is_empty());
+        // The lines edited, with the blank ones next to them that are the section's too.
+        let mut may: BTreeSet<u32> = self.lints.edited.borrow().get(id)?.range(from..=to.max(from)).copied().filter(|l| *l <= to).collect();
+        for l in may.clone() {
+            let (mut a, mut b) = (l - 1, l + 1);
+            while blank(a) { may.insert(a); a -= 1; }
+            while blank(b) { may.insert(b); b += 1; }
+        }
+        if may.is_empty() { return None }
+        let lines = Some(may.into_iter().map(|l| (l, l)).collect());
+        Some(LintJob { text, rules, lines, title: None, section: Some(Section { filed: filed.clone(), hidden, lines: (from, to) }) })
+    }
+
+    /// Page `id`, as last read or saved here, is `text`.
+    pub fn reads_as_text(&self, id: &str, text: &str) -> bool { self.loaded.borrow().get(id).is_some_and(|t| t == text) }
+
+    /// `linted` of these lines of page `id` only.
+    pub fn linted_in(&self, id: &str, lines: (u32, u32)) { if let Some(e) = self.lints.edited.borrow_mut().get_mut(id) { e.retain(|l| *l < lines.0 || *l > lines.1); } }
 
     /// The heading a note made here just now would get: its name, a daily note's day. None for any other, and for a
     /// topic: a page in the folder new notes go in, or that something is sent to.
