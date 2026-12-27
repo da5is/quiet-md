@@ -169,6 +169,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `bench <n> <command>` | Repeat a command n times, synchronously drawing a frame each time and reporting timings, the step's main-thread CPU time among them (the key and the frame it draws). `bench 30 key shift-up ; key backspace` times several commands as one step and also reports the slowest of them. |
 | `record <file.mp4>` / `record stop` / `glide` / `scroll` / `caption` | Record demo video. |
 | `filedrag x y <path>[\|<path>…]` / `filedrop x y` / `fileleave` | Simulate dragging files from Finder to (x, y), dropping them there or leaving the window. |
+| `droptext <path>[\|<path>…] <text>` | Drop files on the line of the open page, or of a section or day under it, that has `<text>` (paths without spaces). |
 | `activate` | Make the window key. This takes focus. Avoid it in scripts on the user's machine. |
 | `quit` | Quit. `run.py` appends this automatically. |
 

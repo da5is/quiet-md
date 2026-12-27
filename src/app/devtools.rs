@@ -94,8 +94,13 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         }
                     }
                 }
-                "clicktext" | "rclicktext" | "mclicktext" => {
-                    let needle = rest.trim().to_string();
+                "clicktext" | "rclicktext" | "mclicktext" | "droptext" => {
+                    let mut needle = rest.trim().to_string();
+                    if cmd == "droptext" {
+                        let (paths, words) = rest.trim().split_once(' ').unwrap_or_default();
+                        *FILE_DRAG.lock().unwrap() = Some(paths.split('|').map(std::path::PathBuf::from).collect());
+                        needle = words.to_string();
+                    }
                     let at = handle.update(cx, |root, window, cx| {
                         window.refresh();
                         window.draw(cx).clear(cx);
@@ -104,10 +109,11 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }).ok().flatten();
                     match at {
                         Some(b) => {
-                            let (x, y) = (f32::from(b.center().x).round(), f32::from(b.center().y).round());
+                            // (files go under the line: let go of on its lower half)
+                            let (x, y) = (f32::from(b.center().x).round(), if cmd == "droptext" { f32::from(b.bottom()) - 3. } else { f32::from(b.center().y).round() });
                             eprintln!("devtools: {cmd} {needle:?} at {x} {y}");
                             resolved = format!("{x} {y}");
-                            (match cmd { "rclicktext" => "rclick", "mclicktext" => "mclick", _ => "click" }, resolved.as_str())
+                            (match cmd { "droptext" => "filedrop", "rclicktext" => "rclick", "mclicktext" => "mclick", _ => "click" }, resolved.as_str())
                         }
                         None => { eprintln!("devtools: {cmd}: no {needle:?} in the open page"); std::process::exit(3); }
                     }

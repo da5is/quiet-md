@@ -33,6 +33,7 @@
 //!   board-state <label> (logs the open 画板's tool, viewport, selection, line editor and menu, and its canvas aids) |
 //!   board-focus (logs the open 画板's tool, popup, dialogs and where the keys are) |
 //!   filedrag x y <path>[|<path>...] / filedrop x y / fileleave (files dragged in from the Finder) |
+//!   droptext <path>[|<path>...] <text> (files, no spaces in their paths, let go of on that line of the page) |
 //!   downat / dragat / upat / moveat <name> [fx fy] (down, dragto, up or move at `fx fy` of a tracked
 //!   control's or sidebar row's size from its top-left; default its middle)
 //! For profiling: bench <n> <step> (runs the step n times, drawing a frame

@@ -128,8 +128,9 @@ given.mkdir()
 v = vault("dropped", {page: NOTE, day(0): f"# {today}\n\nToday.\n", day(1): YESTERDAY})
 before = tree(v)
 # (on the card's last item, then under the older day's first line; on the tabs over the cards nothing is taken)
-drop = lambda x, y: f"filedrag {x} {y} {given}/Plan.docx\nwait 300\nfiledrop {x} {y}\nwait 2500\n"
-after = run(v, topic + drop(600, 228) + drop(600, 560) + "shot card-dropped\nanchor sb-today\nwait 1500\n" + drop(600, 356) + "shot day-dropped")
+drop = lambda words: f"droptext {given}/Plan.docx {words}\nwait 2500\n"
+nowhere = f"filedrag 600 228 {given}/Plan.docx\nwait 300\nfiledrop 600 228\nwait 1500\n"
+after = run(v, topic + nowhere + drop("Mend the") + "shot card-dropped\nanchor sb-today\nwait 1500\n" + drop("Rain all") + "shot day-dropped")
 name = day(1).split("/")[1][:-3]
 check("files dropped on a card and on an older day are linked where they land, named after that note", (changed(before, after), after[page].decode(), after[day(1)].decode()),
       (sorted([f"{name}-Plan.docx", "Garden plan-Plan.docx", page, day(1)]), NOTE.replace("fence\n", "fence\n    ![[Garden plan-Plan.docx]]\n"), YESTERDAY.replace("all day.\n", f"all day.\n![[{name}-Plan.docx]]\n")))
