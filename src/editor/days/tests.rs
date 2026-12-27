@@ -220,3 +220,126 @@ fn files_dropped_go_to_the_vaults_folder(cx: &mut TestAppContext) {
     assert_eq!(v.store.load(&id).unwrap().blocks.last().unwrap().children[0].file_embed(), Some(format!("{}-Plan.docx", ago(1)).as_str()), "read back under the task");
     assert!(!tree(&v.dir).keys().any(|k| k.contains(".assets")));
 }
+
+thread_local! { static TAB: std::cell::RefCell<Option<Entity<Editor>>> = const { std::cell::RefCell::new(None) }; }
+/// The day's own page in a tab, as `Workspace` answers for it.
+struct Tab;
+impl Tab {
+    fn set(tab: &Entity<Editor>) -> Tab {
+        fn it(id: &str, cx: &App) -> Vec<Entity<Editor>> { TAB.with(|t| t.borrow().clone()).into_iter().filter(|e| e.read(cx).doc_id == id).collect() }
+        static HOST: linked::Host = linked::Host {
+            // (behind another: the one in front looks at its file itself)
+            showing: |_, _| vec![], behind: |id, cx| it(id, cx),
+            mirror: |id, c, cx| for e in it(id, cx) { e.update(cx, |e, cx| e.receive_document(c, cx)) },
+            merged: |id, m, cx| if let Some(d) = &m.doc { for e in it(id, cx).into_iter().chain(linked::editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)) } },
+            bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+        };
+        TAB.with(|t| *t.borrow_mut() = Some(tab.clone()));
+        linked::TEST_HOST.set(Some(&HOST));
+        Tab
+    }
+}
+impl Drop for Tab { fn drop(&mut self) { linked::TEST_HOST.set(None); TAB.with(|t| *t.borrow_mut() = None); } }
+
+/// One day in the stream, as a card and in a tab is one document: each has what is typed in the others, a change made
+/// outside reaches all three, and a card whose section is deleted there takes nothing of the day with it.
+#[gpui::test]
+fn a_day_in_the_stream_a_card_and_a_tab_is_one(cx: &mut TestAppContext) {
+    let page = "Before.\n## [[Plan]] talk\nsaid *this*\n\n\n## Other\n* one\n";
+    let mut v = open("three", &[0, 1], Some(&rel(0)), &[], cx);
+    std::fs::write(v.dir.join(rel(1)), page).unwrap();
+    v.store.list();
+    v.settle();
+    let id = v.id(1);
+    let (s, i) = (v.store.clone(), id.clone());
+    let tab = v.cx.update(|window, cx| { let doc = s.load_for_edit(&i, false).unwrap(); cx.new(|cx| { let mut e = Editor::new(doc, 0, None, window, cx); (e.markdown, e.core.markdown, e.doc_id) = (true, true, i); e }) });
+    let _tab = Tab::set(&tab);
+    let day = v.click_day(1);
+    let key = { let doc = day.read_with(&v.cx, |e, _| e.core.doc.clone()); let at = doc.blocks.iter().position(|b| b.text.text.contains("talk")).unwrap(); fdl_core::sections::scope_at(&doc, &[], at as u32).unwrap().0 };
+    let i = id.clone();
+    let card = v.cx.update(|window, cx| { let peer = Some(day.clone()); linked::open_scope(&i, &key, 0, peer, window, cx).unwrap() });
+    let text = |v: &Shown, e: &Entity<Editor>| e.read_with(&v.cx, |e, _| e.core.whole().plain_text());
+    let put = |v: &mut Shown, e: &Entity<Editor>, after: &str, t: &str| {
+        let i = id.clone();
+        v.cx.update(|window, cx| { e.update(cx, |e, cx| { let (b, n) = e.core.doc.blocks.iter().find_map(|b| Some((b.id, b.text.text.find(after)? + after.len()))).unwrap(); e.core.sel = Selection::caret(Pos::new(b, n)); e.core.insert_text(t); e.changed(window, cx) }); });
+        // (the stream's day tells the others itself)
+        if *e != day { let e = e.clone(); v.cx.update(|_, cx| linked::mirror(&i, &e, cx)); }
+        v.settle();
+    };
+    put(&mut v, &card, "said ", "at noon ");
+    put(&mut v, &day, "Before", " all");
+    for e in [&tab, &day, &card] { let t = text(&v, e); assert!(t.contains("Before all.") && t.contains("said at noon this"), "{t}"); }
+    v.wait(1);
+    let now = page.replace("Before", "Before all").replace("said ", "said at noon ");
+    assert_eq!(v.file(&rel(1)), now);
+    // outside, while something is typed in the card
+    put(&mut v, &card, "noon", " sharp");
+    std::fs::write(v.dir.join(rel(1)), now.replace("* one", "* one, theirs")).unwrap();
+    let i = id.clone();
+    v.cx.update(|_, cx| linked::look(&i, cx));
+    v.settle();
+    let now = now.replace("noon", "noon sharp").replace("* one", "* one, theirs");
+    assert_eq!(v.file(&rel(1)), now);
+    for e in [&tab, &day, &card] { let t = text(&v, e); assert!(t.contains("noon sharp") && t.contains("one, theirs"), "{t}"); }
+    // the section goes outside, with something typed in it and in the day
+    put(&mut v, &card, "sharp", " mine");
+    put(&mut v, &day, "Before all", " day");
+    std::fs::write(v.dir.join(rel(1)), "Before all.\n## Other\n* one, theirs\n").unwrap();
+    v.wait(2);
+    let i = id.clone();
+    v.cx.update(|_, cx| linked::look(&i, cx));
+    v.settle();
+    assert_eq!(v.file(&rel(1)), "Before all day.\n## Other\n* one, theirs\n");
+    card.read_with(&v.cx, |e, _| assert!(e.core.scope_lost().is_some() && e.core.only_here() && e.core.doc.plain_text().contains("sharp mine")));
+    for e in [&tab, &day] { let t = text(&v, e); assert!(t.contains("Before all day.") && !t.contains("mine"), "{t}"); }
+    // the views go one by one: the page is let go of with the last
+    v.edit(|e, window, cx| e.leave_days(window, cx));
+    let i = id.clone();
+    v.cx.update(|_, cx| linked::close(&i, &card, cx));
+    std::fs::write(v.dir.join(rel(1)), "Before all day.\n## Other\n* two\n").unwrap();
+    assert!(v.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap(), "still known for the tab and the day");
+}
+
+/// A day whose note is deleted while something typed there is not saved: that is in a recovery copy, or comes back as the note.
+#[gpui::test]
+fn a_day_deleted_while_typed_in_loses_nothing(cx: &mut TestAppContext) {
+    let mut v = open("deleted", &[0, 1, 2], Some(&rel(0)), &[], cx);
+    let id = v.id(1);
+    let ed = v.click_day(1);
+    v.types(&ed, " mine");
+    std::fs::remove_file(v.dir.join(rel(1))).unwrap();
+    v.store.list();
+    v.wait(3);
+    v.edit(|e, window, cx| e.leave_days(window, cx));
+    v.wait(3);
+    let file = std::fs::read_to_string(v.dir.join(rel(1))).unwrap_or_default();
+    let mut copies = vec![];
+    v.store.each(|s| copies.extend(fdl_core::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| fdl_core::vfs::read_to_string(e.path()).unwrap())));
+    let kept = copies.iter().any(|t| t.contains("task 1 mine"));
+    let shown = v.edit(|e, _, cx| e.days.as_ref().unwrap().edits.get(&id).is_some_and(|d| d.editor.read(cx).core.doc.plain_text().contains("task 1 mine")));
+    assert!(file.contains("task 1 mine") || kept || shown, "file {file:?}");
+    assert_eq!(v.file(&rel(2)), note(2));
+}
+
+/// A day of more than 4 MB open in a tab that has only its first part yet: the stream's editor has all of it, and saving cuts nothing off.
+#[gpui::test]
+fn a_long_day_beside_a_tab_with_only_its_first_part(cx: &mut TestAppContext) {
+    let long: String = (0..3000).map(|i| format!("## Part {i}\n\n{}\n\n", "Some words of a paragraph that goes on for a while. ".repeat(28))).collect();
+    let page = format!("Short one.\n\n{long}## The end\n\nlast words\n");
+    assert!(page.len() > 4 << 20);
+    let mut v = open("long", &[0, 1], Some(&rel(0)), &[], cx);
+    std::fs::write(v.dir.join(rel(1)), &page).unwrap();
+    v.store.list();
+    let id = v.store.list().iter().find(|e| e.meta.rel == rel(1)).unwrap().id.clone();
+    let read = v.store.markdown_load(&id).unwrap().run().unwrap();
+    let (doc, rest) = v.store.finish_markdown_load(&id, read, false, false).unwrap();
+    let (rest, first) = (rest.expect("in two parts"), doc.blocks.clone());
+    let i = id.clone();
+    let tab = v.cx.update(|window, cx| cx.new(|cx| { let mut e = Editor::new(doc, 0, None, window, cx); (e.markdown, e.core.markdown, e.doc_id, e.rest) = (true, true, i, Some((rest, first))); e }));
+    let _tab = Tab::set(&tab);
+    let i = id.clone();
+    let day = v.cx.update(|window, cx| { let peer = linked::peer(&i, cx); linked::open_beside(&i, peer, window, cx).unwrap() });
+    v.cx.update(|window, cx| { day.update(cx, |e, cx| { let b = e.core.doc.blocks[0].id; e.core.sel = Selection::caret(Pos::new(b, 5)); e.core.insert_text(" and typed"); e.changed(window, cx) }); linked::mirror(&id, &day, cx); assert!(linked::save(&id, &day, cx).is_some()); });
+    assert!(v.file(&rel(1)) == page.replacen("Short one", "Short and typed one", 1), "{} bytes of {}", v.file(&rel(1)).len(), page.len());
+    v.cx.update(|_, cx| for e in [&tab, &day] { assert!(e.read(cx).core.doc.plain_text().ends_with("last words")); });
+}
