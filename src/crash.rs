@@ -121,9 +121,12 @@ fn os_major() -> String {
     String::new()
 }
 
-/// A panic's message with what could be the user's taken out: anything quoted, paths, numbers
-/// longer than a few digits and every run of non-ASCII text (a title, a word typed) become `…`.
+/// A panic's message with what could be the user's taken out: anything quoted, numbers longer than
+/// a few digits and every run of non-ASCII text (a title, a word typed) become `…`; so does all of it from
+/// the first path on, as nothing tells where one with spaces in it ends.
 pub(crate) fn scrub(msg: &str) -> String {
+    let path = msg.split_whitespace().find(|w| w.contains(['/', '\\'])).map(|w| w.as_ptr() as usize - msg.as_ptr() as usize);
+    let msg = path.map_or(msg.to_string(), |i| format!("{}…", &msg[..i]));
     let mut out = String::new();
     let mut quote: Option<char> = None;
     for c in msg.chars() {
@@ -137,7 +140,7 @@ pub(crate) fn scrub(msg: &str) -> String {
     }
     let words: Vec<String> = out.split(' ').map(|w| {
         let digits = w.chars().filter(char::is_ascii_digit).count();
-        if w.contains('/') || w.contains('\\') || w.contains('@') || digits > 4 { "…".to_string() } else { w.to_string() }
+        if w.contains('@') || digits > 4 { "…".to_string() } else { w.to_string() }
     }).collect();
     let s = words.join(" ");
     s.chars().take(300).collect()
@@ -561,6 +564,12 @@ mod tests {
         let s = scrub("called `Result::unwrap()` on an `Err` value: Os { code: 2, message: \"No such file\" } at /Users/me/Notes/日记.md line 123456");
         assert!(!s.contains("Users") && !s.contains("日记") && !s.contains("No such") && !s.contains("123456"), "{s}");
         assert!(s.contains("called") && s.contains("code: 2"), "{s}");
+        // a path goes whole, with the spaces in it and whatever stands round it
+        let path = r"C:\Users\x\OneDrive - Contoso\Documents\root\pages\Some private title.md";
+        for m in [format!("cannot open {path}: denied"), format!("cannot open '{path}'"), format!("cannot open \"{path}\" twice"), format!("cannot open {}", path.replace('\\', "/")), format!("cannot open {}", path.replace("private", "x's private"))] {
+            let s = scrub(&m);
+            assert!(s.starts_with("cannot open") && ["Contoso", "Users", "Some", "private", "title", ".md", "denied"].iter().all(|w| !s.contains(w)), "{s}");
+        }
         assert_eq!(scrub("index out of bounds: the len is 3 but the index is 7"), "index out of bounds: the len is 3 but the index is 7");
         assert_eq!(location("/Users/me/quiet-md/src/board/mod.rs", 12, 5), "src/board/mod.rs:12:5");
         assert_eq!(location("C:\\b\\quiet\\src\\app.rs", 1, 2), "src/app.rs:1:2");
