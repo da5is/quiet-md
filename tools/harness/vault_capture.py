@@ -3,6 +3,7 @@
 - Launch: the vault opens with its daily note, today's is missing. The window shows its draft; quitting
   leaves the vault byte for byte, no folder either. One letter typed makes the file and the month's folder.
 - The file made by another program in the same moment: both texts are in it.
+- The file made, but not to be read for a few seconds after (a virus scanner has it): what is typed is in it once.
 - An unresolved [[link]] clicked makes an empty topics/<name>.md; a name Windows can't have makes none.
 - A .docx, a picture and a file with a taken name dropped on the note, and a picture pasted: in
   attachments/, named after the note, linked as ![[…]], nothing written over, no .assets folder.
@@ -12,7 +13,7 @@
 Build with --features devtools (FDL_BIN, default target/quick/quiet_md); SHOTS_DIR keeps the screenshots.
 Runs on Linux under a display (Xvfb) as well as on macOS.
 """
-import datetime, json, os, shutil, struct, subprocess, sys, zlib
+import datetime, json, os, shutil, struct, subprocess, sys, threading, time, zlib
 from pathlib import Path
 from hlib import scratch_dir
 
@@ -68,6 +69,27 @@ before = tree(v)
 after = run(v, "type Bought seeds.\nwait 1500")
 check("one letter makes the note and its folder", changed(before, after), sorted({month, rel(0)} - before.keys()))
 check("with its heading", after[rel(0)].decode(), f"# {today}\n\nBought seeds.\n")
+
+# (a file no one may read, as root may all the same, and Windows says otherwise)
+if hasattr(os, "geteuid") and os.geteuid():
+    v = vault("held", {rel(40): "# old\n"})
+    held = []
+
+    def hold():
+        note, end = v / rel(0), time.time() + 60
+        while time.time() < end:
+            try: os.chmod(note, 0)
+            except FileNotFoundError: time.sleep(0.0002); continue
+            time.sleep(3)
+            held.append(note.stat().st_size)
+            return os.chmod(note, 0o644)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    after = run(v, "type B\nwait 800\nshot vault-held\ntype ought seeds.\nwait 9000\ntype More.\nwait 1800")
+    t.join()
+    check("made with the first letter, and not opened or saved while it can't be read", held, [len(f"# {today}\n\nB\n")])
+    check("what is typed goes into it once", after[rel(0)].decode(), f"# {today}\n\nBought seeds.More.\n")
 
 v = vault("link", {rel(0): f"# {today}\n\nA [[Seed swap]] there.\n\nAnd [[What: now?]] here.\n\nAlso [[ALPHA]].\n"})
 before = tree(v)

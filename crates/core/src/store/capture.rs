@@ -247,8 +247,7 @@ impl Store {
 
     /// `doc` as a new page at `path`, which nothing of the library has, unless a file is there already.
     pub fn make_page(&mut self, path: &Path, doc: &Document) -> Result<Made> {
-        let (text, files) = markdown_text(doc, None, &MdWrite { top: &self.top_dir, file: path, base: None, name: None, copied: None, mentions: None });
-        let text = if doc.blocks.is_empty() { String::new() } else { text };
+        let (text, files) = self.text_of_new(path, doc);
         self.writes.set(self.writes.get() + 1);
         let made = make_new(path, text.as_bytes())?;
         // (one made empty is a topic)
@@ -258,6 +257,14 @@ impl Store {
         }
         Ok(made)
     }
+
+    fn text_of_new(&self, path: &Path, doc: &Document) -> (String, Vec<(PathBuf, String)>) {
+        let (text, files) = markdown_text(doc, None, &MdWrite { top: &self.top_dir, file: path, base: None, name: None, copied: None, mentions: None });
+        (if doc.blocks.is_empty() { String::new() } else { text }, files)
+    }
+
+    /// Page `id`, opened now, is the file `make_page` made of `doc` before: its next save is an edit of that, whatever is in the file by now.
+    pub fn read_as_made(&self, id: &str, path: &Path, doc: &Document) { let text = self.text_of_new(path, doc).0; self.loaded.borrow_mut().remove(id); self.set_loaded(id, text); }
 
     /// A page `make_page` made, once listed, is one of those a change of the library's files is taken back by.
     pub fn note_made(&self, id: &str) { self.record_file_change(id, None); }

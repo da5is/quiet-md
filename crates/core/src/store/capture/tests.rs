@@ -37,6 +37,29 @@ impl Drop for Vault { fn drop(&mut self) { if let Some(d) = crate::library_paths
 fn day(year: i64, month: u32, day: u32) -> Day { Day { year, month, day } }
 fn draft(text: &str) -> Document { crate::markdown::parse_file(text, "", None) }
 
+/// A draft whose file was made but could not be opened then: tried again, it is that file's page, with what was typed since, once.
+#[test]
+fn a_draft_that_made_its_file_goes_on_in_it() {
+    let v = Vault::new("made", APP, &[]);
+    let mut s = v.open();
+    let at = s.vault(None).unwrap().daily_path(day(2026, 2, 1)).unwrap();
+    let first = draft("# 2026-02-01\n\nfirst");
+    assert_eq!(s.make_page(&at, &first).unwrap(), Made::New(at.clone()));
+    s.list();
+    let id = s.page_at(&at).unwrap();
+    s.load_for_edit(&id, false).unwrap();
+    s.read_as_made(&id, &at, &first);
+    assert!(!s.changed_outside(&id));
+    s.save_editor(&id, &draft("# 2026-02-01\n\nfirst words")).unwrap();
+    assert_eq!(v.read("dailynotes/2026-02/2026-02-01.md"), "# 2026-02-01\n\nfirst words\n");
+    // written in outside before it was tried again: both
+    v.write("dailynotes/2026-02/2026-02-01.md", "# 2026-02-01\n\nfirst\n\ntheirs\n");
+    s.load_for_edit(&id, false).unwrap();
+    s.read_as_made(&id, &at, &first);
+    s.save_editor(&id, &draft("# 2026-02-01\n\nfirst words")).unwrap();
+    assert_eq!(v.read("dailynotes/2026-02/2026-02-01.md"), "# 2026-02-01\n\nfirst words\n\ntheirs\n");
+}
+
 #[test]
 fn a_daily_note_is_made_once_with_its_months_folder() {
     let v = Vault::new("daily", APP, &[("dailynotes/2026-01/2026-01-31.md", "# 2026-01-31\n\nold\n")]);

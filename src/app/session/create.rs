@@ -374,7 +374,7 @@ impl Workspace {
             e.title_off = title_off;
             let at = e.core.doc.blocks[1].id;
             e.core.sel = crate::editor::core::Selection::caret(crate::editor::core::Pos::new(at, 0));
-            e.draft = Some(Draft { day, path, top: d.top.clone(), was: e.core.doc.clone() });
+            e.draft = Some(Draft { day, path, top: d.top.clone(), was: e.core.doc.clone(), made: None });
             e
         });
         if let Some(previous) = self.current.take() && self.document_peers(&previous, window, cx).is_empty() { self.store.forget_loaded(&previous); }
@@ -413,9 +413,14 @@ impl Workspace {
     /// The draft in front as a page of its own; false, and why in the top bar, when it can't be: it is tried again.
     pub(crate) fn make_draft(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((ed, d, doc)) = self.editor.clone().and_then(|ed| { let e = ed.read(cx); let (d, doc) = (e.draft.clone()?, e.core.doc.clone()); Some((ed, d, doc)) }) else { return false };
-        let made = self.store.in_top(&d.top, |s| s.make_page(&d.path, &doc)).and_then(|m| {
+        let ours = d.made.clone().filter(|(p, _)| fdl_core::store::there(p).is_some());
+        let made = ours.clone().map_or_else(|| self.store.in_top(&d.top, |s| s.make_page(&d.path, &doc)), |(p, _)| Ok(Made::New(p))).and_then(|m| {
+            // (from here on the file is this draft's, whatever comes of opening it)
+            if let (Made::New(p), None) = (&m, &ours) { let made = Some((p.clone(), doc.clone())); ed.update(cx, |e, _| if let Some(d) = &mut e.draft { d.made = made; }); }
             let id = self.page_of_file(&d.top, m.path(), cx).ok_or_else(|| anyhow::anyhow!("{}", d.path.display()))?;
             let there = self.store.load_for_edit(&id, false)?;
+            // What is typed since is saved over what was made: another program's words in it by now are merged with, as in any save.
+            if let Some((p, was)) = &ours { self.store.with(Some(&id), |s| { s.read_as_made(&id, p, was); Ok(()) })?; }
             Ok((id, matches!(m, Made::There(_)).then_some(there)))
         });
         let (id, there) = match made {
@@ -448,8 +453,8 @@ impl Workspace {
             }
         });
         self.current = Some(id.clone());
-        self.unsaved = there.is_some();
-        if there.is_none() { self.status = SaveStatus::Saved; }
+        self.unsaved = there.is_some() || ours.is_some();
+        if !self.unsaved { self.status = SaveStatus::Saved; }
         if there.is_some() { self.show_toast_kind(ToastKind::Info, tr("今天的日记刚从别处同步过来，已把你写的内容加在后面", "The note of this day had just arrived from elsewhere; what you wrote was added after it"), cx); }
         self.nav.visit(&id);
         self.hold_visit(&id, cx);

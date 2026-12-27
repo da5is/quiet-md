@@ -206,6 +206,8 @@ pub struct Draft {
     pub top: String,
     /// The page as it was offered.
     pub was: crate::model::Document,
+    /// Its file was made already, with this in it, but could not be opened then: it is this draft's own, not another program's.
+    pub made: Option<(std::path::PathBuf, crate::model::Document)>,
 }
 impl Draft {
     /// Whether `doc` is still what was offered (what is folded says nothing).
