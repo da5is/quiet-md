@@ -183,20 +183,31 @@ impl World<'_> {
         // (what is typed in the day is saved with it, or by it)
         if CHANGED.with(|c| c.borrow().contains(&id)) && let Some((e, _)) = self.day.clone() { typed.extend(self.differs(&e).unwrap_or_default()); }
         if TAB_OWN.get() && let Some(t) = any_tab() { typed.extend(self.differs(&t).unwrap_or_default()); }
-        self.saved(typed, false, f)
+        // (a look may save the day, or what a closed one left to the tab: all of the page)
+        let whole = CHANGED.with(|c| c.borrow().contains(&id)) && (self.day.is_some() || any_tab().is_some());
+        self.saved(typed, whole, f)
+    }
+
+    /// Whether the page as a view of all of it has it can't be written over `was` line by line.
+    fn anew(&mut self, was: &str) -> bool {
+        let e = self.day.iter().map(|d| d.0.clone()).chain(any_tab()).next();
+        let doc = e.map(|e| self.cx.update(|cx| e.read(cx).core.whole().into_owned()));
+        doc.is_some_and(|d| fdl_core::markdown::write_narrow(&d, &fdl_core::markdown::Options { original: Some(was), ..Default::default() }).is_none())
     }
 
     /// `save` of what has the words `typed`.
     fn saved(&mut self, typed: BTreeSet<String>, whole: bool, f: impl FnOnce(&mut Self)) -> Result<(), String> {
         let (was, id) = (self.text(), self.id.clone());
         self.counts.saves += 1;
-        let afresh = whole && { let e = self.day.iter().map(|d| d.0.clone()).chain(any_tab()).next(); let doc = e.map(|e| self.cx.update(|cx| e.read(cx).core.whole().into_owned())); doc.is_some_and(|d| fdl_core::markdown::write_narrow(&d, &fdl_core::markdown::Options { original: Some(&was), ..Default::default() }).is_none()) };
+        let mut afresh = whole && self.anew(&was);
         let read = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id).map(|d| doc_text(&d)))).unwrap();
         let (outside, records) = (self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap(), self.records());
         f(self);
         self.settle();
         let now = self.text();
         if now == was { return Ok(()) }
+        // (as it went out: a comment opened meanwhile, or what was taken out before)
+        afresh |= whole && self.anew(&was);
         self.counts.written += 1;
         // (nor is what was written outside in the words the tab's page has another way: that is in a conflict's record)
         if outside && (whole || any_tab().is_some() || self.day.is_some()) && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
