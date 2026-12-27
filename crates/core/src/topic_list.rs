@@ -4,7 +4,7 @@
 //! here reads a file.
 
 use crate::link_index::Card;
-use crate::model::{Block, BlockId, BlockKind};
+use crate::model::{Block, BlockId, BlockKind, Document, RichText};
 use crate::sections::Role;
 use crate::vault::Day;
 use serde::{Deserialize, Serialize};
@@ -253,6 +253,29 @@ pub fn fold(blocks: &mut Vec<Block>, opened: &HashSet<u64>) -> Vec<More> {
     out
 }
 fn ids(b: &Block, out: &mut HashSet<BlockId>) { out.insert(b.id); b.children.iter().for_each(|c| ids(c, out)); }
+
+/// A topic page for paper (docs/design/obsidian-vault.md, 6.10): `doc`, then each section and list item sent to
+/// it as it is in its note, under that note's name and day and the headings above it. The order is `cards`'; a
+/// section that could not be read is left out, and said to be.
+pub fn on_paper(mut doc: Document, cards: &[Card], sections: Vec<Option<Vec<Block>>>, missing: &str) -> Document {
+    if cards.is_empty() { return doc }
+    let line = |kind: BlockKind, text: String| Block::new(kind, RichText::plain(text));
+    while doc.blocks.last().is_some_and(|b| b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty()) { doc.blocks.pop(); }
+    let mut source = None;
+    let mut under: &[String] = &[];
+    for (c, blocks) in cards.iter().zip(sections) {
+        if source != Some(&c.source) {
+            if !doc.blocks.is_empty() { doc.blocks.push(Block::new(BlockKind::Divider, RichText::default())); }
+            let name = stem(&c.source);
+            let day = c.date.map(|d| d.to_string()).filter(|d| *d != name);
+            doc.blocks.push(line(BlockKind::Heading { level: 3, seq_auto: false }, day.map_or_else(|| name.to_string(), |d| format!("{name} · {d}"))));
+            (source, under) = (Some(&c.source), &[]);
+        }
+        if trail(c) != under { under = trail(c); if !under.is_empty() { doc.blocks.push(line(BlockKind::Quote, under.join(" › "))); } }
+        match blocks { Some(b) => doc.blocks.extend(b), None => doc.blocks.push(line(BlockKind::Text, missing.to_string())) }
+    }
+    doc
+}
 
 #[cfg(test)]
 mod tests;

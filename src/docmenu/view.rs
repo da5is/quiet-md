@@ -44,7 +44,7 @@ pub(crate) enum Act {
     Sub(Option<DocSub>),
     Read(bool), FocusSwitch, Refs(bool), Mark, OnTop(bool), Find, Move(String), Pin(String), Lock(String),
     Child(String), Window(String), Copy(String), Template(String), UploadPictures, CopyMd, CopyPath { id: String, rel: bool },
-    Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Lint, Info, PageComment,
+    Print(String), Pdf(String), PdfSent(String), ExportMd(String), BoardFiles(bool), IndentAll, Lint, Info, PageComment,
     Comments, Delete(String), Shortcuts, Settings, Width(PageWidth),
 }
 pub(crate) type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -120,6 +120,8 @@ fn exports(m: &Shown) -> Vec<(&'static str, &'static str, Act)> {
     let mut v = vec![];
     if m.page == Page::Table { return v }
     if crate::printing::SUPPORTED { v.push(("dm-pdf", "PDF", Act::Pdf(m.id.clone()))); }
+    // a vault's page with the sections sent to it, as it shows them under its text
+    if crate::printing::SUPPORTED && m.vaulted { v.push(("dm-pdf-sent", crate::l10n::tr("PDF，附反向引用", "PDF with Backlinks"), Act::PdfSent(m.id.clone()))); }
     if m.page != Page::BoardFile { v.push(("dm-md", "Markdown", Act::ExportMd(m.id.clone()))); }
     if matches!(m.page, Page::Board | Page::BoardFile) { v.extend([("dm-board-image", "PNG / SVG…", Act::BoardFiles(false)), ("dm-board-scene", "Excalidraw", Act::BoardFiles(true))]); }
     v

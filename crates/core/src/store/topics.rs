@@ -95,6 +95,18 @@ impl Store {
         write_atomic(&file, &serde_json::to_vec_pretty(&k)?)
     }
 
+    /// Everything sent to page `id`, newest first, and its sections to read on another thread, in that order (`Want` by `Want`).
+    pub fn sent_job(&mut self, id: &str) -> Option<(Vec<crate::link_index::Card>, SectionsJob)> {
+        let t = self.topic(id)?;
+        let mut wants: Vec<Want> = vec![];
+        let cards: Vec<_> = t.topic.routed.into_iter().filter(|c| {
+            let Some(page) = t.ids.get(&c.source) else { return false };
+            match wants.last_mut() { Some(w) if w.page == *page => w.keys.push(c.route.scope.clone()), _ => wants.push(Want { page: page.clone(), keys: vec![c.route.scope.clone()] }) }
+            true
+        }).collect();
+        Some((cards, self.sections_job(wants)))
+    }
+
     /// `wants`, to read on another thread. Only what these pages are goes along, not the whole library.
     pub fn sections_job(&self, wants: Vec<Want>) -> SectionsJob {
         SectionsJob { store: self.only(wants.iter().map(|w| w.page.as_str())), wants }

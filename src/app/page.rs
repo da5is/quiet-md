@@ -389,6 +389,19 @@ impl Workspace {
             Act::CopyPath { id, rel } => { self.close_doc_menu(cx); crate::copy_path::copy(&id, rel, window, cx); }
             Act::Print(id) => { self.close_menus(); let d = self.page_now(&id, cx); crate::export::print(d, window, cx) }
             Act::Pdf(id) => { self.close_menus(); cx.notify(); let d = self.page_now(&id, cx); crate::export::pdf(d, window, cx) }
+            Act::PdfSent(id) => {
+                self.close_menus();
+                cx.notify();
+                // the notes as they are on disk: what is typed here goes there first
+                self.flush(cx);
+                let Some((doc, subs)) = self.page_now(&id, cx) else { return };
+                let Some((cards, job)) = self.store.with(Some(&id), |s| Ok(s.sent_job(&id))).ok().flatten() else { return crate::export::pdf(Some((doc, subs)), window, cx) };
+                cx.spawn_in(window, async move |_, cx| {
+                    let missing = crate::l10n::tr("（这一段刚刚改过，没能读到）", "(This section was just changed and could not be read)");
+                    let doc = cx.background_executor().spawn(async move { let sections = job.run().into_iter().flatten().map(|s| s.map(|s| s.blocks)).collect(); fdl_core::topic_list::on_paper(doc, &cards, sections, missing) }).await;
+                    let _ = cx.update(|window, cx| crate::export::pdf(Some((doc, subs)), window, cx));
+                }).detach();
+            }
             Act::ExportMd(id) => self.open_export_md(&id, window, cx),
             Act::BoardFiles(scene) => self.board_files(scene, window, cx),
             Act::IndentAll => {

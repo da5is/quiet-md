@@ -142,3 +142,15 @@ fn long_lists_and_sections_are_cut_with_what_is_hidden_counted() {
     let m = fold(&mut b, &[WHOLE].into());
     assert_eq!((b.len(), m.len(), m[0].hidden), (all, 1, 12 - CHILDREN));
 }
+
+/// On paper: the page's own words, then each note once with its day, the headings above a section said once.
+#[test]
+fn a_topic_on_paper() {
+    let c = cards();
+    let words = |t: &str| Some(vec![Block::new(BlockKind::Text, RichText::plain(t))]);
+    let own = Document { blocks: vec![Block::new(BlockKind::Text, RichText::plain("own")), Block::new(BlockKind::Text, RichText::default())], ..Default::default() };
+    let d = on_paper(own.clone(), &c, vec![words("a"), words("b"), None, words("d"), words("e"), words("f")], "gone");
+    let said: Vec<String> = d.blocks.iter().map(|b| match b.kind { BlockKind::Divider => "--".into(), BlockKind::Heading { .. } => format!("# {}", b.text.text), BlockKind::Quote => format!("> {}", b.text.text), _ => b.text.text.clone() }).collect();
+    assert_eq!(said, ["own", "--", "# 2026-03-02", "> Tasks", "a", "b", "gone", "--", "# 2026-02-01", "d", "--", "# 2024-12-31", "e", "--", "# Ref", "f"]);
+    assert_eq!(on_paper(own.clone(), &[], vec![], "gone").blocks.len(), 2);
+}
