@@ -241,6 +241,9 @@ impl World<'_> {
             if i < a.len() && j < b.len() && a[i].0 == b[j].0 { (i, j) = (i + 1, j + 1); }
             else if j == b.len() || i < a.len() && same[i + 1][j] >= same[i][j + 1] { more(&a, i); i += 1; } else { more(&b, j); j += 1; }
         }
+        // (of blocks that changed places, which were moved is not to be told)
+        let both: Vec<(usize, usize)> = a.iter().enumerate().filter(|(_, x)| !x.1.is_empty()).filter_map(|(i, x)| Some((i, b.iter().position(|y| y.0 == x.0)?))).collect();
+        for &(i, j) in &both { if both.iter().any(|&(k, l)| (k < i) != (l < j) && k != i) { typed.extend(a[i].1.iter().cloned()); } }
         Some(typed)
     }
 

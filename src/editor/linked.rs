@@ -310,7 +310,10 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         if all.is_empty() { for e in rest { e.update(cx, |e, _| e.core.filed()); } }
         else {
             let rest: Vec<_> = rest.into_iter().filter(|e| { let c = &e.read(cx).core; ours.iter().any(|o| o.scope_holds(c) || c.scope_holds(o)) }).collect();
-            if !rest.is_empty() && let Some(file) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() { for e in rest { e.update(cx, |e, _| { e.core.filed_in(&file); }); } }
+            if !rest.is_empty() && let Some(file) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() { for e in rest {
+                // (not found in it, of several twins: one that is all in what was saved is as that has it)
+                e.update(cx, |e, _| if !e.core.filed_in(&file) && ours.iter().any(|o| o.scope_has_all(&e.core)) { e.core.filed(); });
+            } }
         }
         return end(refused, Some(meta))
     }
