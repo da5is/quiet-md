@@ -1,4 +1,4 @@
-use super::{AT_ONCE, BODIES, Editor, EditorEvent, Filter, Kind, LIVE, Pane, Row, What, list};
+use super::{AT_ONCE, BODIES, Editor, EditorEvent, Filter, Kind, LIVE, Pane, Row, Say, What, list};
 use gpui::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use crate::shared_store::SharedStore;
 use fdl_core::store::Store;
@@ -115,6 +115,38 @@ fn an_empty_topic_shows_its_sections_and_stays_empty(cx: &mut TestAppContext) {
     let changed = after.iter().filter(|(p, b)| before.get(*p) != Some(b)).map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!((changed, before.keys().all(|p| after.contains_key(p))), (["2026-01-06.md".to_string(), "Two titles.md".into(), "2026-02-01.md".into()].into(), true));
 }
+
+/// A conflict copy is in no topic, and that is said: on the page something in it is sent to, and on the note it is a copy of.
+#[gpui::test]
+fn conflict_copies_left_out_are_told_of(cx: &mut TestAppContext) {
+    let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md";
+    let mut v = open("copies", |d| copy_all(d), "topics/Alpha.md", cx);
+    assert!(v.pane(|p| p.rows.iter().any(|r| r.kind == Kind::Say(Say::Copies))));
+    let id = id_of(&mut v.store, copy);
+    assert_eq!(v.pane(|p| { let l = p.s.links.as_ref().unwrap(); (l.topic.left_out.clone(), l.ids.get(copy).cloned(), l.copies.clone()) }), (vec![copy.to_string()], Some(id.clone()), vec![]));
+    v.edit(|e, _, _| assert!(e.page_copies().is_empty() && e.copies_key() == 0));
+    // gone, there is nothing to say
+    std::fs::remove_file(v.dir.join(copy)).unwrap();
+    v.store.list();
+    v.settle();
+    assert!(!v.pane(|p| p.rows.iter().any(|r| r.kind == Kind::Say(Say::Copies))));
+}
+
+#[gpui::test]
+fn a_note_says_it_has_a_conflict_copy(cx: &mut TestAppContext) {
+    let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md";
+    let mut v = open("copy-of", |d| copy_all(d), "dailynotes/2026-01/2026-01-05.md", cx);
+    let id = id_of(&mut v.store, copy);
+    v.edit(|e, _, _| assert!(e.page_copies() == [(copy.to_string(), Some(id.clone()))] && e.copies_key() != 0));
+    // its button opens it
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (o, e) = (opened.clone(), v.editor.clone());
+    let _sub = v.cx.update(|_, cx| cx.subscribe(&e, move |_, ev: &EditorEvent, _| if let EditorEvent::OpenDoc(id, _) = ev { *o.borrow_mut() = Some(id.clone()) }));
+    let at = super::DRAWN.with(|d| d.borrow().get("page-copy 0").copied()).expect("a button").center();
+    v.cx.simulate_click(at, Default::default());
+    assert_eq!(*opened.borrow(), Some(id));
+}
+fn copy_all(d: &Path) { copy(Path::new(FIXTURE), d) }
 
 /// The rows keep their place, folds and the row the keys are on while sections come above them; an
 /// answer the library has moved past is never shown.
@@ -678,6 +710,7 @@ const UNTIDY: &str = "# Top \n\n\n\n*  outside \n\n## [[T]] a\nfirst \n* one \n\
 /// Ctrl+S in a card lints the lines typed in, in its section and nowhere else, as one step of the card's; undone, the file is back to the byte.
 #[gpui::test]
 fn ctrl_s_in_a_card_lints_what_was_typed_there(cx: &mut TestAppContext) {
+    crate::prefs::set_lint_on_save(true, true);
     let mut v = Shown::note("cardlint", UNTIDY, cx);
     let (_, a) = v.begin("n: T a");
     // nothing typed: nothing linted
@@ -716,6 +749,7 @@ fn ctrl_s_in_a_card_lints_what_was_typed_there(cx: &mut TestAppContext) {
 /// Nothing is linted from a card whose section is lost, or whose save was refused; nor what another program wrote in the section.
 #[gpui::test]
 fn a_card_out_of_its_note_is_not_linted(cx: &mut TestAppContext) {
+    crate::prefs::set_lint_on_save(true, true);
     let page = "## [[T]] a\n\none \n\n\n\nmore \n\n## [[T]] b\n\ntwo \n\n%% note %%\n";
     let mut v = Shown::note("cardlintnot", page, cx);
     let (_, a) = v.begin("n: T a");

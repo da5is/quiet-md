@@ -48,6 +48,29 @@ fn may_be(c: &Card) -> String {
     localized_format!("[[{target}]] 可能是 {n} 篇笔记中的一篇", "[[{target}]] may be any of {n} notes")
 }
 
+// Tests: where each of those buttons was last drawn.
+#[cfg(test)]
+thread_local! { pub(in crate::editor) static DRAWN: std::cell::RefCell<std::collections::HashMap<String, Bounds<Pixels>>> = Default::default(); }
+#[cfg(test)]
+fn drawn(name: String) -> Option<AnyElement> { Some(canvas(move |b, _, _| DRAWN.with(|d| { d.borrow_mut().insert(name, b); }), |_, _, _, _| {}).absolute().inset_0().into_any_element()) }
+#[cfg(not(test))]
+fn drawn(_: String) -> Option<AnyElement> { None }
+
+/// `say` of some conflict copies, each named with a button that opens it.
+pub(in crate::editor) fn copies_line(id: &'static str, say: &str, of: Vec<(String, Option<String>)>, cx: &mut Context<Editor>) -> Div {
+    let mut row = div().flex().flex_wrap().items_center().gap(px(8.)).font_family(crate::theme::ui_family()).cursor_default().child(quiet(say.to_string()));
+    for (i, (path, page)) in of.into_iter().enumerate() {
+        let name = list::stem(&path).to_string();
+        row = row.child(match page {
+            Some(page) => Button::outline((id, i)).sized(ButtonSize::Xs).label(name).max_w(px(280.)).tip_above(tr("打开这个副本", "Open this copy"), None)
+                .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| cx.emit(EditorEvent::OpenDoc(page.clone(), OpenIn::click(&ev.modifiers(), cx)))))
+                .children(crate::devtools::anchor_probe(format!("{id} {i}"))).children(drawn(format!("{id} {i}"))).into_any_element(),
+            None => quiet(name).into_any_element(),
+        });
+    }
+    row
+}
+
 fn quiet(s: impl Into<SharedString>) -> Div { div().text_size(px(text::SM)).line_height(px(text::SM_LINE)).text_color(color::muted_foreground()).child(ui_text(s)) }
 
 impl Editor {
@@ -63,6 +86,10 @@ impl Editor {
             Kind::End => return div().h(px(if self.day_rows() > 0 { 0. } else { self.below_h })).w_full().into_any_element(),
             Kind::Head => self.topic_head(w, cx).into_any_element(),
             Kind::Filters => self.topic_filters(cx).into_any_element(),
+            Kind::Say(Say::Copies) => {
+                let of = p.s.links.as_ref().map(|l| l.topic.left_out.iter().map(|c| (c.clone(), l.ids.get(c).cloned())).collect()).unwrap_or_default();
+                copies_line("topic-copy", tr("OneDrive 的冲突副本也链接到这里，它们的内容没有列出：", "Conflict copies OneDrive made link here too. What they say is not listed:"), of, cx).pt(px(16.)).into_any_element()
+            }
             Kind::Say(s) => {
                 let line = match s {
                     Say::Nothing => tr("还没有内容链接到这里。标题里链接了这个页面的段落会显示在这里。", "Nothing links here yet. Sections whose heading links to this page will show here.").to_string(),
@@ -70,6 +97,7 @@ impl Editor {
                     Say::Filtered => tr("没有符合筛选条件的内容", "Nothing passes the filters").to_string(),
                     Say::NotNamed => tr("没有笔记只提到这个页面的名字而没有链接", "No note names this page without linking to it").to_string(),
                     Say::NoLinks => t("本文暂未引用其它文档").to_string(),
+                    Say::Copies => String::new(),
                     Say::Unread(n) => localized_format!("{n} 篇笔记还没有下载，这里没有它们的内容", "{n} notes are not downloaded yet: what they send here is not shown"),
                 };
                 quiet(line).pt(px(if s == Say::Nothing { 0. } else { 16. })).into_any_element()

@@ -72,6 +72,8 @@ pub struct Days {
     held: Option<(usize, String)>,
     frame: u64,
     versions: u64,
+    /// Conflict copies of the days, by page, as last asked for (`LinksJob::copies`).
+    copies: HashMap<String, Vec<(String, Option<String>)>>,
 }
 
 fn store(cx: &App) -> Option<crate::shared_store::SharedStore> { cx.try_global::<crate::shared_store::SharedStore>().cloned() }
@@ -127,7 +129,7 @@ impl Editor {
             // (a draft that got its file is the same page)
             if self.days.as_ref().is_none_or(|d| Some(d.day) != day) {
                 self.days = day.filter(|d| *d == Day::today()).map(|day| Box::new(Days { day, rows: Rc::default(), seen: None, generation: 1, bodies: HashMap::new(), reading: HashSet::new(), live: HashMap::new(), edits: HashMap::new(),
-                    active: None, pressed: None, tall: Rc::default(), held: None, frame: 0, versions: 0 }));
+                    active: None, pressed: None, tall: Rc::default(), held: None, frame: 0, versions: 0, copies: HashMap::new() }));
             }
             self.days_for = Some(self.doc_id.clone());
         }
@@ -178,7 +180,7 @@ impl Editor {
     pub(super) fn day_row_keys(&self, seed: u64) -> Vec<u64> {
         use std::hash::{Hash, Hasher};
         let of = |x: &str| { let mut h = std::hash::DefaultHasher::new(); (seed, x).hash(&mut h); h.finish() };
-        match &self.days { Some(d) if !d.rows.is_empty() => d.rows.iter().map(|r| of(&r.id)).chain([of("end") ^ u64::from(self.below_h.to_bits())]).collect(), _ => vec![] }
+        match &self.days { Some(d) if !d.rows.is_empty() => d.rows.iter().map(|r| of(&r.id) ^ d.copies.get(&r.id).map_or(0, |c| { let mut h = std::hash::DefaultHasher::new(); c.hash(&mut h); h.finish() })).chain([of("end") ^ u64::from(self.below_h.to_bits())]).collect(), _ => vec![] }
     }
 
     pub(super) fn list_day_rows(&mut self) {
@@ -196,6 +198,7 @@ impl Editor {
         // Its own first heading says the day: not said twice.
         let titled = d.edits.get(&row.id).map(|e| e.editor.read(cx).core.doc.blocks.first().is_some_and(|b| names(b, &row, &name)))
             .or_else(|| match d.bodies.get(&row.id).map(|b| &b.read) { Some(DayRead::Page(s)) => Some(s.blocks.first().is_some_and(|b| names(b, &row, &name))), _ => None }).unwrap_or(false);
+        let copies = d.copies.get(&row.id).cloned().map(|of| super::topic::copies_line("day-copy", tr("OneDrive 给这一天另存了冲突副本，里面的内容没有列在这里：", "OneDrive kept a conflict copy of this day. What is in it is not listed here:"), of, cx));
         let group: SharedString = format!("day-{n}").into();
         let (tall, id) = (d.tall.clone(), row.id.clone());
         let head = div().h(px(24.)).flex().items_center().gap(px(8.)).font_family(crate::theme::ui_family()).text_size(px(text::SM)).line_height(px(text::SM_LINE)).text_color(color::muted_foreground())
@@ -212,7 +215,7 @@ impl Editor {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(move |e, _: &super::keymap::Escape, window, cx| { if e.day_active().is_some() { e.leave_days(window, cx) } else { cx.propagate() } }))
-                .child(div().border_t_1().border_color(color::border()).pt(px(14.)).child(head).child(body))
+                .child(div().border_t_1().border_color(color::border()).pt(px(14.)).child(head).children(copies.map(|c| c.py(px(4.)))).child(body))
                 .child(canvas(move |b, _, _| { tall.borrow_mut().insert(id, b.size.height); }, |_, _, _, _| {}).absolute().inset_0())
                 .children(crate::devtools::anchor_probe(format!("day {}", row.day))),
         ).into_any_element()
@@ -263,11 +266,13 @@ impl Editor {
             .filter(|id| !d.edits.contains_key(id) && !d.reading.contains(id) && d.bodies.get(id).is_none_or(|b| b.old)).collect();
         if of.is_empty() { return }
         let Some(job) = store(cx).and_then(|s| s.with(Some(&of[0]), |s| Ok(s.days_job(of.clone()))).ok()) else { return };
+        let links = store(cx).and_then(|s| s.with(Some(&of[0]), |s| Ok(s.links_job(&of[0]))).ok()).flatten();
         d.reading.extend(of.iter().cloned());
         cx.spawn(async move |this, cx| {
-            let got = cx.background_executor().spawn(async move { job.run() }).await;
+            let (got, copies) = cx.background_executor().spawn(async move { (job.run(), links.and_then(|l| l.copies())) }).await;
             let _ = this.update(cx, |e, cx| {
                 let Some(d) = &mut e.days else { return };
+                if let Some(c) = copies && c != d.copies { d.copies = c; d.generation += 1; }
                 for (id, read) in of.into_iter().zip(got) {
                     d.reading.remove(&id);
                     let was = d.bodies.remove(&id);

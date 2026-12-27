@@ -66,6 +66,12 @@ fn the_fixture_vaults_topics() {
     let own = x.topic("pages/Edges.md");
     assert!(own.routed.is_empty() && own.mentions.is_empty());
     assert_eq!(x.copies().iter().map(|(p, c)| (p.as_str(), c.of.as_str(), c.sure)).collect::<Vec<_>>(), [("dailynotes/2026-01/2026-01-05-LAPTOP.md", "dailynotes/2026-01/2026-01-05.md", true)]);
+    // … said of both: the note it is a copy of, and each page that is sent something in it.
+    let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md".to_string();
+    assert_eq!((x.copies_of("dailynotes/2026-01/2026-01-05.md"), x.copies_of(&copy)), (vec![copy.clone()], vec![]));
+    let sent: Vec<String> = x.links(&copy).filter_map(|(_, m)| if let Resolved::One(p) = m { Some(p.clone()) } else { None }).collect();
+    assert!(!sent.is_empty() && sent.iter().all(|p| x.topic(p).left_out == [copy.clone()]), "{sent:?}");
+    assert!(x.topic("pages/Same.md").left_out.is_empty());
 }
 
 #[test]

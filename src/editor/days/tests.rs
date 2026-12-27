@@ -39,7 +39,7 @@ fn open(name: &str, days: &[i64], page: Option<&str>, more: &[(&str, &str)], cx:
         let doc = match &id { Some(i) => s.load_for_edit(i, false).unwrap(), None => fdl_core::markdown::parse_file(&format!("# {}\n", ago(0)), &ago(0).to_string(), None) };
         let mut e = Editor::new(doc.clone(), 0, None, window, cx);
         (e.markdown, e.core.markdown) = (true, true);
-        match id { Some(i) => e.doc_id = i, None => e.draft = Some(crate::editor::view::Draft { day: ago(0), path, top, was: doc }) }
+        match id { Some(i) => e.doc_id = i, None => e.draft = Some(crate::editor::view::Draft { day: ago(0), path, top, was: doc, made: None }) }
         e
     }));
     cx.simulate_resize(size(px(900.), px(700.)));
@@ -80,6 +80,18 @@ fn older_days_go_on_under_todays(cx: &mut TestAppContext) {
     v.cx.update(|window, cx| { assert!(e.read(cx).focus.is_focused(window)); assert!(!e.read(cx).core.doc.plain_text().contains("Note 2")); });
     v.wait(3);
     assert_eq!(tree(&v.dir), before);
+}
+
+/// A day OneDrive made a conflict copy of says so, and the copy is no day of its own.
+#[gpui::test]
+fn a_day_says_it_has_a_conflict_copy(cx: &mut TestAppContext) {
+    let copy = rel(2).replace(".md", "-LAPTOP.md");
+    let mut v = open("copy", &[0, 1, 2], Some(&rel(0)), &[(&copy, &format!("{}only there\n", note(2)))], cx);
+    assert_eq!(v.days(), [ago(1).to_string(), ago(2).to_string()]);
+    let two = v.id(2);
+    let of = v.store.list().iter().find(|e| e.meta.rel == copy).unwrap().id.clone();
+    v.edit(|e, _, _| assert_eq!(e.days.as_ref().unwrap().copies, HashMap::from([(two.clone(), vec![(copy.clone(), Some(of.clone()))])])));
+    assert!(crate::editor::topic::DRAWN.with(|d| d.borrow().contains_key("day-copy 0")));
 }
 
 /// One day at a time is written in, chosen by a press or a key and by nothing else; each is saved to its own file and

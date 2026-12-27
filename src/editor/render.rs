@@ -1544,6 +1544,7 @@ impl Editor {
             nonces.extend(self.cloud_place.at.keys().map(|id| (*id, bars)));
             if !self.cloud_place.head.is_empty() { keys[0] ^= bars; }
         }
+        keys[0] ^= self.copies_key();
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
@@ -1698,7 +1699,7 @@ impl Editor {
                 let tf = theme::title_font();
                 if tf != theme::body_font() { spec.font = Some(tf); }
                 cover = self.cover_el(window, cx);
-                let bars = self.cloud_bars_el(None, false, cx);
+                let bars = match (self.cloud_bars_el(None, false, cx), self.copies_notice(cx)) { (None, None) => None, (a, b) => Some(div().children(a).children(b.map(|b| b.py(px(4.)))).into_any_element()) };
                 // 外观 › 标题 隐藏 (#558): the page keeps its top margin and the icon; the title comes back with the caret.
                 if self.title_hidden() {
                     div().relative().group("doc-header").children(bars.map(|b| div().pt(px(16.)).child(b))).pt(px(if crate::theme::compact(f32::from(window.viewport_size().width)) { 20. } else if crate::prefs::feishu() { 48. } else { 52. }))

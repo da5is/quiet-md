@@ -12,6 +12,9 @@
 mod edit;
 mod loose;
 mod rows;
+pub(super) use rows::copies_line;
+#[cfg(test)]
+pub(super) use rows::DRAWN;
 #[cfg(test)]
 mod tests;
 
@@ -66,7 +69,8 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
-enum Say { Nothing, OnlyMentioned, Filtered, NoLinks, NotNamed, Unread(usize) }
+enum Say { Nothing, OnlyMentioned, Filtered, NoLinks, NotNamed, Unread(usize), /// Conflict copies that link here (`Topic::left_out`).
+    Copies }
 
 /// `id`: the same row after the list changed. `key`: moves with what its height depends on.
 #[derive(Clone, Debug)]
@@ -202,12 +206,16 @@ impl Pane {
         self.kept = (all, all);
         // A page with nothing either way: said of one that is empty, which is there to be linked to.
         let daily = links.as_ref().is_some_and(|l| l.day.is_some());
+        let left_out = links.as_ref().map(|l| l.topic.left_out.clone()).unwrap_or_default();
         match (&links, tab) {
             _ if hidden => {}
-            (Some(_), None) => if blank && !daily {
-                put(Kind::Say(Say::Nothing), 1, 0);
-                for (kind, id, key) in loose { put(kind, id, key) }
-            },
+            (Some(_), None) => {
+                if blank && !daily {
+                    put(Kind::Say(Say::Nothing), 1, 0);
+                    for (kind, id, key) in loose { put(kind, id, key) }
+                }
+                if !left_out.is_empty() { put(Kind::Say(Say::Copies), 13, hash_of(&left_out)) }
+            }
             (Some(l), Some(tab)) => {
                 put(Kind::Head, 2, 0);
                 match tab {
@@ -252,6 +260,7 @@ impl Pane {
                         // (a day is named all over, and is no topic)
                         if !daily { for (kind, id, key) in loose { put(kind, id, key) } }
                         if l.unread > 0 { put(Kind::Say(Say::Unread(l.unread)), 9, 0) }
+                        if !left_out.is_empty() { put(Kind::Say(Say::Copies), 13, hash_of(&left_out)) }
                     }
                 }
             }
@@ -554,6 +563,19 @@ impl Editor {
     }
 
     // ---- as rows of the page
+
+    /// The conflict copies of the page here, by name, and the id each has in the library.
+    fn page_copies(&self) -> Vec<(String, Option<String>)> {
+        let Some(l) = self.topic.as_ref().filter(|p| p.page == self.doc_id).and_then(|p| p.s.links.as_ref()) else { return vec![] };
+        l.copies.iter().map(|c| (c.clone(), l.ids.get(c).cloned())).collect()
+    }
+    /// Moves with what is said of them over the page.
+    pub(super) fn copies_key(&self) -> u64 { let c = self.page_copies(); if c.is_empty() { 0 } else { hash_of(c) } }
+    /// Said over the page: OneDrive kept another version of it beside it, and what is only in that shows nowhere else.
+    pub(super) fn copies_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let of = self.page_copies();
+        (!of.is_empty()).then(|| copies_line("page-copy", crate::l10n::tr("OneDrive 给这篇笔记另存了冲突副本，里面的内容不会出现在主题页和日记流里：", "OneDrive kept a conflict copy of this note. What is in it shows in no topic and not among the days:"), of, cx))
+    }
 
     pub(super) fn topic_generation(&self) -> u64 { self.topic.as_ref().map_or(0, |p| p.generation | 1 << 63) }
     pub(super) fn topic_row_keys(&self, seed: u64) -> Vec<u64> { self.topic.iter().flat_map(|p| p.rows.iter().map(|r| hash_of((seed, r.key)))).collect() }

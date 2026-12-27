@@ -53,6 +53,8 @@ pub struct Topic {
     pub routed: Vec<Card>,
     pub mentions: Vec<Card>,
     pub embeds: Vec<Card>,
+    /// The conflict copies that link to it: what they send is not among these.
+    pub left_out: Vec<String>,
 }
 
 /// A page named as OneDrive names the copy it makes of a page changed on two computers.
@@ -298,14 +300,19 @@ impl LinkIndex {
     /// Pages named as a conflict copy of another, those that are none too (`Copy::sure`).
     pub fn copies(&self) -> &BTreeMap<String, Copy> { &self.copies }
 
+    /// The conflict copies of page `page`.
+    pub fn copies_of(&self, page: &str) -> Vec<String> { self.copies.iter().filter(|(_, c)| c.sure && c.of == page).map(|(p, _)| p.clone()).collect() }
+
     /// Everything sent to page `page`, and its mentions. A scope inside another one that comes here,
     /// and a mention inside one, is left out: it is shown there. A link that may mean another page
-    /// takes none away from one that is sure. Those in a conflict copy are left out.
+    /// takes none away from one that is sure. Those in a conflict copy are left out
+    /// (`Topic::left_out` says which copies).
     pub fn topic(&self, page: &str) -> Topic {
         debug_assert!(self.due.is_empty(), "settle first");
         let mut out = Topic::default();
         let mut sources: Vec<(&String, &Page)> = self.to.get(page).into_iter().flatten().filter(|s| *s != page && !self.copies.get(*s).is_some_and(|c| c.sure)).filter_map(|s| self.pages.get_key_value(s)).collect();
         sources.sort_by(|a, b| b.1.date.cmp(&a.1.date).then_with(|| a.0.cmp(b.0)));
+        out.left_out = self.to.get(page).into_iter().flatten().filter(|s| *s != page && self.copies.get(*s).is_some_and(|c| c.sure)).cloned().collect();
         for (source, p) in sources {
             let sure = |i: usize| matches!(p.means[i], Resolved::One(_));
             let mut here: Vec<usize> = (0..p.routes.len()).filter(|&i| p.means[i].pages().iter().any(|t| t == page)).collect();

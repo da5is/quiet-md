@@ -69,7 +69,9 @@ pub struct PageLinks {
     pub topic: Topic,
     /// The page's own links, in its order, and what each means (`topic`'s other side).
     pub out: Vec<(Route, Resolved)>,
-    /// The ids of the pages `topic` and `out` name, by path. One they name without an id is not in this library.
+    /// The conflict copies of the page, by path: what is in them is in no topic, nor in the day stream.
+    pub copies: Vec<String>,
+    /// The ids of the pages `topic`, `out` and `copies` name, by path. One they name without an id is not in this library.
     pub ids: HashMap<String, String>,
     /// Pages of the vault not read yet (still online only): what they say is not in it.
     pub unread: usize,
@@ -203,6 +205,16 @@ impl LinksJob {
     /// None when the page is not in the library any more, or in no vault.
     pub fn run(self) -> Option<PageLinks> { self.asked(|v, path| Some(Self::page(v, path))) }
 
+    /// The conflict copies of the vault's pages: each one's page, its name and its own page's id, by the id of the page it is a copy of.
+    pub fn copies(self) -> Option<HashMap<String, Vec<(String, Option<String>)>>> {
+        self.asked(|v, _| {
+            let id = |p: &str| v.pages.get(p).map(|x| x.0.clone());
+            let mut out: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+            for (p, c) in v.index.copies().iter().filter(|(_, c)| c.sure) { if let Some(of) = id(&c.of) { out.entry(of).or_default().push((p.clone(), id(p))); } }
+            Some(out)
+        })
+    }
+
     /// The graph of the vault the page is in.
     pub fn graph(self) -> Option<VaultGraph> {
         self.asked(|v, _| {
@@ -250,8 +262,10 @@ impl LinksJob {
         let mut name = |p: &String| if let Some((id, _)) = v.pages.get(p) && !ids.contains_key(p) { ids.insert(p.clone(), id.clone()); };
         for c in topic.routed.iter().chain(&topic.mentions).chain(&topic.embeds) { std::iter::once(&c.source).chain(&c.ambiguous).chain(&c.chosen).chain(&c.with).for_each(&mut name); }
         for (_, m) in &out { match m { Resolved::One(p) => name(p), Resolved::Ambiguous(l) => l.iter().for_each(&mut name), Resolved::Missing => {} } }
+        let copies = v.index.copies_of(&path);
+        copies.iter().chain(&topic.left_out).for_each(&mut name);
         let unread = v.pages.keys().filter(|p| !v.index.has_page(p)).count();
-        PageLinks { vault: v.root.clone(), day: v.index.day_of(&path), path, topic, out, ids, unread, whole: v.whole }
+        PageLinks { vault: v.root.clone(), day: v.index.day_of(&path), path, topic, out, copies, ids, unread, whole: v.whole }
     }
 
     fn abs(&self, rel: &str) -> PathBuf { let mut p = self.top.clone(); p.extend(rel.split('/').filter(|s| !s.is_empty())); p }
