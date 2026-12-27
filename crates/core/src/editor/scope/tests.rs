@@ -307,3 +307,21 @@ fn a_section_set_apart_takes_no_new_one_after_it() {
     let t = a.whole().plain_text();
     assert!(t.contains("New") && t.contains("Theirs") && t.contains("words"), "{t}");
 }
+
+/// The heading after a section made words in another view, what is under it is the section's by the rules; lost, it takes none of that out of the page.
+#[test]
+fn a_lost_section_leaves_what_followed_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n\n## After\n\nend\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.insert_text(" typed");
+    a.scope_edited();
+    let mut page = a.whole().into_owned();
+    page.blocks.iter_mut().find(|b| b.text.text == "After").unwrap().kind = BlockKind::Text;
+    assert!(a.follow(Arc::new(page), None));
+    assert!(a.doc.plain_text().contains("end"));
+    let t = Core::page_without(&[&a], &[true], &[]).unwrap().plain_text();
+    assert!(t.contains("one") && !t.contains("typed") && t.contains("After") && t.contains("end"), "{t}");
+}

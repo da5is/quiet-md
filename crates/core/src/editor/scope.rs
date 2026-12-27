@@ -43,6 +43,9 @@ pub struct Within {
     filed: Option<Filed>,
     /// What is typed here is not in the page the other views have, as it could not be saved (`set_apart`): what the file had in its place.
     apart: Option<Vec<Block>>,
+    /// The block that followed the section in its file, a heading made a line of text in another view: from it on the blocks are the section's by
+    /// the rules, but not what its file has of it.
+    beyond: Option<BlockId>,
 }
 
 /// `Core::whole_shared` as of a generation (a copy of the `Core` keeps none).
@@ -101,7 +104,7 @@ impl Core {
         let Found::One(at) = sections::find(&whole, key) else { return Err(Found::NotUnique) };
         let mut core = Core::new(Document::default());
         let head = at.blocks(&whole).and_then(|b| b.first()).map(|b| b.id).ok_or(Found::Missing)?;
-        core.within = Some(Box::new(Within { whole: Arc::new(Document::default()), part: key.part, head, at: Place::default(), hidden, blanks: 0, shut: HashSet::new(), good: None, pushed: false, refused: false, lost: None, typed: false, filed: None, apart: None }));
+        core.within = Some(Box::new(Within { whole: Arc::new(Document::default()), part: key.part, head, at: Place::default(), hidden, blanks: 0, shut: HashSet::new(), good: None, pushed: false, refused: false, lost: None, typed: false, filed: None, apart: None, beyond: None }));
         let whole = Arc::new(whole);
         let (at, _) = core.place_in(&whole).ok_or(Found::Missing)?;
         core.stand_for(whole, at);
@@ -186,7 +189,7 @@ impl Core {
         let Some(w) = &mut self.within else { return };
         // (None: a comment hides its heading. It is not to be found then, nor taken for another)
         match (now, was, &mut w.filed) { (None, Some(was), Some(f)) => f.was = was, (now, ..) => w.filed = now }
-        (w.typed, w.apart) = (false, None);
+        (w.typed, w.apart, w.beyond) = (false, None, None);
     }
 
     /// `filed` of an editor made of a page with edits not saved yet: `file` is what that was read from. False: it is not
@@ -194,11 +197,11 @@ impl Core {
     pub fn filed_in(&mut self, file: &Document) -> bool {
         let Some(now) = self.filed_now() else { return false };
         let Ok(at) = now.place(file) else { return false };
-        let item = now.key.part == Part::Item;
+        let (item, mine) = (now.key.part == Part::Item, now.was.len() as u32);
         let Some((key, _)) = sections::scope_at(file, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
         // (of several, the same one: the words of one may by now be another's)
         if (key.of > 1 || now.key.of > 1) && (key.of, key.nth) != (now.key.of, now.key.nth) { return false }
-        if let Some(w) = &mut self.within { w.filed = Some(Filed::of(file, key, &at)); }
+        if let Some(w) = &mut self.within { (w.filed, w.beyond) = (Some(Filed::of(file, key, &at)), w.beyond.filter(|_| at.to - at.from < mine)); }
         true
     }
 
@@ -208,7 +211,7 @@ impl Core {
         let item = self.within.as_ref().is_some_and(|w| w.part == Part::Item);
         if !item { at.to += hidden as u32; }
         let Some((key, _)) = sections::scope_at(saved, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
-        if let Some(w) = &mut self.within { w.filed = Some(Filed::of(saved, key, &at)); }
+        if let Some(w) = &mut self.within { (w.filed, w.beyond) = (Some(Filed::of(saved, key, &at)), None); }
         true
     }
 
@@ -283,6 +286,8 @@ impl Core {
             let mut up = vec![];
             let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
             let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_filed_all().len());
+            // (what followed it in the file is no more its own to take out)
+            let n = w.beyond.and_then(|b| whole.blocks.get(from..from + n)?.iter().position(|x| x.id == b)).filter(|_| up.is_empty()).unwrap_or(n);
             let stay = if lost.get(i) == Some(&true) || w.part == Part::Item || c.cut_off() > 0 { 0 } else { w.hidden.min(n).min(filed.was.len()) };
             if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n - stay, filed.was[..filed.was.len() - stay].iter().cloned()); }
         }
@@ -393,6 +398,9 @@ impl Core {
             self.lose_scope(why, None);
             return false
         };
+        if w.part != Part::Item && w.beyond.is_none() && let Some(n) = w.whole.blocks.get(w.at.to as usize + w.hidden).filter(|b| heading(b).is_some()).map(|b| b.id)
+            && whole.blocks.get(at.from as usize..at.to as usize + hidden).is_some_and(|bs| bs.iter().any(|b| b.id == n)) { self.within.as_mut().unwrap().beyond = Some(n); }
+        let Some(w) = &self.within else { return false };
         let new = at.blocks(&whole).unwrap_or_default();
         let old = self.standing();
         // What is typed is only here: what is there now does not replace it. One that was lost is there again only as it was.

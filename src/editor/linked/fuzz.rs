@@ -226,7 +226,9 @@ impl World<'_> {
                     return Err(format!("not as it was: {c:?}\nrecords {records} to {} outside {outside} read {}\nwords {typed:?}\n---- was\n{was}\n---- now\n{now}", self.records(), read.unwrap_or_default()))
                 };
                 at += i + c.trim_end().len();
-            } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { if whole && outside && lines.iter().any(|n| plain(n) == plain(l)) { continue } if afresh { self.counts.afresh += 1; return Ok(()) } return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
+            } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { if whole && outside && lines.iter().any(|n| plain(n) == plain(l)) { continue }
+                if afresh { self.counts.afresh += 1; return Ok(()) }
+                return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
         }
         Ok(())
     }
@@ -237,7 +239,7 @@ impl World<'_> {
     fn differs(&mut self, e: &Entity<Editor>) -> Option<BTreeSet<String>> {
         let id = self.id.clone();
         let doc = self.cx.update(|cx| e.read(cx).core.whole().into_owned());
-        let Some(read) = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id))).unwrap() else { return None };
+        let read = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id))).unwrap()?;
         let one = |b: &crate::model::Block| fdl_core::model::Document { blocks: vec![b.clone()], ..Default::default() };
         let said = |d: &fdl_core::model::Document| d.blocks.iter().map(|b| (fdl_core::markdown::write_file(&one(b), "", None), marks(&doc_text(&one(b))))).collect::<Vec<_>>();
         let (a, b) = (said(&read), said(&doc));
