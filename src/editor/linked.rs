@@ -197,13 +197,14 @@ pub(crate) fn before_saving(id: &str, all: &[Entity<Editor>], cx: &mut App) {
     if views.is_empty() || !store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(false) { return }
     let Ok(now) = store.with(Some(id), |s| s.load(id)) else { return };
     use crate::store::NotWithin::Lost;
-    // One whose record of the file is older than the file it was last read or saved as is told by that; one whose words the file has all is
-    // in it, whatever it is called there: taken out of the page, it would be taken out of the file by what is saved now.
+    // One whose record of the file is older than the file it was last read or saved as is told by that, and what goes out of the page with it is what is
+    // typed since; one whose words the file has all is in it, whatever it is called there: taken out of the page, it would be taken out of the file by
+    // what is saved now.
     let read = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten();
     let views: Vec<_> = views.into_iter().filter(|e| {
         let there = |c: &Core| c.scope_filed().is_none_or(|f| f.place(&now).is_ok());
         if there(&e.read(cx).core) { return true }
-        if let Some(read) = &read { let mut c = e.read(cx).core.clone(); if c.filed_in(read) && there(&c) { e.update(cx, |e, _| { e.core.filed_in(read); }); return true } }
+        if let Some(read) = &read { let mut c = e.read(cx).core.clone(); if c.filed_in(read) { e.update(cx, |e, _| { e.core.filed_in(read); }); if there(&c) { return true } } }
         !says_all(&now, &e.read(cx).core.scope_blocks())
     }).collect();
     if views.is_empty() { return }
