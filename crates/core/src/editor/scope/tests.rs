@@ -325,3 +325,23 @@ fn a_lost_section_leaves_what_followed_it() {
     let t = Core::page_without(&[&a], &[true], &[]).unwrap().plain_text();
     assert!(t.contains("one") && !t.contains("typed") && t.contains("After") && t.contains("end"), "{t}");
 }
+
+/// Set apart, with a section written meanwhile in the middle of it: that is not taken for its own, whose blocks are on both sides.
+#[test]
+fn a_section_set_apart_takes_none_written_into_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n\n### Under\n\ntwo\n\n## After\n\nend\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    let base = a.scope_blocks();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.insert_text(" typed");
+    a.scope_edited();
+    a.set_apart(base);
+    let mut page = doc;
+    let i = page.blocks.iter().position(|b| b.text.text == "Under").unwrap();
+    page.blocks.splice(i..i, parse_file("## Theirs\n\nwords\n", "n", None).blocks);
+    assert!(a.follow(Arc::new(page), None));
+    let t = a.whole().plain_text();
+    assert!(t.contains("one typed") && t.contains("Theirs") && t.contains("words"), "{t}");
+}

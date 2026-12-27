@@ -511,7 +511,8 @@ impl Core {
             None => end,
         };
         // A heading typed in another view ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
-        let end = if w.typed && !split {
+        // (out of step it takes nothing of the page: sections written between its blocks meanwhile would go with them)
+        let end = if w.typed && !split && self.in_step() {
             let mine = ids(&self.scope_all());
             (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| stop.unwrap_or(k + 1))
         } else { end };
