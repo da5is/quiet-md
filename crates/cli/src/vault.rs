@@ -55,6 +55,7 @@ pub fn lint(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
     let id = id.ok_or_else(|| fail("not_found", format!("{path} is not written yet")))?;
     let doc = s.docs[i].doc.clone();
     let store = s.lib_of(&id)?;
+    if let Err(e) = store.lint_settings(&id) { return Err(fail("linter_settings", format!("{e}; nothing was linted")).hint("they may be cut short by a sync: open the Linter's settings in Obsidian, or try again later")) }
     let job = store.lint_job(&id, true, &[]).ok_or_else(|| fail("no_vault", format!("{path} is not a Markdown page of an Obsidian vault its Linter covers")).hint("a vault is a folder with `.obsidian/` in it; `foldersToIgnore` in the Linter's settings leaves folders out"))?;
     let mut l = job.run();
     if let Some(why) = l.refused { return Err(fail("refused", format!("{path}: linted, it would {}; nothing was changed", if json!(why) == "routes" { "send other sections to other pages" } else { "read differently" }))) }

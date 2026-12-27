@@ -172,7 +172,8 @@ put in by hand, one at a time. `quiet routes PAGE` has the linked ones.
 
 What the vault's Linter would change in one note of an Obsidian vault, by the
 rules its settings have on (.obsidian/plugins/obsidian-linter/data.json, only
-read; without it, Quiet's own list). Only how the note is written: it reads
+read; without it, Quiet's own list, which renumbers lists; one that is there
+but can't be read lints nothing). Only how the note is written: it reads
 the same after, and its links send the same sections, or nothing is changed.
 Front matter, code, comments, math, links, block ids and indents stay.
 

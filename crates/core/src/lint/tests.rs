@@ -45,6 +45,9 @@ fn blocks_have_blank_lines_round_them() {
 #[test]
 fn blank_lines_in_a_row_are_one() {
     table(Rule::ConsecutiveBlankLines, &[("a\n\n\n\nb\n", "a\n\nb\n"), ("a\n \n\t\n\nb\n", "a\n \nb\n"), ("- a\n\n\n- b\n", "- a\n\n- b\n"), ("a\nb\n\n\nc\nd\n", "a\nb\n\nc\nd\n"), ("a\n\n\n", "a\n\n")]);
+    // (a Templater command is a program: its lines are)
+    stays(Rule::ConsecutiveBlankLines, &["<%\nx\n\n\ny\n%>\n", "a <% tp.x\n\n\n %> b <%* y\n\n\n\nz %>\n", "- <%\n\n\n  x %>\n"]);
+    table(Rule::ConsecutiveBlankLines, &[("<% x %>\n\n\n<% y\n\n\n%>\n\n\nb\n", "<% x %>\n\n<% y\n\n\n%>\n\nb\n"), ("<% never closed\n\n\nb\n", "<% never closed\n\nb\n")]);
     // (the blank lines under front matter are its own to the reader)
     stays(Rule::ConsecutiveBlankLines, &["---\na: 1\n---\n\n\n\nb\n", "```\na\n\n\nb\n```\n", "%%\na\n\n\nb\n%%\n", "<!--\na\n\n\nb\n-->\n", "$$\na\n\n\nb\n$$\n", "<details>\n\na\n</details>\n", "a\n&nbsp;\n&nbsp;\nb\n", "a\n\n\n^id\n", "- a\n\n  ```\n  x\n\n\n  y\n  ```\n"]);
 }
@@ -225,7 +228,7 @@ fn random_note(r: &mut Rng) -> String {
             11 => format!("```{}\n{}\n\n\n* x \n```", r.one(&["", "sh", "js title=\"x\""]), words(r)),
             12 => format!("| {} | b |\n|---|:-:|\n| {} | _c_ | ", words(r), words(r)),
             13 => format!("> [!note]{} {}\n> {}", r.one(&["", "+", "-"]), words(r), words(r)),
-            14 => r.one(&["- ", "*", "1.", "- [ ] ", "#", ">", "```", "~~~", "$$", "%%", "[r]: https://e.com/_q_", "<div>", "</div>", "<details>", "^list-id", "&nbsp;"]).into(),
+            14 => r.one(&["- ", "*", "1.", "- [ ] ", "#", ">", "```", "~~~", "$$", "%%", "[r]: https://e.com/_q_", "<div>", "</div>", "<details>", "^list-id", "&nbsp;", "<%*", "_x_ %>"]).into(),
             _ => words(r),
         };
         out += &line.split('\n').map(|l| format!("{indent}{l}")).collect::<Vec<_>>().join("\n");

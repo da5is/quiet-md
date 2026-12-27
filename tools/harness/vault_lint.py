@@ -3,6 +3,7 @@ compared after each step.
 
 - Typed in and left to the autosave, a note gets what was typed and nothing else; then Ctrl+S lints the lines
   typed in, the blank lines beside them, and no other; Ctrl+Z brings the file back to the byte.
+- Where the vault has no Linter settings, or some that are cut short, Ctrl+S only saves.
 - Ctrl+S in an empty topic leaves it at zero bytes.
 - Lint This Note shows its changes and writes nothing until Apply; undone, the file is as it was.
 - A list item that is only `![[file]]` shows the file's card; settings list the vault's rules.
@@ -107,6 +108,14 @@ check("the autosave writes what was typed and lints nothing", (changed(before, a
 v = vault("ctrl-s", {page: NOTE})
 after = run(v, open_it + f"clicktext Mend the\nwait 300\nkey end\ntype  soon\nwait 200\nkey {mod}-s\nwait 1500\nshot lint-ctrl-s")
 check("Ctrl+S lints the line typed in and the blank lines by it", (changed(before, after), after[page].decode()), ([page], linted))
+
+for name, settings in [("no-linter", None), ("cut-short", b'{"ruleConfigs":{"trailing-spa')]:
+    v = vault(name, {page: NOTE})
+    data = v / ".obsidian/plugins/obsidian-linter/data.json"
+    if settings is None: data.unlink()
+    else: data.write_bytes(settings)
+    after = run(v, open_it + f"clicktext Mend the\nwait 300\nkey end\ntype  soon\nwait 200\nkey {mod}-s\nwait 1500\nshot lint-{name}")
+    check(f"Ctrl+S only saves: {name}", after[page].decode(), typed)
 
 v = vault("undo", {page: NOTE})
 after = run(v, open_it + f"clicktext Mend the\nwait 300\nkey end\ntype  soon\nwait 200\nkey {mod}-s\nwait 1500\nkey {mod}-z\nwait 1500")

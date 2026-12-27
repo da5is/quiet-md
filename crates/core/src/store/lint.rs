@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::vault::VaultProfile;
-use crate::lint::{Ask, Linted, Rule, Rules};
+use crate::lint::{Ask, Linted, Rule, Rules, Settings, Unread};
 use crate::model::Block;
 use crate::sections::{Part, filed::Filed};
 use std::collections::BTreeSet;
@@ -64,17 +64,20 @@ impl LintJob {
 }
 
 impl Store {
-    /// The rules of the vault page `id` is in; None for a page of no vault, or in a folder the vault's Linter leaves alone.
-    pub fn lint_rules(&self, id: &str) -> Option<Rules> {
-        if !self.in_vault(id) || self.is_read_only_file(id) { return None }
+    /// What the vault page `id` is in says of linting it; None for a page of no vault, or in a folder the vault's Linter leaves alone. Err: that
+    /// can't be read, and no page of it is to be linted.
+    pub fn lint_settings(&self, id: &str) -> std::result::Result<Option<Settings>, Unread> {
+        if !self.in_vault(id) || self.is_read_only_file(id) { return Ok(None) }
         let path = self.path(id);
-        let root = crate::library_paths::vault_of(path.parent()?)?;
-        let rel = path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
-        (!Rules::left_out(&root).iter().any(|f| rel.starts_with(&format!("{f}/")))).then(|| Rules::of(&root))
+        let Some((root, rel)) = path.parent().and_then(crate::library_paths::vault_of).and_then(|r| { let rel = path.strip_prefix(&r).ok()?.to_string_lossy().replace('\\', "/"); Some((r, rel)) }) else { return Ok(None) };
+        let s = Settings::of(&root)?;
+        Ok(if s.left_out.iter().any(|f| rel.starts_with(&format!("{f}/"))) { None } else { Some(s) })
     }
 
+    fn lint_rules(&self, id: &str) -> Option<Rules> { self.lint_settings(id).ok().flatten().map(|s| s.rules) }
+
     /// A lint of page `id` as its file was last read or saved here, but for the rules `off`: `whole`, or of the lines edited here.
-    /// None where there is nothing to lint by or in.
+    /// None where there is nothing to lint by (`lint_settings`) or in.
     pub fn lint_job(&mut self, id: &str, whole: bool, off: &[Rule]) -> Option<LintJob> {
         let rules = self.lint_rules(id)?.but(off);
         let text = match self.loaded.borrow().get(id) { Some(t) => t.clone(), None => self.read_doc_text(id).ok()? };

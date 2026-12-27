@@ -38,7 +38,8 @@ See the almanac.
 def vault(name, files):
     v = work / name / "vault"
     files = {".obsidian/app.json": json.dumps({"newFileLocation": "folder", "newFileFolderPath": "topics", "showInlineTitle": False}),
-             ".obsidian/daily-notes.json": json.dumps({"folder": "daily", "format": "YYYY-MM-DD"}), "topics/Alpha.md": "", **files}
+             ".obsidian/daily-notes.json": json.dumps({"folder": "daily", "format": "YYYY-MM-DD"}), "topics/Alpha.md": "",
+             ".obsidian/plugins/obsidian-linter/data.json": json.dumps({"ruleConfigs": {r: {"enabled": True} for r in ["heading-blank-lines", "consecutive-blank-lines", "trailing-spaces", "emphasis-style"]}}), **files}
     for r, t in files.items():
         p = v / r
         p.parent.mkdir(parents=True, exist_ok=True)

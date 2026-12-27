@@ -131,6 +131,20 @@ fn the_vaults_linter_says_which_rules() {
     assert!(s.lint_job(&a, true, &[Rule::TrailingSpaces]).unwrap().run().changes.is_empty());
     assert!(s.lint_job(&b, true, &[]).is_none());
     assert_eq!(std::fs::read_to_string(d.join(".obsidian/plugins/obsidian-linter/data.json")).unwrap(), data);
+    assert!(s.lint_settings(&a).unwrap().unwrap().own);
+    // Not all of it there, or nothing (a sync halfway through it): which rules, and which folders not, is not known. Nothing is linted.
+    let file = d.join(".obsidian/plugins/obsidian-linter/data.json");
+    for half in [&data[..40], "", "{}"] {
+        std::fs::write(&file, half).unwrap();
+        for p in [&a, &b] { assert_eq!(s.lint_settings(p), Err(crate::lint::Unread), "{half}"); assert!(s.lint_job(p, true, &[]).is_none(), "{half}"); }
+    }
+    // None at all: Quiet's rules, for who asks.
+    std::fs::remove_file(&file).unwrap();
+    let bare = s.lint_settings(&b).unwrap().unwrap();
+    assert!(!bare.own && bare.rules == Rules::default());
+    // How the vault shows a single line break is not known either: those written are kept.
+    std::fs::write(d.join(".obsidian/app.json"), "{\"strictLi").unwrap();
+    assert!(s.lint_settings(&b).unwrap().unwrap().rules.two_spaces);
     // No vault, no lint.
     let plain = crate::vfs::TestDir::new("fdl-lint-plain");
     std::fs::write(plain.join("Note.md"), NOTE).unwrap();

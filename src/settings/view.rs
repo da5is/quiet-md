@@ -922,10 +922,17 @@ impl SettingsView {
     fn lint_group(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = crate::prefs::prefs();
         let vault = self.store.top_dirs().iter().find_map(|d| fdl_core::library_paths::vault_of(d))?;
+        let says = fdl_core::lint::Settings::of(&vault);
+        // (a vault whose Linter has settings has it on; in another it is on once it is switched on here)
+        let own = says.as_ref().map_or(true, |s| s.own);
+        let on = p.lint_on_save && (own || p.lint_without_linter);
+        let mut about = tr("只动打开后改过的段落和它们旁边的空行，按仓库里 Linter 插件的规则；自动保存从不整理。整篇笔记用「整理这篇笔记」，先看改动。", "Only blocks edited since the note was opened, and the blank lines beside them, by the rules of the vault’s Linter plugin. Autosave never lints. For a whole note, Lint This Note shows the changes first.");
+        if !own { about = tr("这个仓库没有 Linter 插件的设置，所以默认关闭。打开后按下面 Quiet 自己的规则整理，其中会重新给有序列表编号；只动打开后改过的段落和它们旁边的空行。", "This vault has no settings of the Linter plugin, so this is off until you switch it on. It then goes by Quiet’s own rules below, which also renumber lists: only blocks edited since the note was opened, and the blank lines beside them."); }
+        if says.is_err() { about = crate::editor::lint::unread(); }
         let mut rows = vec![row(tr("按 Ctrl+S 时整理改过的地方", "Lint what was edited on Ctrl+S").replace("Ctrl+S", crate::shortcuts::hint("editor::Save", "⌘S")),
-            desc(tr("只动打开后改过的段落和它们旁边的空行，按仓库里 Linter 插件的规则；自动保存从不整理。整篇笔记用「整理这篇笔记」，先看改动。", "Only blocks edited since the note was opened, and the blank lines beside them, by the rules of the vault’s Linter plugin. Autosave never lints. For a whole note, Lint This Note shows the changes first.")),
-            switch("pref-lint", p.lint_on_save).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.lint_on_save = !p.lint_on_save, cx)))).into_any_element()];
-        for r in fdl_core::lint::Rules::of(&vault).on() {
+            desc(about),
+            switch("pref-lint", on).on_click(cx.listener(move |w, _, _, cx| w.set_pref(|p| if own { p.lint_on_save = !on } else { p.lint_without_linter = !on; if !on { p.lint_on_save = true; } }, cx)))).into_any_element()];
+        for r in says.map(|s| s.rules.on()).unwrap_or_default() {
             let on = !p.lint_off.iter().any(|o| o == r.id());
             rows.push(row(crate::editor::lint::rule_name(r), None, switch(r.id(), on).on_click(cx.listener(move |w, _, _, cx| w.set_pref(|p| if on { p.lint_off.push(r.id().into()) } else { p.lint_off.retain(|o| o != r.id()) }, cx)))).into_any_element());
         }

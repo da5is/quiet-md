@@ -51,6 +51,12 @@ pub(crate) fn rule_name(r: Rule) -> &'static str {
 
 fn store(cx: &App) -> Option<crate::shared_store::SharedStore> { cx.try_global::<crate::shared_store::SharedStore>().cloned() }
 
+/// Why nothing is linted in a vault whose Linter's settings can't be read.
+pub(crate) fn unread() -> &'static str { tr("读不出这个仓库的 Linter 设置（可能还没同步完），所以没有整理任何内容", "This vault’s Linter settings can’t be read (they may still be syncing), so nothing was linted") }
+
+thread_local! { /// That was said after a Ctrl+S, and they could not be read since.
+    static SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 fn rules_off() -> Vec<Rule> { crate::prefs::lint_off().iter().filter_map(|r| Rule::named(r)).collect() }
 
 impl Editor {
@@ -66,7 +72,12 @@ impl Editor {
 
     /// After Ctrl+S: the lines edited here, once the page is on disk.
     pub(super) fn lint_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::prefs::lint_on_save() || !self.in_vault() || self.doc_id.is_empty() || self.read_only || self.locked { return }
+        if !crate::prefs::lint_on_save(true) || !self.in_vault() || self.doc_id.is_empty() || self.read_only || self.locked { return }
+        match self.lint_settings(cx) {
+            Err(_) => { if !SAID.replace(true) { self.toast_kind(ToastKind::Error, unread(), cx); } return }
+            Ok(Some(s)) if crate::prefs::lint_on_save(s.own) => SAID.set(false),
+            Ok(_) => return,
+        }
         if self.core.is_within() { return self.lint_section(window, cx) }
         let generation = self.core.generation;
         // (the save is the windows' or the day stream's, done when this update is)
@@ -119,6 +130,10 @@ impl Editor {
         Ok(!linted.changes.is_empty())
     }
 
+    fn lint_settings(&self, cx: &App) -> Result<Option<fdl_core::lint::Settings>, fdl_core::lint::Unread> {
+        store(cx).and_then(|s| s.with(Some(&self.doc_id), |s| Ok(s.lint_settings(&self.doc_id))).ok()).unwrap_or(Ok(None))
+    }
+
     fn lint_job(&self, whole: bool, cx: &App) -> Option<fdl_core::store::LintJob> {
         let off = rules_off();
         store(cx)?.with(Some(&self.doc_id), |s| Ok(if s.saving(&self.doc_id) { None } else { s.lint_job(&self.doc_id, whole, &off) })).ok().flatten()
@@ -141,6 +156,7 @@ impl Editor {
         if !self.in_vault() || self.doc_id.is_empty() || self.core.is_within() { return self.toast_kind(ToastKind::Info, tr("只能整理 Obsidian 仓库里的笔记", "Only notes of an Obsidian vault can be linted"), cx) }
         // (one written in under today's: the preview is the page's, whose own menu it is in)
         if self.flow.is_some() { return self.toast_kind(ToastKind::Info, tr("打开这篇笔记再整理", "Open this note to lint all of it"), cx) }
+        if self.lint_settings(cx).is_err() { return self.toast_kind(ToastKind::Error, unread(), cx) }
         self.core.break_coalescing();
         cx.emit(EditorEvent::Save);
         let generation = self.core.generation;

@@ -13,6 +13,7 @@ const NOTE: &str = "# Garden\nfirst line \n* one \n* two \n\n\n\n_x_ last ";
 
 /// Page `pages/Garden.md` of a vault, saved as the window saves it.
 fn open(name: &str, text: &str, cx: &mut TestAppContext) -> Shown {
+    crate::prefs::set_lint_on_save(true, true);
     let dir = fdl_core::vfs::TestDir::new(&format!("quiet-lint-{name}")).canonical();
     for (p, t) in [(".obsidian/app.json", "{}"), ("pages/Garden.md", text)] { let p = dir.join(p); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap(); }
     let mut tops = TopFolders::transient();
@@ -70,11 +71,34 @@ fn ctrl_s_lints_what_was_typed_in(cx: &mut TestAppContext) {
     // (the space typing after took away is its line's)
     assert_eq!(v.file().replace("two\n", "two \n"), NOTE);
     // Turned off, a save only saves.
-    crate::prefs::set_lint_on_save(false);
+    crate::prefs::set_lint_on_save(false, true);
     v.types("last", "!");
     v.save();
-    crate::prefs::set_lint_on_save(true);
+    crate::prefs::set_lint_on_save(true, true);
     assert!(v.file().ends_with("_x_ last!"), "{}", v.file());
+}
+
+/// Ctrl+S lints by what the vault says: with no Linter only where it was switched on, and never by settings that can't be read, which is said once.
+#[gpui::test]
+fn ctrl_s_lints_only_where_it_is_asked_to(cx: &mut TestAppContext) {
+    let mut v = open("asked", NOTE, cx);
+    // (how often it was said since the last look)
+    let said = |v: &mut Shown| v.cx.update(|window, cx| { let n = std::cell::Cell::new(0); crate::design::toast::dismiss_where(window.window_handle(), |_, t| { let is = t == unread(); n.set(n.get() + usize::from(is)); is }, cx); n.get() });
+    crate::prefs::set_lint_on_save(true, false);
+    v.types("two", "!");
+    v.save();
+    assert_eq!((v.file(), said(&mut v)), (NOTE.replace("two ", "two!"), 0));
+    let settings = v.dir.join(".obsidian/plugins/obsidian-linter/data.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{\"ruleConfigs\":{\"trailing-spa").unwrap();
+    for n in [1, 0] { v.types("two", "!"); v.save(); assert_eq!(said(&mut v), n); }
+    v.edit(|e, window, cx| e.lint_note(window, cx));
+    assert!(!v.edit(|e, _, _| e.lint_asks()));
+    assert_eq!((v.file(), said(&mut v)), (NOTE.replace("two ", "two!!!"), 1), "said each time it is asked for");
+    std::fs::write(&settings, "{\"ruleConfigs\":{\"consecutive-blank-lines\":{\"enabled\":true}}}").unwrap();
+    v.types("two", "!");
+    v.save();
+    assert_eq!(v.file(), NOTE.replace("two ", "two!!!!").replace("\n\n\n\n", "\n\n"));
 }
 
 /// 整理这篇笔记 shows what it would do, does nothing until told to, and puts heading levels right only when asked.

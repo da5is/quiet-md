@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
 mod rules;
-pub use rules::{Numbers, Rule, Rules, Style};
+pub use rules::{Numbers, Rule, Rules, Settings, Style, Unread};
 
 /// What to lint.
 #[derive(Clone, Copy, Default)]
@@ -225,9 +225,11 @@ impl<'a> Note<'a> {
             let opens = |l: &str| { let t = l.trim_start_matches([' ', '\t', '>']); t.trim_start_matches(['-', '*', '+', ' ']).starts_with("%%") };
             let end = if count(l, "%%") % 2 == 1 { below(opens(l), "%%") } else { None }
                 .or_else(|| l.rfind("<!--").filter(|&k| !l[k..].contains("-->")).and_then(|_| below(true, "-->")))
-                .or_else(|| if count(l, "$$") % 2 == 1 { below(true, "$$") } else { None });
+                .or_else(|| if count(l, "$$") % 2 == 1 { below(true, "$$") } else { None })
+                // (a Templater command, over any number of lines: what is in it is a program)
+                .or_else(|| l.rfind("<%").filter(|&k| !l[k..].contains("%>")).and_then(|_| (i + 1..n).find(|&k| self.lines[k].contains("%>"))));
             // (its last line is looked at again: another may open there)
-            match end { Some(k) => { self.hold(i, k + 1); let l = self.lines[k]; i = if count(l, "%%") > 1 || count(l, "$$") > 1 || l.contains("<!--") { k.max(i + 1) } else { k + 1 }; } None => i += 1 }
+            match end { Some(k) => { self.hold(i, k + 1); let l = self.lines[k]; i = if count(l, "%%") > 1 || count(l, "$$") > 1 || l.contains("<!--") || l.contains("<%") { k.max(i + 1) } else { k + 1 }; } None => i += 1 }
         }
     }
 

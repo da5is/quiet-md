@@ -199,7 +199,7 @@ fn take_focus(window: &mut Window, cx: &mut App) {
 /// Closes every toast of `window` that `pick` picks (a progress note once the work is done).
 pub fn dismiss_where(window: AnyWindowHandle, pick: impl Fn(ToastTone, &str) -> bool, cx: &mut App) {
     let Some(s) = cx.default_global::<Toaster>().stacks.get_mut(&window.window_id()) else { return };
-    for l in s.live.iter_mut().filter(|l| pick(l.toast.tone, &l.toast.title)) { l.clock.close(); }
+    for l in s.live.iter_mut().filter(|l| !l.clock.closing && pick(l.toast.tone, &l.toast.title)) { l.clock.close(); }
     wake(window, cx);
 }
 

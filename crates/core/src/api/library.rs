@@ -8,7 +8,7 @@ pub mod doc_stats { pub use crate::doc_stats::{char_count, created, doc_text, wo
 pub mod guides { pub use crate::guides::{files, folder_name}; }
 pub mod library_paths { pub use crate::library_paths::{ASSETS, FORMAT, INTERNAL, apart, asset_path, assets_in, file_name_for, flat_at, format_file, is_assets_dir, place, quiet_dir, source_in, vault_of}; }
 /// What a vault's Linter would change in a note (`Store::lint_job`).
-pub mod lint { pub use crate::lint::{Ask, Change, Jump, Linted, Refused, Rule, Rules, fix_levels, follow, lint, unified}; }
+pub mod lint { pub use crate::lint::{Ask, Change, Jump, Linted, Refused, Rule, Rules, Settings, Unread, fix_levels, follow, lint, unified}; }
 pub mod pins { pub use crate::pins::{keys_for, sorted, top_key}; }
 pub mod search { pub use crate::search::{Index, SearchOptions, pick_tag, tag_counts, tag_line, tag_prefix}; }
 pub mod shown { pub use crate::shown::{Survey, skips_dir, survey}; }
