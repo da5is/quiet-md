@@ -4,7 +4,7 @@
 //! comments or front matter.
 
 use crate::model::{Document, Marks};
-use crate::sections::Role;
+use crate::sections::{Role, Route};
 use std::ops::Range;
 
 /// A place in a note: a line of its file (from 1) and the bytes of the line the name takes there.
@@ -74,7 +74,7 @@ pub fn find(text: &str, name: &str) -> Vec<Spot> {
 fn as_link(s: &str, at: &Range<usize>, target: &str) -> Option<String> {
     let new = format!("{}{}{}", &s[..at.start], written(&s[at.clone()], target, false), &s[at.end..]);
     let read = |t: &str| crate::markdown::parse_file(t, "", None);
-    one_more(&read(s), &read(&new)).then_some(new)
+    one_more(&read(s), &read(&new), target).then_some(new)
 }
 
 /// The link of `words` to `target`, the words kept as they are written.
@@ -82,8 +82,9 @@ fn written(words: &str, target: &str, table: bool) -> String {
     if words == target { format!("[[{target}]]") } else { format!("[[{target}{}|{words}]]", if table { "\\" } else { "" }) }
 }
 
-/// Whether `b` is `a` with one of its words a link to a page: the same blocks, the same words marked the same.
-fn one_more(a: &Document, b: &Document) -> bool {
+/// Whether `b` is `a` with one of its words a link to `target`: the same blocks, the same words marked the same.
+fn one_more(a: &Document, b: &Document, target: &str) -> bool {
+    let to_it = |l: &str| l.strip_prefix("quiet-wiki:").and_then(|l| l.strip_prefix(target)).is_some_and(|l| l.is_empty() || l.starts_with('|'));
     let list = |d: &Document| { let mut l = vec![]; d.for_each_block(|b| l.push((std::mem::discriminant(&b.kind), b.text.clone()))); l };
     let (a, b) = (list(a), list(b));
     if a.len() != b.len() { return false }
@@ -95,7 +96,7 @@ fn one_more(a: &Document, b: &Document) -> bool {
         let (ma, mb) = (at(ta), at(tb));
         let mut open = false;
         for (x, y) in ma.iter().zip(&mb) {
-            let new = x.link.is_none() && !x.code && y.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:"));
+            let new = x.link.is_none() && !x.code && y.link.as_deref().is_some_and(to_it);
             if new && !open { more += 1 }
             open = new;
             if !(if new { Marks { link: None, ..y.clone() } == *x } else { x == y }) { return false }
@@ -119,11 +120,15 @@ pub fn link(text: &str, spot: &Spot, target: &str) -> Option<Linked> {
     // (in a table a `|` would end the cell)
     [false, true].into_iter().find_map(|table| {
         let new = format!("{}{}{}", &text[..a], written(words, target, table), &text[b..]);
-        if !one_more(&before, &read(&new)) { return None }
+        if !one_more(&before, &read(&new), target) { return None }
         let now = crate::sections::read(&new);
-        // the link that came is one to the page; those that were stay, with their scopes
-        let added = now.iter().find(|r| r.target.eq_ignore_ascii_case(target) && r.lines.0 <= spot.line && spot.line <= r.lines.1 && now.iter().filter(|o| *o == *r).count() > was.iter().filter(|o| *o == *r).count())?;
-        (now.len() == was.len() + 1).then(|| Linked { before: line.to_string(), after: new[from..].split(['\n', '\r']).next().unwrap_or("").to_string(), role: added.role, text: new.clone() })
+        // every scope still goes where it went, and at most this one also to the page (a paragraph that has the link already says nothing new)
+        let sends = |l: &[Route]| l.iter().map(|r| (r.target.clone(), r.anchor.clone(), r.role, r.lines)).collect::<Vec<_>>();
+        let (old, mut more) = (sends(&was), sends(&now));
+        for o in &old { let i = more.iter().position(|m| m == o)?; more.remove(i); }
+        if more.len() > 1 || more.iter().any(|m| m.0 != target) { return None }
+        let role = now.iter().filter(|r| r.target == target && r.lines.0 <= spot.line && spot.line <= r.lines.1).min_by_key(|r| r.lines.1 - r.lines.0)?.role;
+        Some(Linked { before: line.to_string(), after: new[from..].split(['\n', '\r']).next().unwrap_or("").to_string(), role, text: new.clone() })
     })
 }
 
@@ -165,6 +170,8 @@ mod tests {
         assert_eq!((role(0), role(2), role(3)), (Role::Mention, Role::Heading { level: 2 }, Role::Item));
         // the note went on without us
         assert_eq!(link("# Day\n\nAlpha left", &spots[0], "Alpha"), None);
+        // beside a link to the page already
+        assert_eq!(linked("ALPHA, not [[Alpha]] or `Alpha`, nor Alpha.\n", "Alpha"), ["[[Alpha|ALPHA]], not [[Alpha]] or `Alpha`, nor Alpha.", "ALPHA, not [[Alpha]] or `Alpha`, nor [[Alpha]]."]);
         assert_eq!(link(t, &spots[0], "topics/Alpha").unwrap().after, "[[topics/Alpha|Alpha]] met alpha. [[Beta]]");
     }
 
@@ -175,7 +182,7 @@ mod tests {
         for f in crate::markdown::vault_files(&dir).0.iter().filter(|f| f.ends_with(".md")) {
             let t = std::fs::read_to_string(dir.join(f)).unwrap();
             for name in ["Alpha", "Beta Plan", "Plan", "a", "the", "item"] {
-                for s in find(&t, name) { if let Some(l) = link(&t, &s, name) { n += 1; assert_eq!(crate::sections::read(&l.text).len(), crate::sections::read(&t).len() + 1); } }
+                for s in find(&t, name) { if let Some(l) = link(&t, &s, name) { n += 1; assert!(crate::sections::read(&l.text).len() >= crate::sections::read(&t).len()); assert_eq!(t.lines().count(), l.text.lines().count()); } }
             }
         }
         assert!(n > 10, "{n}");

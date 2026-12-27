@@ -73,12 +73,12 @@ impl FolderPage {
             let list = uniform_list("folder-file-rows", n, cx.processor(move |_, range: std::ops::Range<usize>, _, cx| range.map(|i| {
                 let f = &files[i];
                 let (path, held) = (f.path.clone(), f.path.clone());
-                div().id(("folder-file", i)).h(px(ROW)).mx(px(16.)).px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(8.)).hover(|s| s.bg(color::accent_hover()))
+                div().w_full().px(px(16.)).child(div().id(("folder-file", i)).w_full().max_w(px(760.)).h(px(ROW)).px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(8.)).hover(|s| s.bg(color::accent_hover()))
                     .on_click(move |_, _, cx| open(&path, cx))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |p, ev: &MouseDownEvent, _, cx| { cx.stop_propagation(); p.files.borrow_mut().menu = Some((held.clone(), ev.position)); cx.notify(); }))
                     .child(crate::editor::type_icon(kind_of(&f.name), 18.))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(color::foreground()).child(crate::ui::ui_text(f.name.clone())))
-                    .child(div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(crate::editor::format_size(f.size)))
+                    .child(div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(crate::editor::format_size(f.size))))
                     .into_any_element()
             }).collect::<Vec<_>>())).track_scroll(&scroll);
             if alone { list.flex_1().min_h_0().pb(px(12.)).into_any_element() } else { list.h(px(n.min(SHOWN) as f32 * ROW)).mb(px(12.)).into_any_element() }
