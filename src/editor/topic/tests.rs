@@ -833,3 +833,80 @@ fn a_long_line_is_shown_round_the_name() {
     assert_eq!((&s[r], s.chars().count()), ("预算", 53));
     assert_eq!(super::loose::excerpt("  - Alpha ", &(4..9)), ("- Alpha".to_string(), 2..7));
 }
+
+// ---- files dropped on a card (6.3)
+
+impl Shown {
+    /// Files dragged from outside over point `p` of the window and let go of there, as the system says it.
+    fn drop_at(&mut self, p: gpui::Point<gpui::Pixels>, files: &[std::path::PathBuf]) {
+        use gpui::FileDropEvent as F;
+        self.cx.simulate_event(F::Entered { position: p, paths: gpui::ExternalPaths(files.iter().cloned().collect()) });
+        self.cx.simulate_event(F::Pending { position: p });
+        self.draw();
+        self.cx.simulate_event(F::Submit { position: p });
+        self.settle();
+        self.cx.simulate_event(F::Exited);
+        self.settle();
+    }
+    /// Where `words` are drawn in card `card`.
+    fn at_words(&mut self, card: &str, words: &str) -> gpui::Point<gpui::Pixels> {
+        let k = self.key(card);
+        let e = self.editor.clone();
+        self.cx.update(|_, cx| { let ed = e.read(cx).card_editor(k).unwrap(); let e = ed.read(cx); let id = e.core.units().iter().find(|u| e.core.text_of(u.id).is_some_and(|t| t.text.contains(words))).unwrap_or_else(|| panic!("no {words}")).id; let b = e.block_bounds.borrow()[&id]; gpui::point(b.left() + px(20.), b.bottom() - px(3.)) })
+    }
+}
+
+/// Files dropped on a card go into its section where they land, named after its note, whether the caret was in it or not; beside the cards nothing
+/// is taken, and the topic's own file stays empty.
+#[gpui::test]
+fn files_dropped_on_a_card_go_to_its_note(cx: &mut TestAppContext) {
+    let page = "## [[T]] a\n\none\n\ntwo\n\n## Between\n\n- [[T]] item\n    - under\n\n## [[T]] b\n\nlast\n";
+    let mut v = open("dropcard", |d| { std::fs::create_dir_all(d.join(".obsidian")).unwrap(); std::fs::write(d.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"files"}"#).unwrap(); std::fs::write(d.join("T.md"), "").unwrap(); std::fs::write(d.join("n.md"), page).unwrap(); }, "T.md", cx);
+    let out = fdl_core::vfs::TestDir::new("quiet-topic-from");
+    let file = |n: &str| { std::fs::write(out.join(n), n).unwrap(); out.join(n) };
+    // (whether a blank line comes between is the writer's to say)
+    let said = |v: &Shown| v.file("n.md").replace("\n\n", "\n");
+    let as_said = |s: &str| s.replace("\n\n", "\n");
+    let (plan, costs) = (file("Plan.docx"), file("Costs.xlsx"));
+    // under the line it was let go of on, and the line is shown there first
+    let p = v.at_words("n: T a", "one");
+    v.cx.simulate_event(gpui::FileDropEvent::Entered { position: p, paths: gpui::ExternalPaths([plan.clone()].into_iter().collect()) });
+    v.draw();
+    let k = v.key("n: T a");
+    assert!(v.pane(|p| p.live[&k].editor.clone()).read_with(&v.cx, |e, _| e.img.file_drop.is_some()));
+    v.cx.simulate_event(gpui::FileDropEvent::Exited);
+    assert_eq!(v.file("n.md"), page);
+    v.drop_at(p, std::slice::from_ref(&plan));
+    v.saved();
+    let one = page.replace("one\n", "one\n\n![[n-Plan.docx]]\n");
+    assert_eq!((said(&v), v.dir.join("files/n-Plan.docx").is_file()), (as_said(&one), true));
+    // edited before, the caret elsewhere now; on its heading
+    v.leave();
+    let p = { let q = v.at_words("n: T a", "one"); gpui::point(q.x, q.y - px(45.)) };
+    v.drop_at(p, std::slice::from_ref(&costs));
+    v.saved();
+    let two = one.replace("a\n\none", "a\n\n![[n-Costs.xlsx]]\n\none");
+    assert_eq!(said(&v), as_said(&two));
+    // a list item takes them under it
+    v.leave();
+    let p = v.at_words("n: T item", "T item");
+    v.drop_at(p, std::slice::from_ref(&plan));
+    v.saved();
+    let three = two.replace("- [[T]] item\n", "- [[T]] item\n    ![[n-Plan-1.docx]]\n");
+    assert_eq!(said(&v), as_said(&three));
+    // the padding under the last line of a card
+    v.leave();
+    let p = { let q = v.at_words("n: T b", "last"); gpui::point(q.x, q.y + px(12.)) };
+    v.drop_at(p, std::slice::from_ref(&plan));
+    v.saved();
+    let four = format!("{three}\n![[n-Plan-2.docx]]\n");
+    assert_eq!(said(&v), as_said(&four));
+    // on the pane's tabs: nowhere
+    v.leave();
+    let e = v.editor.clone();
+    let head = v.cx.update(|_, cx| { let e = e.read(cx); let p = e.topic.as_ref().unwrap(); e.list.bounds_for_item(e.items.len() - p.rows.len()).unwrap().center() });
+    let before = tree(&v.dir);
+    v.drop_at(head, std::slice::from_ref(&plan));
+    v.saved();
+    assert!(tree(&v.dir) == before && v.file("T.md").is_empty());
+}

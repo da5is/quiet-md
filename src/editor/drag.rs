@@ -781,7 +781,8 @@ impl Editor {
     }
 
     fn find_drop(&self, p: Point<Pixels>, ids: &[BlockId]) -> Option<BlockDrop> {
-        if !self.list.viewport_bounds().contains(&p) {
+        // (a section or a day drawn whole inside a page has no list of its own)
+        if self.flow.is_none() && !self.list.viewport_bounds().contains(&p) {
             return None;
         }
         // Reserve the middle of each side for horizontal drops; top/bottom still reorder.

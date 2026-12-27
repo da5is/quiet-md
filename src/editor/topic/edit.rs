@@ -5,6 +5,7 @@
 use super::*;
 use crate::design::{Button, ButtonSize, StatusDot, color, text};
 use crate::editor::core::{Pos, Seg, Selection, block_at};
+use crate::editor::attach::Spot;
 use crate::editor::linked;
 use crate::editor_ui::{TipExt, ui_text};
 use crate::ui::icon;
@@ -49,7 +50,8 @@ pub(super) struct At { head: (Vec<Seg>, usize), anchor: (Vec<Seg>, usize) }
 #[derive(Clone, Debug)]
 pub(super) enum For { /// The caret at a place, or at its start.
     Caret(Option<At>), /// The task at this place ticked, or not any more; the keys stay where they are.
-    Tick(Vec<Seg>) }
+    Tick(Vec<Seg>), /// Files dropped on it, to be put there.
+    Files(Vec<std::path::PathBuf>, Spot) }
 
 impl Pane {
     /// The card stays where it is and as it is: the caret is in it, or it has what its page has not taken.
@@ -259,6 +261,7 @@ impl Editor {
                     cx.notify();
                 });
             }
+            For::Files(paths, spot) => ed.update(cx, |e, cx| e.take_files(&paths, &spot, window, cx)),
             For::Tick(path) => {
                 ed.update(cx, |e, cx| if let Some(b) = block_at(&e.core.doc.blocks, &path).filter(|b| matches!(b.kind, BlockKind::Todo { .. })).map(|b| b.id) {
                     e.core.toggle_todo(b);
@@ -269,6 +272,21 @@ impl Editor {
             }
         }
         cx.notify();
+    }
+
+    /// The card listed at row `n`, and its editor, whichever it has.
+    pub(in crate::editor) fn card_at_row(&self, n: usize) -> Option<u64> { self.topic.as_ref()?.rows.get(n).filter(|r| matches!(r.kind, Kind::Sent(Row::Card { .. }))).map(|r| r.id) }
+    pub(in crate::editor) fn card_editor(&self, key: u64) -> Option<Entity<Editor>> { let p = self.topic.as_ref()?; p.edits.get(&key).map(|e| &e.editor).or(p.live.get(&key).map(|l| &l.editor)).cloned() }
+
+    /// Files dropped on card `key`, `at` in the editor drawn there: into its section, in the note it is in.
+    pub(in crate::editor) fn card_dropped(&mut self, key: u64, paths: &[std::path::PathBuf], at: &dyn Fn(&Editor) -> Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ed), Some(p)) = (self.card_editor(key), &self.topic) else { return };
+        let mut spot = at(ed.read(cx));
+        // (the read-only one has the section's heading too, which the one edited has not)
+        if !p.edits.contains_key(&key) && p.card(key).is_some_and(|c| c.route.scope.part != Part::Item) && let Spot::At(path, _) = &mut spot {
+            match path.first_mut() { Some(Seg::Child(i @ 1..)) => *i -= 1, _ => spot = Spot::Start }
+        }
+        self.edit_card(key, For::Files(paths.to_vec(), spot), window, cx);
     }
 
     /// The editor of the card the caret is in.

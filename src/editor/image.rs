@@ -219,6 +219,8 @@ pub struct ImageUi {
     /// Where dragged files would land, its line, and the side of a picture they'd go beside.
     pub(super) html_drop: Option<BlockId>,
     pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>, Option<bool>)>,
+    /// Files are over what is under the page, here, and the section or day there that shows where they would go.
+    pub(super) file_under: Option<(Point<Pixels>, Option<Entity<Editor>>)>,
 }
 
 impl ImageUi {
@@ -243,6 +245,7 @@ impl ImageUi {
             retried: HashMap::new(),
             html_drop: None,
             file_drop: None,
+            file_under: None,
         }
     }
 
@@ -1738,6 +1741,7 @@ impl Editor {
     pub(super) fn tick_image_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.has_active_drag() {
             self.img.file_drop = None;
+            self.img.file_under = None;
             self.img.html_drop = None;
         }
         // The image stays selected (toolbar, outline) while its description
@@ -2122,7 +2126,9 @@ impl Editor {
     /// `file_drag_move` at `p`, `inside` the page.
     pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
         // (over a section or a day under the page: that one's to take)
-        let inside = inside && !self.under_page(p);
+        let under = inside && self.under_page(p);
+        self.file_drag_under(under.then_some(p), paths, cx);
+        let inside = inside && !under;
         let slot = if inside && let [path] = paths && super::html_preview::html_path(path) {
             self.block_bounds.borrow().iter().find_map(|(&id, bounds)| {
                 (bounds.contains(&p) && matches!(self.core.kind_of(id), Some(BlockKind::Html(s)) if s.source.is_empty())).then_some(id)
@@ -2158,6 +2164,10 @@ impl Editor {
 
     /// `drop_files` of these paths, where the last `file_drag_over` put the drop.
     pub fn drop_file_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((p, over)) = self.img.file_under.take() {
+            let at = over.and_then(|e| e.update(cx, |e, cx| { cx.notify(); e.img.file_drop.take() })).map(|d| (d.0, d.1));
+            return self.drop_under(p, at, paths, window, cx)
+        }
         if let Some(id) = self.img.html_drop.take() && let [path] = paths && super::html_preview::html_path(path) {
             return self.load_html(path.clone(), Some(id), window, cx)
         }

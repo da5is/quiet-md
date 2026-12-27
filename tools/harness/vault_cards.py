@@ -5,6 +5,7 @@ vaults; every file compared after each run.
 - The section deleted outside while a card of it is typed in stays deleted.
 - Ctrl+S in a card lints the lines typed in, in its section only; Ctrl+Z after it puts the file back to the byte.
 - A daily note edited in the day stream, then as a card of a topic, has both.
+- A file dropped on a card, or on an older day, without the caret in it: linked there, named after that note.
 
 Build with --features devtools (FDL_BIN, default target/quick/quiet_md); SHOTS_DIR keeps the screenshots.
 Runs on Linux under a display (Xvfb) as well as on macOS (without the screenshots there).
@@ -121,4 +122,15 @@ before = tree(v)
 after = run(v, "anchor sb-today\nwait 1500\nclicktext Rain all\nwait 900\nkey end\ntype Cold too.\nshot day-stream\n" + topic + "clicktext said\nwait 900\nkey end\ntype  more\nwait 1800\nshot day-card\nanchor sb-today\nwait 1500\nclicktext Rain all\nwait 900\nkey end\ntype Dark.\nwait 1800\nshot day-again")
 check("a day edited in the stream, as a card, and in the stream again", (changed(before, after), after[day(1)].decode()),
       ([day(1)], YESTERDAY.replace("all day.", "all day.Cold too.Dark.").replace("once", "once more")))
+given = work / "given"
+given.mkdir()
+(given / "Plan.docx").write_bytes(b"made up docx")
+v = vault("dropped", {page: NOTE, day(0): f"# {today}\n\nToday.\n", day(1): YESTERDAY})
+before = tree(v)
+# (on the card's last item, then under the older day's first line; on the tabs over the cards nothing is taken)
+drop = lambda x, y: f"filedrag {x} {y} {given}/Plan.docx\nwait 300\nfiledrop {x} {y}\nwait 2500\n"
+after = run(v, topic + drop(600, 228) + drop(600, 560) + "shot card-dropped\nanchor sb-today\nwait 1500\n" + drop(600, 356) + "shot day-dropped")
+name = day(1).split("/")[1][:-3]
+check("files dropped on a card and on an older day are linked where they land, named after that note", (changed(before, after), after[page].decode(), after[day(1)].decode()),
+      (sorted([f"{name}-Plan.docx", "Garden plan-Plan.docx", page, day(1)]), NOTE.replace("fence\n", "fence\n    ![[Garden plan-Plan.docx]]\n"), YESTERDAY.replace("all day.\n", f"all day.\n![[{name}-Plan.docx]]\n")))
 print("all good")

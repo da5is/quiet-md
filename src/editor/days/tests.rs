@@ -222,6 +222,21 @@ fn files_dropped_go_to_the_vaults_folder(cx: &mut TestAppContext) {
 }
 
 thread_local! { static TAB: std::cell::RefCell<Option<Entity<Editor>>> = const { std::cell::RefCell::new(None) }; }
+/// Files dropped on an older day that is only shown go into its note, where they land.
+#[gpui::test]
+fn files_dropped_on_an_older_day_are_its_own(cx: &mut TestAppContext) {
+    let mut v = open("dropday", &[0, 1], Some(&rel(0)), &[], cx);
+    let out = fdl_core::vfs::TestDir::new("quiet-days-from-out");
+    std::fs::write(out.join("Plan.docx"), "docx").unwrap();
+    let (e, id) = (v.editor.clone(), v.id(1));
+    let p = v.cx.update(|_, cx| { let ed = e.read(cx).day_editor(&id).unwrap(); let e = ed.read(cx); let id = e.core.units().iter().find(|u| e.core.text_of(u.id).is_some_and(|t| t.text.contains("Note 1."))).unwrap().id; let b = e.block_bounds.borrow()[&id]; gpui::point(b.left() + px(20.), b.bottom() - px(3.)) });
+    v.cx.simulate_event(gpui::FileDropEvent::Entered { position: p, paths: gpui::ExternalPaths([out.join("Plan.docx")].into_iter().collect()) });
+    v.cx.simulate_event(gpui::FileDropEvent::Submit { position: p });
+    v.settle();
+    v.wait(2);
+    assert_eq!((v.file(&rel(1)), v.file(&rel(0))), (note(1).replace("Note 1.\n", &format!("Note 1.\n![[{}-Plan.docx]]\n", ago(1))), note(0)));
+}
+
 /// The day's own page in a tab, as `Workspace` answers for it.
 struct Tab;
 impl Tab {

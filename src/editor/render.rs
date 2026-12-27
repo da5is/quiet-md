@@ -2558,8 +2558,8 @@ impl Editor {
                     // Off the page (the sidebar, the 评论 pane, out of the window): no move
                     // reaches the editor, so the handle would stay where the pointer last was.
                     .on_hover(cx.listener(|ed, on: &bool, window, cx| if !*on { ed.hover_left(window.mouse_position(), cx) }))
-                    .on_drag_move(cx.listener(Self::file_drag_move))
-                    .on_drop(cx.listener(Self::drop_files))
+                    // (over a section or a day drawn inside a page, that page says whose they are: `file_drag_over`)
+                    .when(whole, |d| d.on_drag_move(cx.listener(Self::file_drag_move)).on_drop(cx.listener(Self::drop_files)))
                     .map(|d| match flow { Some(col) => d.child(col), None => d.child(list(self.list.clone(), cx.processor(Self::render_item)).size_full()) }),
             )
             // the page's scrollbar over the 评论 pane's right edge, at the window's (飞书)

@@ -33,6 +33,12 @@ pub(super) enum Given { File(PathBuf), Picture(Vec<u8>, &'static str) }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Meant { n: usize, size: Option<u64> }
 
+/// What is under a page that takes files: a card by its key, a day by its page.
+enum Under { Card(u64), Day(String) }
+/// Where in it they go: beside a block, or at either end.
+#[derive(Clone, Debug)]
+pub(super) enum Spot { At(Vec<super::core::Seg>, DropPlace), Start, End }
+
 #[derive(Default)]
 pub(super) struct AttachUi {
     /// The page `on` was asked for, and whether it is in a vault.
@@ -130,7 +136,9 @@ impl Editor {
         c.cell_sel = None;
         let item = |c: &super::core::Core, id: BlockId| c.kind_of(id).is_some_and(BlockKind::is_list);
         let target = target.filter(|(t, _)| c.block(*t).is_some());
+        // (nothing goes beside the item a card is of: under it)
         // (an empty line dropped on is where they go, not one more above them)
+        let target = target.map(|(t, place)| if c.scope_item() == Some(t) { (t, DropPlace::FirstChild) } else { (t, place) });
         let blank = |c: &super::core::Core, id: BlockId| c.block(id).is_some_and(|b| b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty()) && c.cell_of(id).is_none();
         let target = target.filter(|(t, _)| { let on = blank(c, *t); if on { c.sel = Selection::caret(Pos::new(*t, 0)); } !on });
         let head = c.sel.head.block;
@@ -162,6 +170,50 @@ impl Editor {
         c.end_group();
         window.focus(&self.focus, cx);
         self.changed(window, cx);
+    }
+
+    /// Files dragged over point `p`, which is over what is under the page: the section or the day there shows where they
+    /// would go, and the one they left no longer does.
+    pub(super) fn file_drag_under(&mut self, p: Option<Point<Pixels>>, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let over = p.map(|p| (p, self.under_at(p).and_then(|u| self.under_editor(&u))));
+        let was = std::mem::replace(&mut self.img.file_under, over.clone()).and_then(|w| w.1);
+        let now = over.and_then(|o| o.1);
+        if let Some(e) = was.filter(|w| now.as_ref() != Some(w)) { e.update(cx, |e, cx| if e.img.file_drop.take().is_some() { cx.notify() }); }
+        if let Some((p, e)) = p.zip(now) { e.update(cx, |e, cx| e.file_drag_over(p, paths, true, cx)); }
+    }
+
+    /// Files let go of over what is under the page: into the section or the day there, whether the caret is in it or not, `at` being where
+    /// its editor said. Between them nothing is taken, as a topic's own text is empty on purpose.
+    pub(super) fn drop_under(&mut self, p: Point<Pixels>, at: Option<(BlockId, DropPlace)>, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let at = |e: &Editor| match at.and_then(|(b, place)| Some((e.core.path(b)?, place))) {
+            Some((path, place)) => Spot::At(path, place),
+            // (the space around its text)
+            None => if p.y < e.content_origin.get().y { Spot::Start } else { Spot::End },
+        };
+        match self.under_at(p) {
+            Some(Under::Card(key)) => self.card_dropped(key, paths, &at, window, cx),
+            Some(Under::Day(id)) => self.day_dropped(&id, paths, &at, window, cx),
+            None => self.toast_kind(crate::editor_ui::ToastKind::Info, tr("把文件放在正文、某张卡片或某一天上", "Drop files on the page’s text, on a card or on a day"), cx),
+        }
+    }
+
+    /// What of that is at point `p` and takes files.
+    fn under_at(&self, p: Point<Pixels>) -> Option<Under> {
+        let own = self.items.len().checked_sub(self.items_topic + self.items_days)?;
+        let n = (own..self.items.len()).find(|&ix| self.list.bounds_for_item(ix).is_some_and(|b| b.contains(&p)))? - own;
+        if n < self.items_topic { self.card_at_row(n).map(Under::Card) } else { self.day_at_row(n - self.items_topic).map(Under::Day) }
+    }
+    fn under_editor(&self, u: &Under) -> Option<Entity<Editor>> { match u { Under::Card(k) => self.card_editor(*k), Under::Day(id) => self.day_editor(id) } }
+
+    /// Files put in this section or day at `spot`.
+    pub(super) fn take_files(&mut self, paths: &[PathBuf], spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let blocks = &self.core.doc.blocks;
+        let target = match spot {
+            Spot::At(path, place) => super::core::block_at(blocks, path).map(|b| (b.id, *place)),
+            Spot::Start => blocks.first().map(|b| (b.id, DropPlace::Before)),
+            Spot::End => blocks.last().map(|b| (b.id, DropPlace::After)),
+        };
+        self.insert_files(paths, target, None, window, cx);
     }
 
     /// What `name` in the page may mean.

@@ -6,6 +6,7 @@
 //! and it has a history and a save of its own. Nothing here makes a file, or writes one nobody typed in.
 
 use super::core::{Pos, Seg, Selection, block_at};
+use super::attach::Spot;
 use super::linked;
 use super::topic::Flow;
 use super::view::{Editor, EditorEvent};
@@ -48,7 +49,8 @@ struct Edit { editor: Entity<Editor>, day: DayPage, pending: Rc<Cell<bool>>, use
 struct At { head: (Vec<Seg>, usize), anchor: (Vec<Seg>, usize) }
 #[derive(Clone)]
 enum For { Caret(Option<At>), /// The task at this place ticked, or not any more.
-    Tick(Vec<Seg>) }
+    Tick(Vec<Seg>), /// Files dropped on it, to be put there.
+    Files(Vec<std::path::PathBuf>, Spot) }
 
 pub struct Days {
     /// The page's own day: those here are before it.
@@ -415,6 +417,7 @@ impl Editor {
                     cx.notify();
                 });
             }
+            For::Files(paths, spot) => ed.update(cx, |e, cx| e.take_files(&paths, &spot, window, cx)),
             For::Tick(path) => ed.update(cx, |e, cx| if let Some(b) = block_at(&e.core.doc.blocks, &path).filter(|b| matches!(b.kind, BlockKind::Todo { .. })).map(|b| b.id) {
                 e.core.toggle_todo(b);
                 e.changed_preserving_viewport(window, cx);
@@ -457,7 +460,8 @@ impl Editor {
     /// Point `p` of the window is over what is under the page: what is sent to it, the days before it.
     pub(super) fn under_page(&self, p: Point<Pixels>) -> bool {
         let own = self.items.len().saturating_sub(self.items_topic + self.items_days);
-        self.items_topic + self.items_days > 0 && (own..self.items.len()).filter_map(|ix| self.list.bounds_for_item(ix)).any(|b| b.contains(&p))
+        // (only the space at the page's end is its own)
+        self.items_topic.max(1) + self.items_days > 1 && (own..self.items.len()).filter_map(|ix| self.list.bounds_for_item(ix)).any(|b| b.contains(&p))
     }
 
     /// The row the caret is in is drawn wherever the page is scrolled to, so the keys still reach it (as `hold_topic_row`).
@@ -501,6 +505,16 @@ impl Editor {
     pub(super) fn day_probe(&self, needle: &str, cx: &App) -> Option<Bounds<Pixels>> {
         let d = self.days.as_ref()?;
         d.edits.values().map(|e| (&e.editor, e.used)).chain(d.live.values().map(|l| (&l.editor, l.used))).filter(|(_, used)| used + 1 >= d.frame).find_map(|(e, _)| e.read(cx).text_probe(needle, cx))
+    }
+
+    /// The day at row `n`, and its editor, whichever it has.
+    pub(super) fn day_at_row(&self, n: usize) -> Option<String> { self.days.as_ref()?.rows.get(n).map(|r| r.id.clone()) }
+    pub(super) fn day_editor(&self, id: &str) -> Option<Entity<Editor>> { let d = self.days.as_ref()?; d.edits.get(id).map(|e| &e.editor).or(d.live.get(id).map(|l| &l.editor)).cloned() }
+
+    /// Files dropped on day `id`, `at` in the editor drawn there: into its note.
+    pub(super) fn day_dropped(&mut self, id: &str, paths: &[std::path::PathBuf], at: &dyn Fn(&Editor) -> Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let spot = self.day_editor(id).map_or(Spot::End, |e| at(e.read(cx)));
+        self.edit_day(id, For::Files(paths.to_vec(), spot), window, cx);
     }
 
     /// Which day is written in, over the page's top while it is an older one: the page's own name is in the window's header.
