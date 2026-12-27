@@ -27,12 +27,19 @@ fn same_name(dir: &Path, name: &str) -> Option<PathBuf> {
     crate::vfs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == low).map(|e| e.path())
 }
 
+/// The file at `path`, by its name in any case, one only in the cloud too; what can't be looked at counts as there.
+pub fn there(path: &Path) -> Option<PathBuf> {
+    match path.fs_symlink_metadata() {
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidInput) => same_name(path.parent()?, &path.file_name()?.to_string_lossy()).or_else(|| crate::disk::placeholder(path).filter(|p| p.fs_exists()).map(|_| path.to_path_buf())),
+        _ => Some(path.to_path_buf()),
+    }
+}
+
 /// `path` with `text` in it, its folders with it, if there is no file of that name. Another program's (a sync
 /// service's) made meanwhile stays as it is. A failure leaves no part of it, and none of the folders.
 pub fn make_new(path: &Path, text: &[u8]) -> Result<Made> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { anyhow::bail!("{}", path.display()) };
-    if let Some(p) = same_name(dir, &name.to_string_lossy()) { return Ok(Made::There(p)) }
-    if crate::disk::placeholder(path).is_some_and(|p| p.fs_exists()) { return Ok(Made::There(path.to_path_buf())) }
+    let Some(dir) = path.parent() else { anyhow::bail!("{}", path.display()) };
+    if let Some(p) = there(path) { return Ok(Made::There(p)) }
     let mut fresh: Vec<&Path> = dir.ancestors().take_while(|d| !d.fs_exists()).collect();
     let made = crate::vfs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| write_new(path, &mut |f| f.write_all(text)));
     if !matches!(made, Ok(true)) { for d in fresh.drain(..) { let _ = crate::vfs::remove_dir(d); } }
@@ -181,6 +188,23 @@ impl Attachments {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayPage { pub day: Day, pub id: String }
 
+/// A day's note read to be looked at.
+#[derive(Clone, Debug)]
+pub enum DayRead { Page(Section), /// Online only: not fetched for this.
+    Online, /// Its file can't be read just now, or is gone.
+    Unread }
+
+/// Notes read whole on another thread, to be shown: nothing is written, and none becomes a page being edited.
+pub struct DaysJob { store: Store, ids: Vec<String> }
+impl DaysJob {
+    pub fn run(self) -> Vec<DayRead> {
+        self.ids.iter().map(|id| {
+            if self.store.cloud_only(id).is_some() { return DayRead::Online }
+            self.store.load(id).map_or(DayRead::Unread, |doc| DayRead::Page(self.store.shown_apart(id, Document { blocks: doc.blocks, ..Default::default() })))
+        }).collect()
+    }
+}
+
 impl Store {
     /// The settings of the vault page `near` is in, else the one this library is (in); None: neither is in one.
     pub fn vault(&self, near: Option<&str>) -> Option<VaultProfile> {
@@ -206,6 +230,9 @@ impl Store {
         all
     }
 
+    /// Pages `ids`, to read on another thread.
+    pub fn days_job(&self, ids: Vec<String>) -> DaysJob { DaysJob { store: self.only(ids.iter().map(String::as_str)), ids } }
+
     /// The day page `id` is the daily note of, in its vault.
     pub fn day_of(&self, id: &str) -> Option<Day> {
         let v = VaultProfile::find(self.vault_file(id)?.parent()?)?;
@@ -224,6 +251,8 @@ impl Store {
         let text = if doc.blocks.is_empty() { String::new() } else { text };
         self.writes.set(self.writes.get() + 1);
         let made = make_new(path, text.as_bytes())?;
+        // (one made empty is a topic)
+        if matches!(made, Made::New(_)) && !text.is_empty() { self.made_here(&path.to_string_lossy()); }
         if let (Made::New(p), Some(dir)) = (&made, path.parent()) {
             for (src, rel) in files { let to = crate::paths::resolve(&rel, dir); if let Err(e) = crate::vfs::create_dir_all(to.parent().unwrap_or(dir)).and_then(|_| crate::vfs::copy(&src, &to).map(|_| ())) { self.warnings.push(format!("{}: {e}", p.display())); } }
         }

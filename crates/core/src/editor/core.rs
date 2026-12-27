@@ -485,7 +485,12 @@ pub(super) struct Snapshot {
     bytes: usize,
     /// The `generation` the document was `doc` at, when known: `copy` starts from it.
     generation: Option<u64>,
+    /// The step after it changed how the page's file is written (`Core::relined`): its text before and after.
+    spelled: Option<Spelled>,
 }
+
+/// A page's file before a lint and after it.
+pub(crate) type Spelled = std::sync::Arc<(String, String)>;
 
 /// A step of the history to change in place: no longer the document as it was at its generation.
 fn unshared(s: &mut std::sync::Arc<Snapshot>) -> &mut Snapshot {
@@ -801,6 +806,8 @@ pub struct Core {
     /// A Markdown file: shortcuts for what only DocxXML keeps (heading
     /// auto-numbering) leave the typed text as it is.
     pub markdown: bool,
+    /// Shown without its title (a day under another's note): the caret has none to go to.
+    pub untitled: bool,
     /// 设置 › 编辑's typing options the view keeps here (`Typing`).
     pub typing: Typing,
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
@@ -822,6 +829,8 @@ pub struct Core {
     /// `doc` is one section or list item of a page, and nothing else of it can be reached (`editor::scope`).
     pub(super) within: Option<Box<super::scope::Within>>,
     pub(super) shared: super::scope::Shared,
+    /// The text the page's next save is to write its lines as (`take_respell`).
+    respell: Option<(Spelled, bool)>,
 }
 
 /// Typing's trail: from generation `.0` to `.1`, nothing changed but the text of these blocks
@@ -917,6 +926,7 @@ impl Core {
             notice: None,
             backspace_to_title: false,
             markdown: false,
+            untitled: false,
             typing: Typing::default(),
             typed_in_equation: None,
             group: EditGroup(None),
@@ -926,6 +936,7 @@ impl Core {
             scope: None,
             within: None,
             shared: Default::default(),
+            respell: None,
         }
     }
 
@@ -1025,7 +1036,7 @@ impl Core {
     pub fn units(&self) -> Vec<Unit> {
         let mut us = units(&self.doc);
         // (a section of a page has no title to go to)
-        if self.within.is_some() { us.remove(0); }
+        if self.within.is_some() || self.untitled && us.len() > 1 { us.remove(0); }
         us
     }
 
@@ -1065,7 +1076,7 @@ impl Core {
         let mut w = 2;
         loop {
             let (a, b) = (k.saturating_sub(w), (k + w + 1).min(n));
-            let mut out = if a == 0 && self.within.is_none() { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
+            let mut out = if a == 0 && self.within.is_none() && !self.untitled { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
             units_walk(&blocks[a..k], None, &mut out, folded_over(&blocks[..a]));
             let before = out.len();
             out.extend_from_slice(&here);
@@ -1357,7 +1368,7 @@ impl Core {
             let (mut doc, bytes) = Kept::of(&self.doc, self.undo.back().map(|s| &s.doc), known.as_ref().map(|d| &d.0).or(typed.as_ref()));
             doc.extra.clone_from(&self.extra);
             let bytes = bytes + std::mem::size_of_val(doc.extra.as_slice());
-            self.push_undo(Snapshot { doc, sel: self.sel, bytes, generation: Some(self.generation - 1) });
+            self.push_undo(Snapshot { doc, sel: self.sel, bytes, generation: Some(self.generation - 1), spelled: None });
         }
         if self.group.0.is_some() { self.group.0 = Some(true); }
         self.last_edit = Some((kind, now, block));
@@ -1512,6 +1523,32 @@ impl Core {
         self.last_edit = None; self.generation += 1;
     }
 
+    /// The page as a lint leaves it, one step to undo: `next`, its blocks but for the empty lines gone and a heading come
+    /// (`lint::follow`), and its file's text, `was` before and `now` after. The caret stays where it is; on a line that went, it goes to the next.
+    pub fn relined(&mut self, next: Vec<Block>, was: String, now: String) {
+        // (a step of its own, also amid one of Vim's)
+        let group = self.group.0.take();
+        self.last_edit = None;
+        let order: Vec<BlockId> = self.doc.blocks.iter().map(|b| b.id).collect();
+        self.checkpoint(EditKind::Other);
+        let spelled = std::sync::Arc::new((was, now));
+        if let Some(s) = self.undo.back_mut() { std::sync::Arc::make_mut(s).spelled = Some(spelled.clone()); }
+        let kept: HashSet<BlockId> = next.iter().map(|b| b.id).collect();
+        let there = |p: Pos| match order.iter().position(|id| *id == p.block).filter(|_| !kept.contains(&p.block)) {
+            Some(k) => order[k..].iter().chain(order[..k].iter().rev()).find(|id| kept.contains(id)).map_or(p, |id| Pos::new(*id, 0)),
+            None => p,
+        };
+        self.sel = Selection { anchor: there(self.sel.anchor), head: there(self.sel.head) };
+        self.doc.blocks = next;
+        self.fix_selection();
+        self.respell = Some((spelled, true));
+        self.last_edit = None;
+        self.group.0 = group.map(|_| false);
+    }
+
+    /// The text to write the page's lines as, once after a lint, or after one was undone or redone.
+    pub fn take_respell(&mut self) -> Option<String> { self.respell.take().map(|(s, after)| if after { s.1.clone() } else { s.0.clone() }) }
+
     pub fn undo(&mut self) -> bool { if self.within.is_some() { self.step_within(false) } else { self.undo_here() } }
 
     pub(super) fn undo_here(&mut self) -> bool {
@@ -1524,7 +1561,8 @@ impl Core {
         kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
         let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
-        self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, sel: self.sel, bytes, generation: None }));
+        self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, sel: self.sel, bytes, generation: None, spelled: s.spelled.clone() }));
+        if let Some(x) = &s.spelled { self.respell = Some((x.clone(), false)); }
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -1546,7 +1584,8 @@ impl Core {
         kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
         let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
-        self.push_undo(Snapshot { doc: kept, sel: self.sel, bytes, generation: None });
+        self.push_undo(Snapshot { doc: kept, sel: self.sel, bytes, generation: None, spelled: s.spelled.clone() });
+        if let Some(x) = &s.spelled { self.respell = Some((x.clone(), true)); }
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -1578,7 +1617,7 @@ impl Core {
         let us = std::cell::OnceCell::new();
         let us = || us.get_or_init(|| self.units());
         let fix = |core: &Core, p: Pos| -> Pos {
-            match core.text_of(p.block).filter(|_| p.block != TITLE || core.within.is_none()) {
+            match core.text_of(p.block).filter(|_| p.block != TITLE || core.within.is_none() && !(core.untitled && us().iter().any(|u| u.id != TITLE))) {
                 Some(t) => {
                     let mut o = p.offset.min(t.len());
                     while !t.text.is_char_boundary(o) {
@@ -6418,7 +6457,7 @@ mod tests {
         assert_eq!(c.undo.len(), UNDO_STEPS);
         // Huge steps: memory wins, down to the minimum.
         for _ in 0..UNDO_MIN_STEPS + 5 {
-            c.push_undo(Snapshot { doc: Kept::default(), sel: c.sel, bytes: UNDO_BYTES / 4, generation: None });
+            c.push_undo(Snapshot { doc: Kept::default(), sel: c.sel, bytes: UNDO_BYTES / 4, generation: None, spelled: None });
         }
         assert_eq!(c.undo.len(), UNDO_MIN_STEPS);
         assert!(c.undo());
@@ -7730,5 +7769,44 @@ mod tests {
         // editor.
         assert_eq!(next_word("中文标题", 0), 3);
         assert_eq!(prev_word("中文标题", 12), 9);
+    }
+}
+
+#[cfg(test)]
+mod relined_tests {
+    use super::*;
+
+    /// A lint is one step: undone, the page and its file's text are as before; the caret stays on its character.
+    #[test]
+    fn a_lint_is_one_step() {
+        let texts = |c: &Core| c.doc.blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>();
+        let mut c = Core::new(Document { blocks: ["one", "", "", "two"].map(Block::text).to_vec(), ..Default::default() });
+        let two = c.doc.blocks[3].id;
+        c.sel = Selection::caret(Pos::new(two, 1));
+        c.insert_text("x");
+        let was = c.doc.clone();
+        let mut next = c.doc.blocks.clone();
+        next.remove(2);
+        next.insert(0, Block::text("Name"));
+        c.relined(next, "before".into(), "after".into());
+        assert_eq!((c.sel, c.take_respell().as_deref(), c.take_respell()), (Selection::caret(Pos::new(two, 2)), Some("after"), None));
+        c.insert_text("y");
+        assert_eq!(texts(&c), ["Name", "one", "", "txywo"]);
+        c.undo();
+        assert_eq!(c.take_respell(), None);
+        c.undo();
+        assert_eq!((c.doc == was, c.take_respell().as_deref()), (true, Some("before")));
+        c.redo();
+        assert_eq!((texts(&c), c.take_respell().as_deref()), (vec!["Name".into(), "one".into(), "".into(), "txwo".into()], Some("after")));
+        c.undo();
+        c.undo();
+        assert_eq!(texts(&c), ["one", "", "", "two"]);
+        // On a line that goes, the caret goes to the next.
+        let gone = c.doc.blocks[1].id;
+        c.sel = Selection::caret(Pos::new(gone, 0));
+        let mut next = c.doc.blocks.clone();
+        next.drain(1..3);
+        c.relined(next, String::new(), String::new());
+        assert_eq!(c.sel, Selection::caret(Pos::new(two, 0)));
     }
 }

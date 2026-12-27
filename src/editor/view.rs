@@ -5,6 +5,7 @@
 #[path = "multi.rs"]
 mod multi;
 
+use super::attach::Given;
 use super::core::{self, Core, Pos, Selection, TITLE};
 use super::keymap as k;
 use super::menus::{self, SlashKind};
@@ -196,6 +197,24 @@ pub(super) struct Marquee {
     pub at: Point<Pixels>,
 }
 
+/// A page with no file yet: a day's note, before anything is written in it.
+#[derive(Clone)]
+pub struct Draft {
+    pub day: fdl_core::vault::Day,
+    /// The file it becomes, and the top-level folder that is in.
+    pub path: std::path::PathBuf,
+    pub top: String,
+    /// The page as it was offered.
+    pub was: crate::model::Document,
+}
+impl Draft {
+    /// Whether `doc` is still what was offered (what is folded says nothing).
+    pub fn same(&self, doc: &crate::model::Document) -> bool {
+        let plain = |d: &crate::model::Document| { let mut b = d.blocks.clone(); b.iter_mut().for_each(|b| b.folded = false); b };
+        self.was.title == doc.title && self.was.icon == doc.icon && self.was.cover == doc.cover && plain(&self.was) == plain(doc)
+    }
+}
+
 pub struct Editor {
     pub core: Core,
     pub focus: FocusHandle,
@@ -217,6 +236,8 @@ pub struct Editor {
     pub(super) items_key: Option<u64>,
     /// How many of `items`, the last ones, are `topic`'s.
     pub(super) items_topic: usize,
+    /// And so many after them are the older daily notes' (days.rs).
+    pub(super) items_days: usize,
     /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
     /// listed at: typing then hashes only the rows it typed in (`sync_items`).
     pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
@@ -433,6 +454,16 @@ pub struct Editor {
     pub(super) held: Option<super::linked::Held>,
     /// Read-only because its section is not to be found in its page (`follow_lost`).
     lost: bool,
+    /// The older daily notes under today's (days.rs), and the page that was asked for.
+    pub(super) days: Option<Box<super::days::Days>>,
+    pub(super) days_for: Option<String>,
+    /// Files put in this page, when it is a vault's (attach.rs).
+    pub(super) attach: super::attach::AttachUi,
+    pub(super) lint: super::lint::LintUi,
+    /// A page not on disk yet (`Workspace::make_draft`).
+    pub draft: Option<Draft>,
+    /// Its vault shows no name above a note's text (`VaultProfile::inline_title`).
+    pub title_off: bool,
     /// What is sent to this page, under its text: a page of an Obsidian vault only (topic.rs).
     pub(super) topic: Option<Box<super::topic::Pane>>,
     /// The library `topic` was last asked for (`sync_topic`).
@@ -721,6 +752,7 @@ impl Editor {
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
             items_topic: 0,
+            items_days: 0,
             item_keys: vec![],
             items_key: None,
             items_base: (None, vec![]),
@@ -867,6 +899,12 @@ impl Editor {
             flow: None,
             held: None,
             lost: false,
+            days: None,
+            days_for: None,
+            attach: Default::default(),
+            lint: Default::default(),
+            draft: None,
+            title_off: false,
             topic: None,
             topic_seen: None,
             attached: vec![],
@@ -971,6 +1009,14 @@ impl Editor {
 
     fn blinks(&self, window: &Window) -> bool { window.is_window_active() && self.focus.is_focused(window) }
 
+    /// The caret after the last word of the page.
+    pub fn caret_to_end(&mut self) {
+        let Some(last) = self.core.units().last().map(|u| u.id) else { return };
+        let end = self.core.text_of(last).map_or(0, |t| t.text.len());
+        self.core.sel = Selection::caret(Pos::new(last, end));
+        self.core.fix_selection();
+    }
+
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.
     pub fn receive_markdown(&mut self, next: &Core, cx: &mut Context<Self>) {
@@ -1042,7 +1088,9 @@ impl Editor {
         let sel = self.core.sel;
         let generation = self.core.generation;
         let board_at = self.open_board_at();
+        let untitled = self.core.untitled;
         self.core = core.clone();
+        self.core.untitled = untitled;
         self.core.extra.clear();
         self.core.sel = sel;
         self.core.block_sel = None;
@@ -1112,6 +1160,7 @@ impl Editor {
         let reveal = intent == ScrollIntent::RevealCaret;
         // (a section on a topic page: what would have reached out of it was taken back)
         self.core.settle();
+        self.sync_spelling(cx);
         if self.core.take_refused() { cx.emit(EditorEvent::Refused); }
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
@@ -1279,7 +1328,7 @@ impl Editor {
         let (grid, with_text) = (self.slash_grid(), self.slash_grid_text());
         let ranked: Vec<usize> =
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
-                .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
+                .filter(|i| self.takes_kind(menus::SLASH_ITEMS[*i].kind))
                 .collect();
         let mut groups: Vec<usize> = vec![];
         for i in &ranked {
@@ -1293,6 +1342,9 @@ impl Editor {
             .flat_map(|g| ranked.iter().copied().filter(move |i| menus::SLASH_ITEMS[*i].group == *g))
             .collect()
     }
+
+    /// Whether the insert menus have `kind` here: in a Markdown file what it can hold, files too in a vault's.
+    fn takes_kind(&self, kind: SlashKind) -> bool { !self.markdown || menus::markdown_ok(kind) || kind == SlashKind::File && self.in_vault() }
 
     /// The insert menus tiled (编辑 › 插入菜单样式 › 平铺): the "/" menu with nothing typed after
     /// "/", or the "+" panel (the "+" left of a block, 在下方添加), when the pane had room for three
@@ -1318,7 +1370,7 @@ impl Editor {
         menus::TILES.iter()
             .map(|g| (g.title, g.kinds.iter().copied()
                 .filter(|k| *k != SlashKind::Text || with_text)
-                .filter(|k| !self.markdown || menus::markdown_ok(*k))
+                .filter(|k| self.takes_kind(*k))
                 .map(menus::item_of).collect::<Vec<_>>()))
             .filter(|(_, g)| !g.is_empty())
             .collect()
@@ -1555,7 +1607,7 @@ impl Editor {
     ) {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
-        if self.markdown && !menus::markdown_ok(kind) { return; }
+        if !self.takes_kind(kind) { return; }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -1720,6 +1772,7 @@ impl Editor {
 
     /// Picked pictures: one alone after the caret's block; several as a small gallery (#603), one undo step.
     fn insert_image_files(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.attachments(cx) { return self.attach(to, paths.iter().cloned().map(Given::File).collect(), None, window, cx) }
         if paths.len() < 2 {
             for p in paths { self.insert_image_file(p, window, cx) }
             return;
@@ -3063,9 +3116,15 @@ impl Editor {
         } else if let Some(mut b) = internal {
             // what another page keeps beside it comes with copies of its own (store/doc_assets.rs)
             self.adopt_pasted_files(&mut b, cx);
+            if self.in_vault() { crate::markdown::wiki_file_embeds(&mut b); }
             self.core.paste_blocks(b);
         } else if let Some(svg) = text.as_deref().filter(|t| rich_target && super::image::is_svg_text(t)) {
             // SVG code (ChatGPT's 复制 on an SVG block): the picture it draws (#648); ⌘⇧V keeps the code.
+            if let Some(to) = self.attachments(cx) {
+                if over_blocks { self.core.end_group(); }
+                self.slash = None;
+                return match crate::pictures::svg_to_png(svg.trim().as_bytes()) { Ok(png) => self.attach(to, vec![Given::Picture(png, "png")], None, window, cx), Err(msg) => self.toast(msg, cx) }
+            }
             match super::image::image_block_from(&dir, svg.trim().as_bytes(), "svg") {
                 Ok(mut b) => { self.size_new_image(&mut b); self.core.paste_blocks(vec![b, Block::text("")]) }
                 Err(msg) => self.toast(msg, cx),
@@ -3083,6 +3142,13 @@ impl Editor {
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
         } else if let Some(images) = image.filter(|_| rich_target && !originals) {
+            if let Some(to) = self.attachments(cx) {
+                let mut given = vec![];
+                for img in images { match super::image::clipboard_image_data(img) { Ok((bytes, ext)) => given.push(Given::Picture(bytes.into_owned(), ext)), Err(msg) => self.toast(msg, cx) } }
+                if over_blocks { self.core.end_group(); }
+                self.slash = None;
+                return self.attach(to, given, None, window, cx)
+            }
             let mut blocks = Vec::new();
             for img in images {
                 match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&dir, &bytes, ext)) {
@@ -3113,6 +3179,11 @@ impl Editor {
                 }).filter(|paths| !paths.is_empty())
             };
             if let Some(files) = files {
+                if let Some(to) = self.attachments(cx) {
+                    if over_blocks { self.core.end_group(); }
+                    self.slash = None;
+                    return self.attach(to, files.into_iter().map(Given::File).collect(), None, window, cx)
+                }
                 let mut blocks = Vec::new();
                 for file in files {
                     match super::image::image_block_from_file_in(&dir, &file) {
@@ -3175,6 +3246,7 @@ impl Editor {
         }
         self.core.break_coalescing();
         cx.emit(EditorEvent::Save);
+        self.lint_edited(window, cx);
     }
 
     fn on_add_comment(&mut self, _: &k::AddComment, window: &mut Window, cx: &mut Context<Self>) {
@@ -3421,6 +3493,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_copy))
             .on_action(guard(cx, Self::on_copy_markdown))
             .on_action(guard(cx, Self::on_space_cjk))
+            .on_action(guard(cx, |e, _: &k::LintNote, w, cx| e.lint_note(w, cx)))
             .on_action(guard(cx, |e, _: &k::FormatJson, w, cx| e.format_json(JsonFormat::Pretty, w, cx)))
             .on_action(guard(cx, |e, _: &k::CompactJson, w, cx| e.format_json(JsonFormat::Compact, w, cx)))
             .on_action(guard(cx, Self::on_cut))
@@ -3598,6 +3671,8 @@ impl Editor {
             self.link_press(pos);
         } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
             self.tag_press(tag);
+        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some(name) = self.file_under(ev.position) {
+            self.file_press(&name);
         }
         self.core.clear_block_sel();
         self.goal_x = None;
@@ -4503,7 +4578,7 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
     f: F,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |e, a: &A, w, cx| {
-        if e.cd.dialog.is_none() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+        if e.cd.dialog.is_none() && !e.lint_asks() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
             e.restore_multi_ime();
             f(e, a, w, cx)
         } else {

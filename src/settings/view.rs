@@ -847,6 +847,7 @@ impl SettingsView {
                 }, cx)
             }).into_any_element()]
         };
+        let vault = self.store.top_dirs().iter().any(|d| fdl_core::library_paths::vault_of(d).is_some());
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
             // who you are here, signed in or not: comments go by it
@@ -854,9 +855,12 @@ impl SettingsView {
             // On the web a visit always opens on its folder's page and has no files opened alone.
             .child(group("group-general", Some(tr("基本", "Basics")), [
                 Some(row(tr("界面语言", "Interface language"), None, self.lang_select(p.lang(), cx)).into_any_element()),
-                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.")),
+                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(if vault { tr("上次阅读的文档，或文档文件夹。Obsidian 仓库设为打开日记时，打开今天的日记。", "The document read last, or the documents folder. An Obsidian vault set to open its daily note opens today’s.") } else { tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.") }),
                     segmented("pref-start", &[tr("上次文档", "Last document"), tr("文档文件夹", "Documents folder")], p.start_folder as usize,
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element()),
+                // (only a vault has daily notes)
+                vault.then(|| row(tr("在今天的日记下面接着显示更早的日记", "Show earlier days under today’s note"), desc(tr("Obsidian 仓库的日记连成一页往下看，点哪一天就在哪一天里写。", "An Obsidian vault’s daily notes read on in one page; click a day to write in it.")),
+                    switch("pref-day-stream", p.day_stream).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.day_stream = !p.day_stream, cx)))).into_any_element()),
                 Some(row(tr("点击文件夹名时展开", "Clicking a folder's name unfolds it"), desc(tr("关闭后，点文件夹名只打开文件夹页，点左侧箭头才展开或收起。", "Off, the name only opens the folder's page; its arrow unfolds and folds it.")),
                     switch("pref-folder-name-unfolds", p.folder_name_unfolds).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.folder_name_unfolds = !p.folder_name_unfolds, cx)))).into_any_element()),
                 (!cfg!(mobile)).then(|| row(tr("总是在新标签页打开文档", "Always open documents in a new tab"), desc(tr("从侧栏、链接或搜索打开的文档开在新标签页，不替换当前标签页。", "Documents opened from the sidebar, links or search come up in a new tab instead of replacing the current one.")),
@@ -914,6 +918,20 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// 整理: only where a vault is open. The rules are the vault's Linter's, each to be left out here.
+    fn lint_group(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = crate::prefs::prefs();
+        let vault = self.store.top_dirs().iter().find_map(|d| fdl_core::library_paths::vault_of(d))?;
+        let mut rows = vec![row(tr("按 Ctrl+S 时整理改过的地方", "Lint what was edited on Ctrl+S").replace("Ctrl+S", crate::shortcuts::hint("editor::Save", "⌘S")),
+            desc(tr("只动打开后改过的段落和它们旁边的空行，按仓库里 Linter 插件的规则；自动保存从不整理。整篇笔记用「整理这篇笔记」，先看改动。", "Only blocks edited since the note was opened, and the blank lines beside them, by the rules of the vault’s Linter plugin. Autosave never lints. For a whole note, Lint This Note shows the changes first.")),
+            switch("pref-lint", p.lint_on_save).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.lint_on_save = !p.lint_on_save, cx)))).into_any_element()];
+        for r in fdl_core::lint::Rules::of(&vault).on() {
+            let on = !p.lint_off.iter().any(|o| o == r.id());
+            rows.push(row(crate::editor::lint::rule_name(r), None, switch(r.id(), on).on_click(cx.listener(move |w, _, _, cx| w.set_pref(|p| if on { p.lint_off.push(r.id().into()) } else { p.lint_off.retain(|o| o != r.id()) }, cx)))).into_any_element());
+        }
+        Some(group("group-lint", Some(tr("整理（Obsidian 仓库）", "Lint (Obsidian vault)")), rows))
+    }
+
     /// 编辑: how typing behaves, what ⌘N makes, quick notes and the snapshots kept (split off 通用,
     /// 2026-12-04).
     fn editing_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -963,6 +981,7 @@ impl SettingsView {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
+            .children(self.lint_group(cx))
             .child(group("group-code", Some(tr("代码块", "Code blocks")), vec![
                 // @zhijunio on X, 2026-12-12.
                 row(tr("代码块自动换行", "Wrap code blocks"), desc(tr("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "New and pasted code blocks show long lines wrapped, as do those in Markdown files. Each block can still change it from its menu.")),

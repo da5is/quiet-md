@@ -6,9 +6,10 @@ use crate::model::*;
 use std::path::{Path, PathBuf};
 use crate::paths::{file_url, found_source, percent_decode};
 
+pub mod marks;
 mod near;
 mod narrow;
-pub use narrow::{lines_at, lines_changed, lines_of_all, only_within, write_narrow};
+pub use narrow::{lines_at, lines_changed, lines_of_all, only_within, write_edited, write_narrow};
 pub use near::{NEAR_BYTES, Near, Since};
 #[cfg(test)]
 pub(crate) use near::PARTS_WRITTEN;
@@ -273,7 +274,7 @@ struct Piece {
     nest: Option<Box<(String, Vec<Piece>)>>,
     /// An HTML block written as it is (`Code { raw }`).
     html: bool,
-    /// A picture.
+    /// A picture, or `![[…]]` alone: an item's own content when it is first in it.
     picture: bool,
 }
 
@@ -383,7 +384,8 @@ impl Writer<'_> {
             // (only as it was written: not after a space first became `&#32;`)
             let nest = nest.filter(|(head, kids)| s.strip_prefix(head.as_str()).and_then(|r| r.strip_prefix('\n')) == Some(indent(&joined_raw(kids), "    ").as_str())).map(Box::new);
             let html = matches!(b.kind, BlockKind::Code { raw: true, .. }) && crate::paste::reads_as_html_block(&b.text.text);
-            out.push(Piece { at, sep, text: s, para: b.children.is_empty() && (b.kind == BlockKind::Text || b.file_embed().is_some()), list, nest, html, picture: matches!(b.kind, BlockKind::Image { .. }) });
+            let picture = matches!(b.kind, BlockKind::Image { .. }) || b.children.is_empty() && self.opts.file && crate::paste::lone_embed(&s);
+            out.push(Piece { at, sep, text: s, para: b.children.is_empty() && (b.kind == BlockKind::Text || b.file_embed().is_some()), list, nest, html, picture });
             prev_list = list;
         }
         out
@@ -1109,10 +1111,11 @@ pub fn heading_anchors(doc: &Document) -> Vec<(BlockId, String, String)> {
 }
 
 /// The heading `#anchor` (percent-encoded or not, `#` or not) points at: its
-/// slug, else its text as typed, letter case aside.
+/// slug, else its text as typed, letter case aside. `#^id`: the block of that id.
 pub fn find_heading(doc: &Document, anchor: &str) -> Option<BlockId> {
     let key = percent_decode(anchor.trim_start_matches('#')).trim().to_lowercase();
     if key.is_empty() { return None; }
+    if key.starts_with('^') { return marks::block_of_id(doc, &key) }
     let all = heading_anchors(doc);
     all.iter().find(|h| h.2 == key)
         .or_else(|| all.iter().find(|h| { let t = h.1.to_lowercase(); t == key || t.replace(' ', "-") == key }))
@@ -1361,12 +1364,11 @@ pub fn retarget_wiki(blocks: &mut [Block], to: &mut dyn FnMut(&str) -> Option<St
 }
 
 /// A `quiet-wiki:` link (`[[page#heading|alias]]` as read) split into the
-/// page and the heading: the last of nested `#a#b`, none for a `#^block`.
+/// page and the heading: the last of nested `#a#b`; a `#^block`'s id with its `^`.
 pub fn wiki_parts(raw: &str) -> (&str, &str) {
     let target = raw.split('|').next().unwrap_or(raw);
     let (name, anchor) = target.split_once('#').unwrap_or((target, ""));
-    let heading = anchor.rsplit('#').next().unwrap_or("").trim();
-    (name.trim(), if heading.starts_with('^') { "" } else { heading })
+    (name.trim(), anchor.rsplit('#').next().unwrap_or("").trim())
 }
 
 /// The vault `[[page]]` links in the file `from` are looked up in: the nearest
@@ -1953,7 +1955,9 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
     // Each item's marker, line by line where the lines pair up: `*` or `+`,
     // the number and `)` of `1)`, `[X]`.
     let (new_lines, was_lines): (Vec<&str>, Vec<&str>) = (out.lines().collect(), was.lines().collect());
-    if new_lines.len() == was_lines.len() {
+    if !new_lines.is_empty() && !was_lines.is_empty() {
+        // (more under an item, or less: its own line pairs up still)
+        let pairs = if new_lines.len() == was_lines.len() { new_lines.len() } else { 1 };
         let marker = |l: &str| -> Option<(usize, usize)> {
             let t = l.trim_start();
             let at = l.len() - t.len();
@@ -1961,7 +1965,7 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
             let len = if t.starts_with(['-', '*', '+']) { 1 } else if (1..=9).contains(&n) && t[n..].starts_with(['.', ')']) { n + 1 } else { return None };
             t[len..].starts_with([' ', '\t']).then_some((at, len))
         };
-        let next = new_lines.iter().zip(&was_lines).map(|(l, w)| match (marker(l), marker(w)) {
+        let next = new_lines.iter().enumerate().map(|(i, l)| (l, was_lines.get(i).filter(|_| i < pairs).unwrap_or(&""))).map(|(l, w)| match (marker(l), marker(w)) {
             (Some((a, n)), Some((b, m))) => {
                 let mut line = format!("{}{}{}", &l[..a], &w[b..b + m], &l[a + n..]);
                 let box_at = a + m + 1;
@@ -2001,14 +2005,45 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
         let label = first.trim_start_matches('`');
         let was_label = was_first.trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
         let mut next = out.clone();
-        if !label.is_empty() && label != was_label && crate::lang::from_token(label) == crate::lang::from_token(was_label) {
-            next = next.replacen(first, &format!("{}{was_label}", &first[..first.len() - label.len()]), 1);
+        // (with what the file says after it, `js title="x"`; and `text`, which is written as no language)
+        let info = was_first.trim_start_matches(['`', '~']).trim();
+        if !was_label.is_empty() && label != info && crate::lang::from_token(label) == crate::lang::from_token(was_label) {
+            next = next.replacen(first, &format!("{}{info}", &first[..first.len() - label.len()]), 1);
         }
         if was_first.starts_with("~~~") && !out.contains("~~~") && next.ends_with("```") {
             let ticks = first.len() - label.len();
             next = format!("{}{}{}", "~".repeat(ticks), &next[ticks..next.len() - ticks], "~".repeat(ticks));
         }
         try_it(&mut out, next);
+    }
+    // `_words_` and `__words__`, where the file has those words so.
+    if was.contains('_') && out.contains('*') {
+        let of = |s: &str| crate::paste::marks::marks(s).emphasis.into_iter().map(|m| (m, s[m.open + m.n..m.close].to_string())).collect::<Vec<_>>();
+        let before: Vec<_> = of(was).into_iter().filter(|(m, _)| m.ch == b'_').collect();
+        if !before.is_empty() {
+            for (m, words) in of(&out) {
+                if m.ch != b'*' || !before.iter().any(|(b, w)| b.n == m.n && *w == words) { continue }
+                let mut next = out.clone();
+                let marks = "_".repeat(m.n);
+                next.replace_range(m.open..m.open + m.n, &marks);
+                next.replace_range(m.close..m.close + m.n, &marks);
+                try_it(&mut out, next);
+            }
+        }
+    }
+    // An address in `<>`, where the file has one so.
+    if was.contains("<http") {
+        let read = |s: &str| crate::paste::marks::marks(s).addresses.into_iter().map(|a| (s[a.at.clone()].to_string(), a)).collect::<Vec<_>>();
+        let before = read(was);
+        let nth = |all: &[(String, crate::paste::marks::Address)], i: usize| all[..i].iter().filter(|(u, _)| *u == all[i].0).count();
+        let now = read(&out);
+        for i in (0..now.len()).rev() {
+            let (url, a) = &now[i];
+            if a.angle || !before.iter().enumerate().any(|(k, (u, b))| u == url && b.angle && nth(&before, k) == nth(&now, i)) { continue }
+            let next = format!("{}<{url}>{}", &out[..a.at.start], &out[a.at.end..]);
+            try_it(&mut out, next);
+        }
+        for (url, _) in before.iter().filter(|(_, a)| a.angle) { let next = out.replacen(&format!("[{url}]({url})"), &format!("<{url}>"), 1); if next != out { try_it(&mut out, next); } }
     }
     // Reference links as the file wrote them (`[text][label]`), not as `[text](url)` (#598).
     if let Some(refs) = opts.refs {
@@ -2089,7 +2124,7 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
 /// For each new piece, the old one it is (longest common subsequence of
 /// equal texts). The unchanged start and end are matched first, so a
 /// typical edit leaves a small middle; a huge middle is left unmatched.
-fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+pub(crate) fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     let mut out = vec![None; new.len()];
     let mut a = 0;
     while a < old.len() && a < new.len() && old[a] == new[a] { out[a] = Some(a); a += 1; }
@@ -2366,6 +2401,8 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
         // A `!` just before a link would make it a picture (`![…](…)`, `![[…]]`).
         let bang = |out: &mut String| if out.ends_with('!') && out.bytes().rev().skip(1).take_while(|&c| c == b'\\').count() % 2 == 0 { out.insert(out.len() - 1, '\\') };
         if let Some(raw) = m.link.as_deref().and_then(|l| l.strip_prefix("quiet-wiki:")) {
+            // (an address before it would run on into its `[[`)
+            let _ = run_on(&mut out, from, "[[");
             bang(&mut out);
             let (target, label) = raw.split_once('|').unwrap_or((raw, raw));
             if s == label { out.push_str(&format!("[[{raw}]]")); }
@@ -4326,7 +4363,7 @@ mod tests {
         assert_eq!(wiki_parts("Page|alias"), ("Page", ""));
         assert_eq!(wiki_parts("Page#Heading|alias"), ("Page", "Heading"));
         assert_eq!(wiki_parts("Page#Outer#Inner"), ("Page", "Inner"));
-        assert_eq!(wiki_parts("Page#^block1"), ("Page", ""));
+        assert_eq!(wiki_parts("Page#^block1"), ("Page", "^block1"));
         assert_eq!(wiki_parts("#Here"), ("", "Here"));
         assert_eq!(wiki_parts("a/b/Page "), ("a/b/Page", ""));
     }
@@ -4619,6 +4656,23 @@ mod html_blocks {
         }
     }
 
+    /// `<https://…>` shows as the link it is, and an edited line of a file keeps its `<>`.
+    #[test]
+    fn an_edited_line_keeps_its_autolinks() {
+        let md = "See <https://e.com/a> and https://e.com/a, **<https://e.com/b>**.\n\n- <https://e.com/c>\n";
+        let mut d = parse_file(md, "t", None);
+        assert_eq!(d.blocks[0].text.text, "See https://e.com/a and https://e.com/a, https://e.com/b.");
+        d.blocks[0].text.push(" More", Marks::default());
+        d.blocks[1].text.push(" too", Marks::default());
+        let out = write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text;
+        assert_eq!(out, "See <https://e.com/a> and https://e.com/a, **<https://e.com/b>**. More\n\n- <https://e.com/c> too\n");
+        // … and its `_`s.
+        let md = "- _a_ *b* __c d__ ___e___ *f*\n";
+        let mut d = parse_file(md, "t", None);
+        d.blocks[0].text.push(" too", Marks::default());
+        assert_eq!(write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text, "- _a_ *b* __c d__ ___e___ *f* too\n");
+    }
+
     #[test]
     fn a_list_items_sole_image_round_trips() {
         for md in ["- ![湖边](assets/a.jpg)\n- next\n", "1. ![](b.png)\n2. two\n", "- [ ] ![x](d.png)\n    under\n", "- <img src=\"e.png\" width=\"300\">\n"] {
@@ -4626,6 +4680,21 @@ mod html_blocks {
             assert!(matches!(d.blocks[0].children.first().map(|b| &b.kind), Some(BlockKind::Image { .. })), "{md}: {:?}", d.blocks[0]);
             assert_eq!(write_file(&d, "", None), md, "{md}");
         }
+        // One that is only `![[…]]` holds it as its line does, whatever is under it (a page shows by its name, a file as a card).
+        for md in ["- ![[2026-01-05-Plan.docx]]\n- next\n", "- ![[Plan.docx]]\n\t- under\n\t\t- ![[pic.png|300]]\n", "1. ![[Plan.pdf#page=3]]\n2. two\n", "- [ ] ![[Plan.xlsx|The plan]]\n- [x] done\n", "* ![[A page]]\n* b\n", "> - ![[Plan.docx]]\n"] {
+            let mut d = parse_file(md, "t", None);
+            wiki_page_embeds(&mut d.blocks);
+            wiki_file_embeds(&mut d.blocks);
+            let item = if md.starts_with('>') { &d.blocks[0].children[0] } else { &d.blocks[0] };
+            assert!(item.text.is_empty() && matches!(item.children[0].kind, BlockKind::Embed { .. }), "{md}: {item:?}");
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text, md);
+            // (typed under or beside: its own line stays)
+            let last = d.blocks.last_mut().unwrap();
+            last.children.push(Block::text("typed"));
+            let out = write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text;
+            assert!(md.lines().all(|l| out.lines().any(|o| o == l)), "{md}: {out}");
+        }
+        for words in ["- see ![[Plan.docx]]\n", "- ![[A#Part]]\n", "- ![[a]] ![[b]]\n"] { let d = parse_file(words, "t", None); assert!(d.blocks[0].children.is_empty() && !d.blocks[0].text.is_empty(), "{words}"); }
         // Obsidian's `|300` width, kept as the file wrote it.
         let md = "- ![a|300](c.png)\n";
         assert_eq!(write_file_with(&parse_file(md, "t", None), "", &Options { original: Some(md), ..Default::default() }).text, md);

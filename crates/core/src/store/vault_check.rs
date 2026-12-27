@@ -97,5 +97,5 @@ fn writes_back(root: &Path, file: &Path, text: &str, mut doc: Document) -> bool 
         if text.contains("![[") { crate::markdown::wiki_images(&mut doc.blocks, dir, Some(root)); }
     }
     if text.contains("![[") { crate::markdown::wiki_page_embeds(&mut doc.blocks); crate::markdown::wiki_file_embeds(&mut doc.blocks); }
-    markdown_text(&doc, Some(text), &MdWrite { top: root, file, base: None, name: None, copied: None, mentions: None }).0 == text
+    markdown_text_edited(&doc, Some(text), &MdWrite { top: root, file, base: None, name: None, copied: None, mentions: None }).0 == text
 }

@@ -271,6 +271,18 @@ pub fn tag_spans(text: &str) -> Vec<(Range<usize>, &str)> {
     out
 }
 
+/// Where `text` shows a file by its name, `![[file.docx]]` (or a picture's, among words): the range, and the name.
+pub fn file_spans(text: &str) -> Vec<(Range<usize>, &str)> {
+    let mut out = vec![];
+    let mut from = 0;
+    while let Some(i) = text[from..].find("![[").map(|i| from + i) {
+        let Some(end) = text[i..].find("]]").map(|e| i + e) else { break };
+        let name = text[i + 3..end].split(['#', '|']).next().unwrap_or("").trim();
+        if !text[i + 3..end].contains(['[', '\n']) && crate::doc_kind::names_file(name) { out.push((i..end + 2, name)); from = end + 2; } else { from = i + 3; }
+    }
+    out
+}
+
 /// A hex colour written after `#`: 3, 6 or 8 hex digits with a digit among them (`1b1b1b`, `0af`), or one
 /// letter over and over (`fff`, `eeeeee`). A word that happens to be hex (`added`, `facade`) stays a tag.
 fn is_colour(t: &str) -> bool {

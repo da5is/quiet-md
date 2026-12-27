@@ -1261,8 +1261,8 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str(&cm_attr(b));
             s.push_str("/>\n");
         }
-        // a 嵌入 whose mention went (nothing points it anywhere): the paragraph it reads back as
-        BlockKind::Embed { .. } if b.embed_target().is_none() => s.push_str(&format!("<p{al}>{}</p>\n", inline_xml(&b.text))),
+        // a 嵌入 whose mention went (nothing points it anywhere), or a vault's file (its words say which): the paragraph it reads back as
+        BlockKind::Embed { .. } if b.embed_target().is_none() || b.file_embed().is_some() => s.push_str(&format!("<p{al}>{}</p>\n", inline_xml(&b.text))),
         BlockKind::Embed { view, height } => {
             let view = if *view == FileView::Preview { "Preview" } else { "Card" };
             let h = height.map(|h| format!(" height=\"{}\"", fmt_num(h))).unwrap_or_default();

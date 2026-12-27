@@ -37,7 +37,20 @@ pub struct VaultProfile {
     pub open_with: OpenWith,
     /// A note's name shows above its text (`showInlineTitle`, on unless turned off).
     pub inline_title: bool,
+    /// Obsidian's own Outline and Properties panels are on (`core-plugins.json`; both unless turned off there).
+    pub outline: bool,
+    pub properties: bool,
     attach: Attach,
+}
+
+/// Whether the core plugin `id` of the vault is on: said as `{"outline": false}`, by older versions as the list of those that are.
+fn core_plugin(vault: &Path, id: &str) -> bool {
+    let read = crate::vfs::read(vault.join(crate::library_paths::OBSIDIAN).join("core-plugins.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    match read {
+        Some(serde_json::Value::Object(o)) => o.get(id).and_then(|v| v.as_bool()).unwrap_or(true),
+        Some(serde_json::Value::Array(l)) if !l.is_empty() => l.iter().any(|v| v.as_str() == Some(id)),
+        _ => true,
+    }
 }
 
 /// A folder setting as a path in the vault: no `/` at either end, `/` alone its top. None for one leading out of it.
@@ -74,6 +87,8 @@ impl VaultProfile {
                 f => match f.strip_prefix("file:") { Some(p) if !p.is_empty() => OpenWith::Note(p.to_string()), _ => OpenWith::LastFiles },
             },
             inline_title: set("showInlineTitle").and_then(|v| v.as_bool()).unwrap_or(true),
+            outline: core_plugin(vault, "outline"),
+            properties: core_plugin(vault, "properties"),
             attach,
         }
     }
@@ -234,6 +249,18 @@ mod tests {
             assert_eq!(day("dailynotes", "YYYY-MM/YYYY-MM-DD", none), None, "{none}");
         }
         assert_eq!(day("", "GGGG-[W]WW", "2026-W02.md"), None, "a week's note is of no one day");
+    }
+
+    /// Obsidian's Outline and Properties panels, as either form of `core-plugins.json` says; both on when it says nothing.
+    #[test]
+    fn core_plugins_turned_off() {
+        let d = crate::vfs::TestDir::new("quiet-core-plugins");
+        std::fs::create_dir_all(d.join(".obsidian")).unwrap();
+        let of = |t: Option<&str>| { if let Some(t) = t { std::fs::write(d.join(".obsidian/core-plugins.json"), t).unwrap(); } let v = VaultProfile::of(&d); (v.outline, v.properties) };
+        assert_eq!(of(None), (true, true));
+        assert_eq!(of(Some(r#"{"outline": false, "graph": true}"#)), (false, true));
+        assert_eq!(of(Some(r#"["graph", "properties"]"#)), (false, true));
+        assert_eq!(of(Some("not json")), (true, true));
     }
 
     #[test]

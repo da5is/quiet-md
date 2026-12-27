@@ -162,7 +162,7 @@ impl SaveJob {
                     *near = Some(n);
                     return crate::markdown::Export { text, ..Default::default() };
                 }
-                let out = crate::markdown::write_file_with(doc, front, opts);
+                let out = crate::markdown::write_edited(doc, front, opts);
                 // (a byte order mark is put back outside: the text read next is never this one)
                 if out.text.len() >= NEAR_BYTES && out.files.is_empty() && !disk.starts_with('\u{feff}') { *near = Near::of(&out.text, doc); }
                 out
@@ -215,6 +215,8 @@ impl Store {
         let ours = self.written.borrow().get(id) == Some(&true);
         let reads_as = (markdown && !ours).then(|| self.loaded.borrow().get(id).and_then(|l| self.reads_as(id, l))).flatten();
         if markdown && ((!ours && reads_as.is_none()) || self.comment_seen.borrow().get(id).is_some_and(|c| !c.is_empty())) { return None }
+        // (written as a lint spells it: `Store::respell`)
+        if self.spelled(id).is_some() { return None }
         let m = self.index.get(id)?;
         if m.local() || m.read_only_file() || self.ensure_unlocked(id).is_err() { return None }
         // (what another copy changed in the library meanwhile is read once the job is back: `save_done`)
@@ -278,7 +280,7 @@ impl Store {
         self.parsed.remove(id);
         self.note_file(id);
         self.reads_as_gone(id);
-        self.set_loaded(id, xml);
+        self.set_saved(id, xml, true);
         self.written.borrow_mut().insert(id.to_string(), true);
         Ok(Some((m, due)))
     }

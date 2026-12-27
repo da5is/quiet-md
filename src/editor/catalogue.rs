@@ -476,7 +476,7 @@ impl Editor {
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::prefs::prefs();
-        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && !self.cat_entries.is_empty();
+        let shown = !p.hide_outline && !self.outline_off() && !self.focus_mode && !self.embedded && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
         self.layout.mr += column;

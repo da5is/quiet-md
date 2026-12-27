@@ -561,6 +561,7 @@ impl Session {
             "template_save" => self.template_save(a),
             "links" => self.links(a),
             "routes" => self.routes(a),
+            "mentions" => self.mentions(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
             "check" => self.check(),

@@ -260,6 +260,7 @@ impl Store {
     /// `text` is what page `id`'s editor goes on from. A text accepted however little is left of it (`accepted`)
     /// was accepted over what there was then: of any other, the guard asks again.
     pub(super) fn set_loaded(&self, id: &str, text: String) {
+        self.follow_edits(id, &text, false);
         if !self.accepted(id, &text) { self.shrunk_ok.borrow_mut().remove(id); }
         self.loaded.borrow_mut().insert(id.to_string(), text);
     }

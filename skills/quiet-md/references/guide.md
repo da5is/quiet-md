@@ -59,10 +59,12 @@ quiet outline DOC                              headings with refs and section si
 quiet read DOC[#REF] [--section|--no-heading] [--as md|text|xml|json] [--max-chars N]   the body (the title is the document's name); 40000 chars by default, 0: all
 quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
 quiet links DOC                                @mentions out of DOC and into it
+quiet mentions PAGE                            in an Obsidian vault: where notes name PAGE without a link, each line as linking it would make it (reads only)
 quiet routes PAGE                              in an Obsidian vault: the sections and list items links send to PAGE, newest day first; its mentions
 quiet path DOC|FOLDER [--relative]             the file or folder on disk (what Quiet's 复制路径 copies); every command takes it back as DOC
 quiet check                                    unreadable files, broken links, empty pages, unused assets
 quiet vault check [PATH]                       an Obsidian vault read through: conflict copies, ambiguous links, notes that can't be read or kept as they are; exits 1 on a problem, changes nothing
+quiet lint PAGE [--check|--diff|--apply] [--levels]   what an Obsidian vault's Linter would change in one note, as a diff; --apply writes it; the note reads the same after; ask the user first, one page at a time
 
 quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B | --csv TEXT|-]
 quiet mkdir NAME [--in FOLDER]
@@ -376,6 +378,7 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.style(ref, {align, bg, color, highlight})`; `doc.replaceText(find, with, {regex})` → count (0 when nothing matched: a script checks it, the command fails instead); `doc.tidySpacing()` → spaces added
 - `doc.info()`; `doc.props({icon, cover, coverX, coverY, width, reading, refs, outline, infoRow})` → the settings (no argument: just read); `doc.convert("md"|"doc", {force})`
 - `doc.links()` → `{out: [{to, broken, text}], back: [{from, title, text}]}` (out: as edited in this script; back: as on disk)
+- `doc.mentions()` → `{path, name, places: [{source, date, line, text, words, linked, role}], unread}` (where notes of the vault name the page without a link; `linked`: that line with the link, never written)
 - `doc.routes()` → `{routed: [{source, date, role, level, text, under, lines, with, ambiguous}], mentions, embeds, unread}` (a Markdown page of an Obsidian vault; as on disk)
 - `doc.table({at, table, view, where, any, sort, group, fields, stats, as, limit, offset})` → `{fields, schema, views, tables, total, rows: [{_id, field: text}], groups?, stats?, text?}` (every value is a string: `Number(r.评分)` to compare; `where`: `"状态 = 在读"`, `{field, op, value}` or a list; `sort`/`group`: `"F:desc"` or a list; `as: "csv"|"md"` gives `text`)
 - `doc.addRows([{field: value}], {at, table})` → `["r13", …]`; `doc.updateRow(row, {field: value})`; `doc.updateRows([{_id, field: value}])`; `doc.deleteRows(rows)`

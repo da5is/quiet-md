@@ -9,6 +9,9 @@ use crate::model::*;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
+pub(crate) mod marks;
+pub use marks::lone_embed;
+
 pub fn html_to_blocks(html: &str) -> Vec<Block> {
     let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
         return vec![];
@@ -2021,6 +2024,9 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<Lines>>) -> Ve
             // `- ![alt](src)` or `1. ![alt](src)`: an item that is only a picture (how Obsidian writes one) is a
             // bullet holding the image, read as a picture line is (its alt, width, an `<img>`); a paste's stays words.
             let sole = off.file.then(|| image_line(text.trim()).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(text.trim()))).flatten();
+            // `- ![[Plan.docx]]`, how Obsidian attaches a file in a list: the item holds the line, which shows as
+            // the file's card (or the picture, or the page) as one of its own would.
+            let embed = off.file && sole.is_none() && marks::lone_embed(text);
             let mut children = match sole.clone() {
                 Some((alt, src, width, share, side)) => {
                     let caption = (off.alt && !alt.is_empty()).then_some(alt);
@@ -2028,16 +2034,18 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<Lines>>) -> Ve
                     img.align = side.unwrap_or(crate::model::Align::Center);
                     vec![img]
                 }
+                None if embed => vec![Block::text(text.trim())],
                 None => vec![],
             };
+            let sole = sole.is_some() || embed;
             children.extend(lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))));
             let mut inner = spans.is_some().then(Vec::new);
             children.extend(md_blocks(&sub, off, inner.as_mut()));
             if let Some(inner) = inner {
-                kids.extend(sole.is_some().then(|| Lines::at(i, i + 1)).into_iter().chain((i + 1..below).map(|l| Lines::at(l, l + 1))).chain(inner.into_iter().map(|l| l.down(below))));
+                kids.extend(sole.then(|| Lines::at(i, i + 1)).into_iter().chain((i + 1..below).map(|l| Lines::at(l, l + 1))).chain(inner.into_iter().map(|l| l.down(below))));
             }
             // (the picture is the item's content, not words: the item keeps none of its own)
-            let words = if sole.is_some() { "" } else { text.trim() };
+            let words = if sole { "" } else { text.trim() };
             out.push(Block::new(kind, md_inline(words)).with_children(children));
             last_list = true;
             i = j;
@@ -2700,6 +2708,13 @@ pub fn md_inline(s: &str) -> RichText {
         if c == '<' && let Some(t) = ["<br>", "<br/>", "<br />"].into_iter().find(|t| rest.get(..t.len()).is_some_and(|r| r.eq_ignore_ascii_case(t))) {
             plain.push('\n');
             i += t.len();
+            continue;
+        }
+        // `<https://…>` in a file: the address, its `<>` how the file writes it (`markdown::as_written`).
+        if c == '<' && FILE.with(|f| f.get()) && let Some(url) = marks::angle_address(rest) {
+            flush(&mut plain, &mut out);
+            out.push(url, Marks { link: Some(url.to_string()), ..Marks::default() });
+            i += url.len() + 2;
             continue;
         }
         if c == '&' && let Some((ch, n)) = char_ref(rest) {

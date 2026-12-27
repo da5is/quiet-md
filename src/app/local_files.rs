@@ -161,7 +161,7 @@ impl Workspace {
     }
 
     /// A bare name from another library: resolve at click time without rewriting the note.
-    fn open_named_file(&mut self, source: PathBuf, name: String, wiki: bool, anchor: String, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_named_file(&mut self, source: PathBuf, name: String, wiki: bool, own: bool, anchor: String, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
         let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
         let scan = cx.background_spawn(async move {
@@ -183,10 +183,13 @@ impl Workspace {
                     paths.dedup();
                 }
                 match paths.as_slice() {
+                    // an Obsidian vault: the page is made, as Obsidian does (a file that is no page is only missing)
+                    [] if wiki && fdl_core::library_paths::vault_of(&vault).is_some() && !fdl_core::doc_kind::names_file(&name) => w.make_linked_page(&source, &name, how, window, cx),
                     [] => w.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx),
+                    [path] if own => w.open_in_its_app(path, cx),
                     [path] => w.open_local_path(path, &anchor, how, window, cx),
                     _ => {
-                        w.confirm = Some(Confirm::ChooseLink { vault, paths, anchor, how });
+                        w.confirm = Some(Confirm::ChooseLink { vault, paths, anchor, how, own });
                         cx.notify();
                     }
                 }
@@ -208,14 +211,18 @@ impl Workspace {
     pub(crate) fn open_relative_from(&mut self, from: &str, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.store.file_path(from) else { return };
         let bare = |name: &str| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
-        let wiki = url.strip_prefix("quiet-wiki:");
+        // (a file `![[…]]` shows opens in its own app, also one Quiet lists as a page, an `.html`)
+        let file = url.strip_prefix(crate::editor::attach::FILE);
+        let wiki = url.strip_prefix("quiet-wiki:").or(file);
         let (path, anchor) = match wiki {
             // `[[page]]`, looked up across the vault the way Obsidian does.
             Some(raw) => {
                 let (name, anchor) = crate::markdown::wiki_parts(raw);
-                if bare(name) { return self.open_named_file(source, name.into(), true, anchor.into(), how, window, cx) }
+                if bare(name) { return self.open_named_file(source, name.into(), true, file.is_some(), anchor.into(), how, window, cx) }
                 let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
                 let found = crate::markdown::resolve_wiki(name, &source, &vault);
+                if found.is_none() && fdl_core::library_paths::vault_of(&vault).is_some() && !fdl_core::doc_kind::names_file(name) { return self.make_linked_page(&source, name, how, window, cx) }
+                if let Some(p) = found.as_ref().filter(|_| file.is_some()) { return self.open_in_its_app(p, cx) }
                 (found.unwrap_or_default(), anchor.to_string())
             }
             None => {
@@ -224,7 +231,7 @@ impl Workspace {
                 let Some(dir) = source.parent() else { return };
                 let path = if name.is_empty() { source.clone() } else { dir.join(&name) };
                 let anchor = fdl_core::paths::percent_decode(anchor);
-                if bare(&name) && !path.fs_exists() { return self.open_named_file(source, name, false, anchor, how, window, cx) }
+                if bare(&name) && !path.fs_exists() { return self.open_named_file(source, name, false, false, anchor, how, window, cx) }
                 (path, anchor)
             }
         };
@@ -276,6 +283,13 @@ impl Workspace {
                 if let Some(id) = crate::markdown::find_heading(&e.core.doc, anchor) { e.scroll_to_block(id, cx); }
             });
         }
+    }
+
+    /// A file in the app the system has for it; one that would run a program asks first.
+    pub(crate) fn open_in_its_app(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if crate::local_files::runs_program(path) { self.confirm = Some(Confirm::RunFile(path.to_path_buf())); cx.notify(); }
+        else if crate::devtools::scripted() { eprintln!("devtools: open {}", path.display()) }
+        else { cx.open_with_system(path) }
     }
 
     /// Another app's link, allowed: handed to the system; a toast when nothing took it.

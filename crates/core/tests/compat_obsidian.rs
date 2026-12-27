@@ -107,3 +107,46 @@ fn an_edit_to_every_block_changes_only_what_the_matrix_lists() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One block after another typed in, each alone, in both fixture vaults: only that block's own lines differ
+/// from the file as it was (a table's: its row), the lines beside it with no blank one put between.
+#[test]
+fn an_edit_to_each_block_changes_its_own_lines_only() {
+    fn count(bs: &[Block]) -> usize { bs.iter().map(|b| 1 + count(&b.children)).sum() }
+    fn nth<'a>(bs: &'a mut [Block], n: &mut usize) -> Option<&'a mut Block> {
+        for b in bs { if *n == 0 { return Some(b) } *n -= 1; if let Some(f) = nth(&mut b.children, n) { return Some(f) } }
+        None
+    }
+    let mut tried = 0;
+    for (name, from) in [("compat", Path::new(FIXTURE).join("vault")), ("routing", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault-routing"))] {
+        let dir = fdl_core::vfs::TestDir::new(&format!("fdl-compat-each-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy(&from, &dir);
+        let mut s = Store::open_at(dir.to_path_buf()).unwrap();
+        for (id, path) in pages(&mut s) {
+            let was = std::fs::read_to_string(&path).unwrap();
+            let mut doc = s.load_for_edit(&id, false).unwrap();
+            for i in 0..count(&doc.blocks) {
+                let mut edited = doc.clone();
+                let b = nth(&mut edited.blocks, &mut i.clone()).unwrap();
+                let before = b.clone();
+                let mut own = std::mem::take(&mut b.children);
+                if let BlockKind::Table(t) = &mut b.kind { type_everywhere(&mut t.rows[0][0].blocks) } else { type_everywhere(std::slice::from_mut(b)); }
+                b.children.append(&mut own);
+                if *b == before { continue }
+                s.save(&id, &edited).unwrap();
+                let now = std::fs::read_to_string(&path).unwrap();
+                let (a, z): (Vec<&str>, Vec<&str>) = (was.split_inclusive('\n').collect(), now.split_inclusive('\n').collect());
+                let head = a.iter().zip(&z).take_while(|(x, y)| x == y).count();
+                let tail = a[head..].iter().rev().zip(z[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+                assert!(a.len() == z.len() && a.len() - tail - head <= 1, "{} block {i} {:?}:\n-{}\n+{}", path.display(), before.text.text, a[head..a.len() - tail].concat(), z[head..z.len() - tail].concat());
+                tried += 1;
+                std::fs::write(&path, &was).unwrap();
+                s.forget_loaded(&id);
+                doc = s.load_for_edit(&id, false).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(tried > 150, "{tried}");
+}

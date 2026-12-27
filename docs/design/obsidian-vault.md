@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0 to 3 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 to 5 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -287,13 +287,13 @@ A `VaultProfile` reads `.obsidian/app.json` and `daily-notes.json` and never wri
 
 | Obsidian setting | Quiet today | Work |
 |---|---|---|
-| Open today's note, `YYYY-MM/YYYY-MM-DD` | Reopens the last tabs (`app.rs` `open_start`) | Section 6.2 |
-| New notes in `topics/` | Error on unresolved links | Section 6.2 |
-| Attachments folder, shortest links | Partly (`markdown::Attach`) | F7 |
+| Open today's note, `YYYY-MM/YYYY-MM-DD` | Today's note, or its draft | Done, 6.2 |
+| New notes in `topics/` | Unresolved links and Ctrl+N | Done, 6.2 |
+| Attachments folder, shortest links | Every way in | Done, 6.3 |
 | Always update links on rename | Done, `[[…]]` and `![[…]]` | Fixture tests; undo exists |
 | No delete prompt | Done for a single note; it can be undone | None |
-| Inline title hidden | Setting exists | Turn it on in vault mode |
-| Show docx, xlsx, pptx | Not listed; html is | List them; they open in their own app |
+| Inline title hidden | Hidden when `showInlineTitle` is off | Done |
+| Show docx, xlsx, pptx | Not listed; html is | List them; they open in their own app (phase 6: a row of the list is a document everywhere in the code) |
 | Search, tags, file list | Done | Apply the exclusions |
 | Outgoing links | Read from the index (5.1) | Done |
 | Graph, command palette | None | New, phase 6 |
@@ -301,39 +301,111 @@ A `VaultProfile` reads `.obsidian/app.json` and `daily-notes.json` and never wri
 
 ### 6.2 Daily note and new topics
 
-- On launch, open today's note if it exists. Otherwise show a **draft** headed `# YYYY-MM-DD` and create the file on the first edit. Starting the app then never writes to the vault, and cannot race with a note still arriving from OneDrive (decision D3).
-- The file is made with create-new. If it has appeared meanwhile, it is opened and the draft text merged in.
-- The date rolls over at local midnight for new launches and the Today command. An open note never changes under the caret.
-- A click on an unresolved link makes a zero-byte `topics/<name>.md`. Links are never created in bulk.
+**Where a day is.** `DayFormat::path_of` writes the vault's format for a day and is only used when `day_of` reads the same day back. It knows Moment.js's words for years, months, days, weekdays, weeks and quarters, in English, and `[…]`. A format that names no single day, asks for the hour or gives a name Windows can't have has no daily note. The day ends at local midnight; the offset is asked again each hour, on Windows from the system (it was +08:00 there without a `date` program).
 
-**Day stream.** Older daily notes continue below today's in one scroll, so yesterday can be read while writing today:
+**On launch** (`Workspace::start_daily`), when `openBehavior` is `daily`: the tabs come back as they were, with today's note in front, in the tab that has it, in place of a daily note, or in one of its own. A file or link the app was started with is opened after that and wins.
 
-- One day is editable at a time, and its name is always on screen. Scrolling never changes which day that is; a click or a key does.
-- The other days are read-only previews, loaded as they come near. Loading one writes nothing, and days without a file are skipped, never created.
-- Undo and saving stay per day. A setting turns the stream off.
+**The draft.** With no file for the day the page is a draft (`Editor::draft`): the heading `# YYYY-MM-DD` and an empty line, nothing on disk. The header says so. The first change makes the file, and the month's folder, with create-new (`Store::make_page`); from then on it is a page like any other. Folding or moving the caret is no change.
+
+- A file that appears while nothing is written in the draft is opened in its place.
+- One that appears in the moment of the first letter keeps its text; what was typed goes after it, with the heading once (`merge_draft`), and a message says so.
+- One only online counts as there, and is downloaded to be opened. So does one that can't be looked at.
+- If the file can't be made, the text stays in the draft, the header says why, and it is tried again every few seconds. Quitting then asks, as for any page not saved.
+
+**Today** is a row above the folders in the sidebar, with the days before and after at its end; Go › Today's Note, Ctrl+Shift+Y; Alt+PageUp and Alt+PageDown for the day before and after, of those that have a note. A day opened from a day takes its place instead of another tab. An open note never changes under the caret at midnight: the next launch, or Today, has the new day.
+
+**A link to no page** (`Workspace::make_linked_page`, `page_for_link`), clicked in the text or in the Links tab, makes a zero-byte file and opens it, with Undo in the message while it is still empty. One at a time; there is no command for several.
+
+| Link | What it does |
+|---|---|
+| `[[Name]]`, `[[Name#Heading]]` | `<new-note folder>/Name.md`, or beside the page when the vault says so |
+| `[[Folder/Name]]`, `[[../Name]]` | That path from the vault's top, or from the page; the folders are made too |
+| A name some file has in other case | That file is opened |
+| A name Windows can't have, one that starts with a dot, a path out of the vault | Nothing is made; the message says why |
+| `Name-DESKTOP-AB12CD3` with a `Name` there | Nothing is made: it would be taken for a conflict copy and never listed (4.3) |
+| A name several files have | Asks, as before |
+| `[[Plan.docx]]` with no such file | Said to be missing |
+
+Ctrl+N in a vault makes its note in the new-note folder too. "+" on a folder still makes it in that folder.
+
+**Day stream** (`src/editor/days.rs`). The older daily notes are rows of the page's list after its text and its backlinks, newest first; days without a file are left out. It is under today's page and its draft, not under an older day opened by itself, and stays under a page left open past midnight.
+
+- A day near the view is read on another thread (`Store::days_job`) and drawn by a read-only editor at its whole height, as a card is. One only online is not fetched: a button does that. Showing days writes nothing.
+- A press puts the caret in that day: an editor of the note itself (`linked::open_beside`), one document with its tab or window. That is the one day written in. A press or a key in another changes it, scrolling never does.
+- Its name is always on screen: today's in the window's header, an older one's in a line at the page's top, with its backlinks and the way back. The backlinks open in the day's own page.
+- Alt+PageUp and Alt+PageDown go from day to day here; Esc goes back to today's text.
+- Undo and saving are per day. A day is saved 800 ms after the last letter, and at once when the caret leaves. Changes made outside are merged, with the bars in the day.
+- A task's box ticks it in its note without moving the caret.
+- Settings › General turns the stream off.
+
+**Known limits.**
+
+- The first save of an edited paragraph right under a heading puts an empty line between them, as on any page. Only a topic's cards write narrower than that (5.2).
+- The daily note's `template` is not used.
+- A day is drawn whole, so a very long one costs more to scroll past than the same page opened.
+- Files can be dropped on a day, or a card, only once the caret is in it.
 
 ### 6.3 Attachments
 
-- On paste or drop, name the file by `{srcParent}/{noteName}-{srcName}` and put it in `attachments/`. In a daily note that gives `2026-01-05-Plan.docx`.
-- A taken name gets a number. An existing file is never overwritten.
-- The link is `![[name.ext]]`, or includes the path when the name is not unique across both attachment folders.
+Everything put in a Markdown page of a vault goes one way (`src/editor/attach.rs`, `Attachments` in core): pasted, dropped or picked, of any kind.
+
+- The copy goes in `attachmentFolderPath` as `{noteName}-{srcName}`: `2026-01-05-Plan.docx`. A pasted picture has no name and gets the time: `2026-01-05-20260105090700.png`. In a card or a day of the stream the name is that note's.
+- A taken name gets a number, `…-Plan-1.docx`, in any case of letters. Copies are made with create-new, so nothing is written over; one that fails halfway is removed.
+- What Windows or a link can't hold in a name (`: ? # [ ]` and the like) becomes `-`.
+- A file already in the vault is linked where it is.
+- The link is `![[name.ext]]`, with the path when another file has the name, or as `newLinkFormat` and `useMarkdownLinks` say. A page is `[[Name]]`.
+- It goes on a line of its own; under the item when the caret is in a list; as words in a table's cell. Undo takes the link and leaves the file.
+- What still comes in another way (pictures of a pasted web page, those pasted from another page) waits in app data and is copied to the same folder under the same names when the page is saved. No `<note>.assets/` or `.assets/` is made in a vault.
 - `pages/attachments/` is read, never written to or tidied.
+
+**How files show.** A line that is only `![[file.docx]]`, or a list item, task or numbered item that is only that, is a card with the file's kind, name (or alias) and size; a click opens it in its own app, an `.html` too. A picture is a picture. In a list the card is on the item's own line, beside its mark; what is under the item stays under it. Among words, `![[file.docx]]` reads as a link. A file that isn't there is said to be missing; a name several files have says so and asks on the click. Two pictures of one name don't ask: the page's folder, then the attachments folder has it, as before. The words stay in the document as they are, so the page is written back byte for byte.
 
 ### 6.4 Lint
 
-Two of the configured rules contradict the vault's own guardrails:
+What Obsidian's Linter does on a save, kept from doing what this vault's guardrails forbid (decision D2). The rules are a pure function of a note's text (`fdl_core::lint`), so the app, `quiet lint` and the tests use the same.
 
-- `file-name-heading` would add an H1 to every empty topic file.
-- `header-increment` changes heading levels, which changes what a section contains.
+**When.**
 
-Proposed (decision D2):
+| | What it lints | How |
+|---|---|---|
+| Ctrl+S | Lines edited here since the note was opened or last linted, and the blank lines next to them | At once, after the save. The caret stays on its character |
+| Autosave, quitting, leaving a page | Nothing | |
+| "Lint This Note" (the page's ⋯ menu, Edit menu) | The whole note | A preview first: each change with its rule, counts by rule, and headings that skip a level. Cancel or Apply |
+| `quiet lint PAGE` | The whole note | `--diff` (the default) and `--check` write nothing; `--apply` writes. One page at a time; there is no way to lint a folder |
 
-- Lint runs on an explicit save (Ctrl+S), not on the 500 ms autosave, which would move text under the caret.
-- It changes only blocks edited in this session. Linting a whole page is a separate command with a diff.
-- `file-name-heading` applies only to a new note that has content, never to an empty file.
-- `header-increment` reports and offers a previewed fix. It never applies itself.
-- The other enabled rules apply as configured. None may touch front matter, code, comments, URLs' text, block ids, task marks or indentation.
-- A lint is one undo step. A result whose routes differ from before is rejected.
+The library knows which lines are edited: every save here compares the file's text before and after (`Store::follow_edits`). What another program writes moves those lines and adds none.
+
+**What must stay.** The text before and after is read again. The blocks must be the same, but for empty lines, and so must the routes (`sections::routes`); if not, nothing is changed and a message says so. The new H1 of a new note is the one block allowed to come. Never touched: front matter and the blank lines right under it, code, HTML blocks, `%%` and `<!-- -->` comments over any number of lines, equations, link definitions, links and embeds, tags, block ids, task marks, indents, Templater lines (`<% %>`), and what stands between the Linter's own `linter-disable` and `linter-enable` marks. Inline rules pass over a line indented by four spaces or more, which Obsidian takes for code.
+
+**The rules**, by the names the Linter gives them:
+
+| Rule | What it does here |
+|---|---|
+| `file-name-heading` | Only a note made in Quiet since it was started, with words and no H1 (a `===` title counts as one): its name, or for a daily note `YYYY-MM-DD`. Never an empty note, one still called untitled, one in the folder new notes go in, or one something is sent to |
+| `header-increment` | Reported only. "Also put right headings that skip a level" in the preview, and `--levels`, change them. A heading becomes at most one level deeper than the one it is under, so every section keeps what it held; the first one keeps its level, where the Linter would make it an H1 |
+| `heading-blank-lines` | A blank line over and under a top-level heading; only over it when the Linter's "bottom" is off. None is put between front matter and a heading, or before a line that is only a block id |
+| `empty-line-around-code-fences`, `-tables`, `-blockquotes`, `-horizontal-rules` | The same for top-level blocks. Not between words and a `---` right under them (a heading to Obsidian), nor between a table or a quote and words right under it (one of its rows, or part of it) |
+| `consecutive-blank-lines` | One blank line where there were more; not over a line that is only a block id |
+| `unordered-list-style` | The mark the note uses most, or the one configured. A list of which only part may change keeps its own mark, as a second mark would make it two lists. Two lists that only their marks and a blank line tell apart stay as they are |
+| `ordered-list-style` | `.` or `)` likewise. Numbers count on from the first, which stays as written, or are all alike where most lists of the note are. A number does not change where its width would move what is set in under it |
+| `emphasis-style`, `strong-style` | The mark the note uses most, or the one configured. Not where the other mark is inside or beside it, or where `_` would stand inside a word. Quiet reads `_a_,` (a mark right before punctuation) as words, so that stays |
+| `no-bare-urls` | `<` and `>` round `http://` and `https://` addresses with a space, a line's end or closing punctuation after them. Not `www.…`, which `<>` would break; not one with brackets of its own, in quotes, or on a line with HTML |
+| `trailing-spaces` | Spaces and tabs at a line's end go. A lone list mark, task box or `#` keeps its space |
+| `line-break-at-document-end` | Exactly one, when the last block is one that may change |
+
+Where two styles are used alike the Linter's defaults win: `-`, `1.`, `*`, `**`.
+
+**Two spaces at a line's end** are a line break in Markdown. The Linter takes them away unless its "Two space linebreak" is on, and Obsidian shows a single line break as one anyway unless "Strict line breaks" is on. Quiet's reader shows each line of a file as a line of its own and drops the spaces. So they go, unless one of those two settings is on; then two are kept where words follow on the next line.
+
+**Settings.** The rules come from `.obsidian/plugins/obsidian-linter/data.json`, of any version, never written: which are on, their styles, "Folders to ignore", and a note's own `disabled rules:`. A rule it doesn't list is off, and one not in the table above is ignored, YAML rules among them. "Lint on save" is not looked at: the switch in Settings › Editing is Quiet's own, on by default. With no such file, or one that can't be read, all the rules above are on. Each can be turned off in Settings. Outside a vault there is no lint.
+
+**Undo.** A lint is one step. Most of what it changes is not in the editor's page (`_a_` or `*a*`, a blank line), so the step holds the file's text before and after, and undoing it has the next save write the page as the earlier text spells it (`Core::relined`, `Store::respell`): straight after, the file is back to the byte. Typing before the undo stays, if undone separately.
+
+**Topic cards.** Ctrl+S in a card saves and does not lint yet. `lint::lint` takes the lines to stay in and leaves the blank ones after them alone (`Ask::closed`); the call goes where `src/editor/lint.rs` says "AFTER THE MERGE OF TOPIC CARDS".
+
+**Cost.** A million characters: about 0.6 s, on another thread; what is typed meanwhile drops that lint, and the next Ctrl+S does it. `quick` profile, a two-core Linux machine (`a_long_note_is_linted_soon` prints it).
+
+**Saves without a lint.** An ordinary save of a vault's page goes through `write_narrow` too since this phase (`markdown::write_edited`), so a paragraph right under its heading gets no blank line and an edited line keeps its `_`s and `<https://…>`. It takes as long as before (0.27 s and 0.28 s for a million characters written whole; a page of more than 128 KB is written by its sections after the first save).
 
 ### 6.5 Vault check
 
@@ -364,7 +436,7 @@ Each phase is its own change and can be used without the later ones.
 | 2. Topic pages | Pane, dates, filters, grouping, ambiguous links | Empty topics show every section once and stay zero bytes |
 | 3. In-place editing | `editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
 | 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
-| 5. Lint | Rules, diff, route check | Linting twice equals linting once; routes never change |
+| 5. Lint (built) | Rules, diff, route check | Linting twice equals linting once; routes never change |
 | 6. The rest | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
 
 Layering: the index goes in core and reaches the CLI through `api`. The pane and scope belong to the editor view. Launch and creation belong to the shell. New modules are added to `LAYERS` in `tools/dsm/dsm.py`.
@@ -407,9 +479,10 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Vault identity | A vault renamed, a new one at its old path, a link left there: each has its own metadata and trash. A folder removed and added again keeps its records and copies (`top_folders.rs`). The case-only rename on Windows needs a check by hand |
 | History removed | After edits, saves, conflicts, renames, moves, deletions and restores, no `history/` or `objects/` folder exists, in a plain library or a vault (`no_library_keeps_a_history`); what an older build left is untouched; cloud sync's own tests still pass; the guides no longer mention it |
 | Rename | Links in headings, aliases, anchors and embeds follow; undo restores every byte |
-| Daily note | Present, missing, appearing during a draft, midnight, month change; scrolling the stream changes no file and never moves the editable day |
-| Attachments | Name clash, characters Windows does not allow, two files at once, docx and image |
-| Lint | Idempotent; empty topics stay empty; routes equal before and after; untouched blocks byte-equal |
+| Daily note | Formats, there and back; midnight; month change; many making one file at once; online only (`vault.rs`, `store/capture/tests.rs`). The stream: which days, scrolling changes no file nor the day written in, saving and undo per day, a change outside, a task, the draft (`editor/days/tests.rs`). The app itself, from launch to attachment, comparing the vault after each: `tools/harness/vault_capture.py` |
+| Attachments | Name clash, characters Windows does not allow, two files at once, docx and image, a file of the vault, ambiguous and missing names, byte-for-byte round trip with CRLF (`store/capture/tests.rs`, `editor/days/tests.rs`) |
+| Lint | `lint/tests.rs`: a before and after table for each rule with what it must leave alone, also with CRLF; random notes and every fixture note, whole and by lines: twice equals once, the same blocks, routes and words, no other line changed. `store/lint/tests.rs`: only lines edited here, outside edits and merges, undo to the byte, empty topics, new notes' names. `editor/lint/tests.rs`: Ctrl+S, the caret, the preview. The app itself, comparing files: `tools/harness/vault_lint.py` |
+| Saves | `compat_obsidian.rs`: words typed in each block of each fixture note in turn change that block's own line and no other |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
 | Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |
 | Interface | The pane over the fixture vault (`src/editor/topic/tests.rs`): every section once, the filters, a change outside and one here, the place kept, stale answers dropped, the topic file at zero bytes; its order, groups, filters and folds in `topic_list/tests.rs`. A card edited: its file, its place in the list, a task ticked, a split, two cards of one page, the section gone, quitting and scrolling away; a lost card gives nothing to the others and can't be typed in, the last card closed with a tab behind, a note over 4 MB with only its first part in a tab, and a press beside the cards takes the keys from the topic's own text |

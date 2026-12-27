@@ -1,0 +1,183 @@
+//! Where a note names a page without linking to it, and the edit that makes one such place a link
+//! (docs/design/obsidian-vault.md, 6.6). Pure functions of the note's text: whole words, letter case
+//! aside, in what the reader takes for words — not in links, code, equations, addresses, tags,
+//! comments or front matter.
+
+use crate::model::{Document, Marks};
+use crate::sections::Role;
+use std::ops::Range;
+
+/// A place in a note: a line of its file (from 1) and the bytes of the line the name takes there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot { pub line: u32, pub at: Range<usize>, /** The whole line. */ pub text: String }
+
+/// A note's text with one place linked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    pub text: String,
+    /// The line as it was and as it is.
+    pub before: String,
+    pub after: String,
+    /// What the link does where it is: in a heading or a list item it sends that section or item to the page.
+    pub role: Role,
+}
+
+/// Whether two letters side by side are of one word. Chinese and the like have no spaces between words.
+fn one_word(a: Option<char>, b: Option<char>) -> bool {
+    let wide = |c: char| c >= '\u{2e80}';
+    matches!((a, b), (Some(a), Some(b)) if (a.is_alphanumeric() || a == '_') && (b.is_alphanumeric() || b == '_') && !wide(a) && !wide(b))
+}
+
+/// Where `name` stands in `s` as whole words.
+fn named(s: &str, name: &str) -> Vec<Range<usize>> {
+    let want: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    let (mut out, mut past) = (vec![], 0);
+    if want.is_empty() { return out }
+    for (i, first) in s.char_indices() {
+        if i < past || one_word(s[..i].chars().next_back(), Some(first)) { continue }
+        let (mut k, mut end) = (0, i);
+        for c in s[i..].chars() {
+            let low: Vec<char> = c.to_lowercase().collect();
+            if !want[k..].starts_with(&low) { break }
+            (k, end) = (k + low.len(), end + c.len_utf8());
+            if k == want.len() { break }
+        }
+        if k < want.len() || one_word(s[..end].chars().next_back(), s[end..].chars().next()) { continue }
+        // in a link or an `![[embed]]`
+        if s[..i].rfind("[[").is_some_and(|o| s[o..i].find("]]").is_none()) && s[end..].contains("]]") { continue }
+        // a word that is a tag, a block's id, an address
+        let from = s[..i].rfind(char::is_whitespace).map_or(0, |w| w + s[w..].chars().next().map_or(1, char::len_utf8));
+        let to = s[end..].find(char::is_whitespace).map_or(s.len(), |w| end + w);
+        let word = &s[from..to];
+        if word.starts_with(['#', '^']) || word.contains("://") || word.contains('@') || word.starts_with("www.") { continue }
+        past = end;
+        out.push(i..end);
+    }
+    out
+}
+
+/// The places of `text` that name `name` and are no link.
+pub fn find(text: &str, name: &str) -> Vec<Spot> {
+    let name = name.trim();
+    let mut out: Vec<Spot> = vec![];
+    crate::lint::prose(text, |i, line, part| {
+        for r in named(&line[part.clone()], name) {
+            // read alone, the words must come out a link and all else as it was: not in code, nor in a link's own words
+            if as_link(&line[part.clone()], &r, "x").is_none() { continue }
+            out.push(Spot { line: i as u32 + 1, at: part.start + r.start..part.start + r.end, text: line.to_string() });
+        }
+    });
+    out
+}
+
+/// `s` with its bytes `at` linked to `target`, if the reader then finds that link there and everything else unchanged.
+fn as_link(s: &str, at: &Range<usize>, target: &str) -> Option<String> {
+    let new = format!("{}{}{}", &s[..at.start], written(&s[at.clone()], target, false), &s[at.end..]);
+    let read = |t: &str| crate::markdown::parse_file(t, "", None);
+    one_more(&read(s), &read(&new)).then_some(new)
+}
+
+/// The link of `words` to `target`, the words kept as they are written.
+fn written(words: &str, target: &str, table: bool) -> String {
+    if words == target { format!("[[{target}]]") } else { format!("[[{target}{}|{words}]]", if table { "\\" } else { "" }) }
+}
+
+/// Whether `b` is `a` with one of its words a link to a page: the same blocks, the same words marked the same.
+fn one_more(a: &Document, b: &Document) -> bool {
+    let list = |d: &Document| { let mut l = vec![]; d.for_each_block(|b| l.push((std::mem::discriminant(&b.kind), b.text.clone()))); l };
+    let (a, b) = (list(a), list(b));
+    if a.len() != b.len() { return false }
+    let mut more = 0;
+    for ((ka, ta), (kb, tb)) in a.iter().zip(&b) {
+        if ka != kb || ta.text != tb.text { return false }
+        // letter by letter: runs are cut where a mark starts
+        let at = |t: &crate::model::RichText| t.spans().flat_map(|(r, m)| t.text[r].chars().map(|_| m.clone()).collect::<Vec<Marks>>()).collect::<Vec<_>>();
+        let (ma, mb) = (at(ta), at(tb));
+        let mut open = false;
+        for (x, y) in ma.iter().zip(&mb) {
+            let new = x.link.is_none() && !x.code && y.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:"));
+            if new && !open { more += 1 }
+            open = new;
+            if !(if new { Marks { link: None, ..y.clone() } == *x } else { x == y }) { return false }
+        }
+    }
+    more == 1
+}
+
+/// `text` with `spot` linked to `target` (a page's name, or its path without `.md` where the name alone is not
+/// enough). None when the note is not as `spot` was found in, or would read differently in anything else.
+pub fn link(text: &str, spot: &Spot, target: &str) -> Option<Linked> {
+    let body = text.trim_start_matches('\u{feff}');
+    let from = text.len() - body.len() + body.split_inclusive('\n').take(spot.line as usize - 1).map(str::len).sum::<usize>();
+    let line = text.get(from..)?.split(['\n', '\r']).next()?;
+    if line != spot.text { return None }
+    let words = line.get(spot.at.clone())?;
+    let (a, b) = (from + spot.at.start, from + spot.at.end);
+    let was = crate::sections::read(text);
+    let read = |t: &str| crate::markdown::parse_file(t, "", None);
+    let before = read(text);
+    // (in a table a `|` would end the cell)
+    [false, true].into_iter().find_map(|table| {
+        let new = format!("{}{}{}", &text[..a], written(words, target, table), &text[b..]);
+        if !one_more(&before, &read(&new)) { return None }
+        let now = crate::sections::read(&new);
+        // the link that came is one to the page; those that were stay, with their scopes
+        let added = now.iter().find(|r| r.target.eq_ignore_ascii_case(target) && r.lines.0 <= spot.line && spot.line <= r.lines.1 && now.iter().filter(|o| *o == *r).count() > was.iter().filter(|o| *o == *r).count())?;
+        (now.len() == was.len() + 1).then(|| Linked { before: line.to_string(), after: new[from..].split(['\n', '\r']).next().unwrap_or("").to_string(), role: added.role, text: new.clone() })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(t: &str, name: &str) -> Vec<(u32, String)> { find(t, name).into_iter().map(|s| (s.line, s.text[s.at].to_string())).collect() }
+    fn linked(t: &str, name: &str) -> Vec<String> { find(t, name).iter().map(|s| link(t, s, name).map_or("-".into(), |l| l.after)).collect() }
+
+    #[test]
+    fn whole_words_whatever_their_case() {
+        assert_eq!(found("Alpha and ALPHA, alphabet, Alpha2, (alpha) pre-alpha_x\n", "Alpha"), [(1, "Alpha".into()), (1, "ALPHA".into()), (1, "alpha".into())]);
+        assert_eq!(found("The beta plan is Beta  Plan? A Beta Plan.", "Beta Plan"), [(1, "beta plan".into()), (1, "Beta Plan".into())]);
+        assert_eq!(found("去年的预算很紧，预算表在这里", "预算").len(), 2);
+        assert_eq!(found("ÉTÉ à la mer, été", "Été").len(), 2);
+        assert!(found("nothing", "").is_empty());
+    }
+
+    /// Not in links, code, addresses, tags, comments, front matter or equations.
+    #[test]
+    fn only_in_words() {
+        let t = "---\ntitle: Alpha\n---\n# About Alpha\n\n[[Alpha]] [[x|alpha]] [alpha](y.md) ![[Alpha.png]] `alpha` https://a.b/alpha #alpha alpha@b.c\n\n```\nalpha\n```\n\n%% alpha %%\n\n<!-- alpha -->\n\n$$\nalpha\n$$\n\nx ^alpha\n\n- **alpha** in a list\n> alpha quoted\n\n| alpha | b |\n|---|---|\n| c | alpha |\n";
+        assert_eq!(found(t, "alpha").iter().map(|f| f.0).collect::<Vec<_>>(), [4, 22, 23, 25, 27]);
+    }
+
+    #[test]
+    fn one_place_becomes_a_link_and_nothing_else_changes() {
+        let t = "# Day\r\n\r\nAlpha met alpha. [[Beta]]\r\n\r\n## alpha\r\n\r\n- ask **alpha**\r\n\r\n| a | alpha |\r\n|---|---|\r\n| Alpha | c |\r\nlast";
+        assert_eq!(linked(t, "Alpha"), ["[[Alpha]] met alpha. [[Beta]]", "Alpha met [[Alpha|alpha]]. [[Beta]]", "## [[Alpha|alpha]]", "- ask **[[Alpha|alpha]]**", "| a | [[Alpha\\|alpha]] |", "| [[Alpha]] | c |"]);
+        let spots = find(t, "Alpha");
+        for s in &spots {
+            let l = link(t, s, "Alpha").unwrap();
+            let (a, b): (Vec<&str>, Vec<&str>) = (t.split('\n').collect(), l.text.split('\n').collect());
+            assert_eq!(a.len(), b.len());
+            assert!(a.iter().zip(&b).enumerate().all(|(i, (a, b))| (i + 1 == s.line as usize) != (a == b)), "{s:?}");
+        }
+        let role = |i: usize| link(t, &spots[i], "Alpha").unwrap().role;
+        assert_eq!((role(0), role(2), role(3)), (Role::Mention, Role::Heading { level: 2 }, Role::Item));
+        // the note went on without us
+        assert_eq!(link("# Day\n\nAlpha left", &spots[0], "Alpha"), None);
+        assert_eq!(link(t, &spots[0], "topics/Alpha").unwrap().after, "[[topics/Alpha|Alpha]] met alpha. [[Beta]]");
+    }
+
+    #[test]
+    fn every_place_of_the_fixture_vault_can_be_linked_or_is_left() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault-routing");
+        let mut n = 0;
+        for f in crate::markdown::vault_files(&dir).0.iter().filter(|f| f.ends_with(".md")) {
+            let t = std::fs::read_to_string(dir.join(f)).unwrap();
+            for name in ["Alpha", "Beta Plan", "Plan", "a", "the", "item"] {
+                for s in find(&t, name) { if let Some(l) = link(&t, &s, name) { n += 1; assert_eq!(crate::sections::read(&l.text).len(), crate::sections::read(&t).len() + 1); } }
+            }
+        }
+        assert!(n > 10, "{n}");
+    }
+}

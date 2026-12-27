@@ -148,6 +148,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                     MenuItem::os_action(tr("全选", "Select All"), k::SelectAll, OsAction::SelectAll),
                     MenuItem::separator(),
                     MenuItem::action(tr("整理本文空格", "Add Spaces Between Chinese and English"), k::SpaceCjk),
+                    MenuItem::action(tr("整理这篇笔记（Obsidian 仓库）", "Lint This Note (Obsidian Vault)"), k::LintNote),
                     MenuItem::action(tr("格式化 JSON", "Format JSON"), k::FormatJson),
                     MenuItem::action(tr("压缩 JSON", "Compact JSON"), k::CompactJson),
                 ]
@@ -400,7 +401,7 @@ pub enum Confirm {
     AddFolder(Vec<(std::path::PathBuf, fdl_core::shown::Survey)>),
     /// A link to a file that would run a program (`local_files::runs_program`): 运行 / 在访达中显示 / 取消.
     RunFile(std::path::PathBuf),
-    ChooseLink { vault: std::path::PathBuf, paths: Vec<std::path::PathBuf>, anchor: String, how: crate::shell::OpenIn },
+    ChooseLink { vault: std::path::PathBuf, paths: Vec<std::path::PathBuf>, anchor: String, how: crate::shell::OpenIn, own: bool },
     /// Another app's link (`external_link`), its scheme not allowed yet: 打开, with 始终允许.
     OpenApp { url: String, scheme: String, always: bool },
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
@@ -637,6 +638,9 @@ pub struct Workspace {
     pub(crate) unsaved: bool,
     /// Held back by a failed save: runs after 重试 succeeds or 放弃修改.
     pub(crate) after_save: Option<AfterSave>,
+    pub(crate) has_daily: crate::app::session::HasDaily,
+    /// The page last in front, and the day it is the daily note of.
+    pub(crate) day_seen: Option<(String, Option<fdl_core::vault::Day>)>,
     pub(crate) editor_sub: Option<Subscription>,
     /// Opened while the first listing runs: the start document opens once it is done.
     start_later: bool,
@@ -921,6 +925,8 @@ impl Workspace {
             dirty_since: None,
             unsaved: false,
             after_save: None,
+            has_daily: Default::default(),
+            day_seen: None,
             editor_sub: None,
             start_later: start_later && document.is_none() && !quick,
             load_cover: false,
@@ -955,6 +961,8 @@ impl Workspace {
         // iOS starts on a top-level folder's page (`start_top`, picked as the window draws: its folders may still be coming).
         // the sidebar's folders as they were left (restore.rs); a first launch's are unfolded below
         let tree = !crate::cloud::sync_first() && self.restore_tree(cx);
+        // an Obsidian vault that opens with its daily note: today's
+        if !cfg!(target_family = "wasm") && !crate::cloud::sync_first() && self.start_daily(tree, window, cx) { return }
         if crate::prefs::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // the tabs and panes the window had when it closed (tabs.rs)
         if self.restore_tabs(!tree, window, cx) { return }
@@ -989,7 +997,9 @@ impl Workspace {
         self.sort(cx);
         self.load_page_view(cx);
         self.load_cover = matches!(self.view, View::Default | View::Folder);
-        if std::mem::take(&mut self.start_later) && self.current.is_none() && self.view == View::Default { self.open_start(window, cx); }
+        // (the default folder's page stood in for it meanwhile: `settle_default`)
+        let waited = self.view == View::Default || self.view == View::Folder && self.folder_current == self.default_folder();
+        if std::mem::take(&mut self.start_later) && self.current.is_none() && self.editor.is_none() && waited { self.open_start(window, cx); }
         self.show_warnings(cx);
         cx.notify();
     }
@@ -1223,6 +1233,63 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What the page in front (`editor`) says is done to it, and asks.
+    pub(crate) fn page_events(&self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
+            // a tab behind (tabs.rs): only what touches the library is the window's
+            EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
+            _ if this.editor.as_ref() != Some(ed) => {}
+            EditorEvent::Changed => {
+                // 阅读模式 put the document back: nothing to save.
+                let rejected = this.editor.clone().is_some_and(|ed| ed.update(cx, |e, cx| e.reject_read_only_edit(cx)));
+                if ed.read(cx).draft.is_some() { this.draft_edited(window, cx) }
+                else if !rejected {
+                    this.sync_document(window, cx);
+                    this.schedule_save(window, cx);
+                }
+            }
+            EditorEvent::Mode(reading) => this.set_mode(*reading, window, cx),
+            EditorEvent::Unlock => if let Some(id) = this.current.clone() { if this.store.lock_of(&id) == Some(crate::store::LockedBy::Own) { this.set_locked(&id, false, window, cx) } else { crate::lock_ui::refuse(&this.store, &id, this.window, cx); } },
+            EditorEvent::Info(info) => this.set_info_row(*info),
+            EditorEvent::Save => {
+                if !this.flush(cx) { this.confirm = Some(Confirm::SaveFailed); cx.notify(); }
+            }
+            EditorEvent::Search(q) => {
+                this.open_search(window, cx);
+                this.search.update(cx, |s, cx| s.set_text(q, cx));
+            }
+            EditorEvent::OpenRelative(url, how) => this.open_relative(url, *how, window, cx),
+            EditorEvent::FollowLink(url, how) => this.follow_link(url, *how, window, cx),
+            EditorEvent::OpenFile(path) => this.open_attachment(path, window, cx),
+            EditorEvent::OpenPath(path) => this.open_local_path(path, "", crate::shell::OpenIn::Here, window, cx),
+            EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
+            EditorEvent::OpenDoc(id, how) => { this.open_in(id, *how, window, cx); }
+            EditorEvent::OpenDocAt(id, ordinal, how) => this.open_at(id, *ordinal, *how, window, cx),
+            EditorEvent::OpenRelativeFrom(from, url, how) => this.open_relative_from(from, url, *how, window, cx),
+            EditorEvent::OpenScope(id, key, how) => this.open_scope(id, key, *how, window, cx),
+            EditorEvent::ShowMore(_) | EditorEvent::Refused | EditorEvent::CaretAt(_) => {}
+            EditorEvent::HideRefs => this.ask_refs(false, cx),
+            // from inside the editor's own update: leave once that finishes
+            EditorEvent::FocusEscape => cx.defer_in(window, |w, window, cx| w.leave_focus(window, cx)),
+            EditorEvent::Duplicate => {
+                if let Some(id) = this.current.clone() {
+                    this.duplicate_doc(&id, window, cx);
+                }
+            }
+            EditorEvent::CloudPick(record, keep) => { let (r, k) = (record.clone(), *keep); cx.defer_in(window, move |w, _, cx| w.resolve_conflict(r, k, cx)); }
+            EditorEvent::Leave => cx.defer_in(window, |this, window, cx| this.leave_board(window, cx)),
+            EditorEvent::Catalogue(pinned) => {
+                if !cfg!(mobile) { this.set_pref(|p| p.outline_pinned = Some(*pinned), cx); }
+                if let Some(id) = this.current.clone() {
+                    if let Some(e) = this.entries.edit().iter_mut().find(|e| e.id == id) {
+                        e.meta.catalogue_closed = !pinned;
+                    }
+                    let _ = this.store.set_catalogue(&id, *pinned);
+                }
+            }
+        })
+    }
+
     /// Show `id`; false when it could not be opened (or the open document
     /// could not be saved first, see [`Self::save_before`]).
     pub fn try_open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1308,9 +1375,11 @@ impl Workspace {
         let html_path = meta.as_ref().filter(|m| m.html()).and_then(|_| self.store.file_path(id));
         // 锁定 (lock_ui.rs): read-only whatever the mode, its board in view mode, its table taking no edits
         let locked = self.store.lock_of(id).is_some();
+        let title_off = self.store.with(Some(id), |s| Ok(s.in_vault(id) && s.vault(Some(id)).is_some_and(|v| !v.inline_title))).unwrap_or(false);
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.cat_pinned = pinned;
+            e.title_off = title_off;
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.core.markdown = e.markdown;
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Board);
@@ -1340,58 +1409,7 @@ impl Workspace {
         // 阅读位置: back to where this document was left, on its first frame.
         let caret = self.saved_caret(id);
         editor.update(cx, |e, _| { e.restore_top = top; if let Some(c) = caret { e.put_caret(c) } });
-        self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
-            // a tab behind (tabs.rs): only what touches the library is the window's
-            EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
-            _ if this.editor.as_ref() != Some(ed) => {}
-            EditorEvent::Changed => {
-                // 阅读模式 put the document back: nothing to save.
-                let rejected = this.editor.clone().is_some_and(|ed| ed.update(cx, |e, cx| e.reject_read_only_edit(cx)));
-                if !rejected {
-                    this.sync_document(window, cx);
-                    this.schedule_save(window, cx);
-                }
-            }
-            EditorEvent::Mode(reading) => this.set_mode(*reading, window, cx),
-            EditorEvent::Unlock => if let Some(id) = this.current.clone() { if this.store.lock_of(&id) == Some(crate::store::LockedBy::Own) { this.set_locked(&id, false, window, cx) } else { crate::lock_ui::refuse(&this.store, &id, this.window, cx); } },
-            EditorEvent::Info(info) => this.set_info_row(*info),
-            EditorEvent::Save => {
-                if !this.flush(cx) { this.confirm = Some(Confirm::SaveFailed); cx.notify(); }
-            }
-            EditorEvent::Search(q) => {
-                this.open_search(window, cx);
-                this.search.update(cx, |s, cx| s.set_text(q, cx));
-            }
-            EditorEvent::OpenRelative(url, how) => this.open_relative(url, *how, window, cx),
-            EditorEvent::FollowLink(url, how) => this.follow_link(url, *how, window, cx),
-            EditorEvent::OpenFile(path) => this.open_attachment(path, window, cx),
-            EditorEvent::OpenPath(path) => this.open_local_path(path, "", crate::shell::OpenIn::Here, window, cx),
-            EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
-            EditorEvent::OpenDoc(id, how) => { this.open_in(id, *how, window, cx); }
-            EditorEvent::OpenDocAt(id, ordinal, how) => this.open_at(id, *ordinal, *how, window, cx),
-            EditorEvent::OpenRelativeFrom(from, url, how) => this.open_relative_from(from, url, *how, window, cx),
-            EditorEvent::OpenScope(id, key, how) => this.open_scope(id, key, *how, window, cx),
-            EditorEvent::ShowMore(_) | EditorEvent::Refused | EditorEvent::CaretAt(_) => {}
-            EditorEvent::HideRefs => this.ask_refs(false, cx),
-            // from inside the editor's own update: leave once that finishes
-            EditorEvent::FocusEscape => cx.defer_in(window, |w, window, cx| w.leave_focus(window, cx)),
-            EditorEvent::Duplicate => {
-                if let Some(id) = this.current.clone() {
-                    this.duplicate_doc(&id, window, cx);
-                }
-            }
-            EditorEvent::CloudPick(record, keep) => { let (r, k) = (record.clone(), *keep); cx.defer_in(window, move |w, _, cx| w.resolve_conflict(r, k, cx)); }
-            EditorEvent::Leave => cx.defer_in(window, |this, window, cx| this.leave_board(window, cx)),
-            EditorEvent::Catalogue(pinned) => {
-                if !cfg!(mobile) { this.set_pref(|p| p.outline_pinned = Some(*pinned), cx); }
-                if let Some(id) = this.current.clone() {
-                    if let Some(e) = this.entries.edit().iter_mut().find(|e| e.id == id) {
-                        e.meta.catalogue_closed = !pinned;
-                    }
-                    let _ = this.store.set_catalogue(&id, *pinned);
-                }
-            }
-        }));
+        self.editor_sub = Some(self.page_events(&editor, window, cx));
         // Opening a document puts the caret in it, unless the user is typing a search.
         // Not on iOS, where a focused editor brings up the keyboard: a tap in the text does.
         if !self.search_open && !cfg!(mobile) {
@@ -1432,7 +1450,7 @@ impl Workspace {
     /// ⌘N / the 文件 menu: create the 快捷新建 type (a fixed one, or the last
     /// one made from the 新建 menu) in the current place.
     pub fn new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parent = self.creation_parent();
+        let parent = self.vault_new_folder().or_else(|| self.creation_parent());
         self.create_doc(self.quick_markdown(parent.as_deref()), parent, window, cx);
     }
 
@@ -1640,8 +1658,8 @@ impl Workspace {
                 w.row_menu = None;
                 let folder_left = back_to.filter(|f| matches!(w.view, View::Doc | View::Default) && (w.entries.iter().any(|e| e.id == *f) || crate::shared_store::top_of_row(f).is_some_and(|k| w.store.top_path(k).is_some())));
                 // Opening waits while a file task runs (`save_before`): this one is done.
-                if w.current.is_none() && let Some(f) = folder_left { drop(task_guard); w.open_folder(&f, window, cx); }
-                else if w.current.is_none() && w.view != View::Folder {
+                if w.current.is_none() && w.editor.is_none() && let Some(f) = folder_left { drop(task_guard); w.open_folder(&f, window, cx); }
+                else if w.current.is_none() && w.editor.is_none() && w.view != View::Folder {
                     let view = w.view;
                     match w.entries.first().map(|e| e.id.clone()) {
                         Some(next) => { w.open_beside(&next, keys, window, cx); w.view = view; }
@@ -2000,7 +2018,7 @@ impl Workspace {
     /// changes and records overlapping edits for the conflict bar.
     pub(crate) fn refresh_external(&mut self, on_stack: Option<gpui::WindowId>, cx: &mut Context<Self>) -> bool {
         if self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
-        let Some(id) = self.current.clone() else { return true };
+        let Some(id) = self.current.clone() else { self.look_at_draft(cx); return true };
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::doc_kind::DocKind::Table { return true }
         if self.unsaved {
@@ -2098,6 +2116,8 @@ impl Workspace {
     /// `flush` under someone still at work in the page (the autosave, a round of sync): a cell being
     /// edited stays open and is kept when it is done, never shut halfway through a word.
     pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        // A draft whose file could not be made is all there is of what was typed in it.
+        if self.draft_waits(cx) && !self.make_draft(cx) { return false }
         // One on another thread lands first: this save then starts from what it wrote.
         self.finish_save_job(cx);
         let Some((id, ed)) = self.save_target(true, cx) else { return true };
@@ -2316,6 +2336,14 @@ impl Workspace {
                 return;
             }
         } else {
+            // (a draft that has no file: what was typed is a recovery copy)
+            if self.current.is_none() && let Some(ed) = self.editor.clone().filter(|_| self.draft_waits(cx)) {
+                if let Err(e) = self.store.recover_later(&ed.read(cx).core.doc) { self.status = SaveStatus::Failed(e.to_string()); self.confirm = Some(Confirm::SaveFailed); return }
+                (self.editor, self.editor_sub, self.save_task, self.unsaved, self.dirty_since) = (None, None, None, false, None);
+                (self.view, self.status) = (View::Default, SaveStatus::Idle);
+                if let Some(then) = self.after_save.take() { then(self, window, cx); }
+                return cx.notify()
+            }
             let Some(id) = self.current.clone() else { return };
             // The edits given up stay in a recovery copy (#488): the file changed elsewhere meanwhile, say. Without one they aren't given up.
             if self.unsaved && let Some(ed) = &self.editor && let Err(e) = self.store.with(Some(&id), |s| s.keep_unsaved(&id, &ed.read(cx).core.doc)) {
@@ -2669,6 +2697,10 @@ impl Workspace {
                             ),
 
                     )
+                    .when(self.current.is_none() && self.editor.as_ref().is_some_and(|e| e.read(cx).draft.is_some()) && save_error.is_none(), |d| d.child(
+                        div().id("draft-note").flex_none().text_size(px(crate::design::text::XS)).line_height(px(18.)).text_color(crate::design::color::muted_foreground()).whitespace_nowrap()
+                            .child(ui_text(crate::l10n::tr("还没有写入文件", "Not saved until you write")))
+                            .tip(crate::l10n::tr("今天还没有日记，写下第一个字时才会新建文件", "There is no note for this day yet. Its file is made when you write something"), None)))
                     .children(lock.map(|b| div().relative().flex_none().ml(px(-8.)).child(b).children(crate::devtools::anchor_probe("doc-lock"))))
                     .when_some(save_error, |d, error| d.child(
                         div().id("save-status-error").when(self.unsaved, |d| d.cursor_control().on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::SaveFailed); cx.notify(); }))).min_w_0().max_w(px(220.)).text_size(px(12.)).line_height(px(18.))
@@ -3252,6 +3284,9 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &crate::shell::GoBack, window, cx| w.go(crate::nav_history::Dir::Back, window, cx)))
             .on_action(cx.listener(|w, _: &crate::shell::GoForward, window, cx| w.go(crate::nav_history::Dir::Forward, window, cx)))
             .on_action(cx.listener(|w, _: &crate::shell::GoUp, window, cx| w.go_up(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::GoToday, window, cx| w.open_today(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::GoPrevDay, window, cx| w.step_day(true, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::GoNextDay, window, cx| w.step_day(false, window, cx)))
             .on_action(cx.listener(|w, _: &NewDoc, window, cx| w.new_doc(window, cx)))
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| w.open_import(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFile, window, cx| w.open_file_dialog(window, cx)))

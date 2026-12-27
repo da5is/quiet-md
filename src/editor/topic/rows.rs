@@ -60,7 +60,7 @@ impl Editor {
         let on = focus::visible() && p.cursor == Some(id) && p.focus.is_focused(window);
         let ring = |r: f32| on.then(|| focus::ring(r));
         let el = match kind {
-            Kind::End => return div().h(px(self.below_h)).w_full().into_any_element(),
+            Kind::End => return div().h(px(if self.day_rows() > 0 { 0. } else { self.below_h })).w_full().into_any_element(),
             Kind::Head => self.topic_head(w, cx).into_any_element(),
             Kind::Filters => self.topic_filters(cx).into_any_element(),
             Kind::Say(s) => {
@@ -362,8 +362,7 @@ impl Editor {
             Resolved::Missing => (r.target.clone(), tr("还没有这个页面", "No page yet").to_string()),
         };
         let to = match page { Some(id) => LinkTo::Doc(id), None if r.path => LinkTo::Url(r.target.clone()), None => LinkTo::Url(format!("quiet-wiki:{}", r.target)) };
-        let missing = m == Resolved::Missing;
-        self.topic_page_row(n, i == 0, icon("doc", 16., color::muted_foreground()).into_any_element(), name, beside, (!missing).then_some(to), cx)
+        self.topic_page_row(n, i == 0, icon("doc", 16., color::muted_foreground()).into_any_element(), name, beside, Some(to), cx)
     }
 
     fn topic_child(&self, i: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -465,7 +464,7 @@ impl Editor {
 
     fn show_topic_cursor(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.topic else { return };
-        if let Some(i) = p.rows.iter().position(|r| Some(r.id) == p.cursor) { self.list.scroll_to_reveal_item(self.items.len() - p.rows.len() + i); }
+        if let Some(i) = p.rows.iter().position(|r| Some(r.id) == p.cursor) { self.list.scroll_to_reveal_item(self.items.len() - self.items_days - p.rows.len() + i); }
         cx.notify();
     }
 

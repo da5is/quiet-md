@@ -275,7 +275,7 @@ impl Editor {
     pub(in crate::editor) fn card_edited(&self) -> Option<Entity<Editor>> { let p = self.topic.as_ref()?; Some(p.edits.get(&p.active?)?.editor.clone()) }
 
     /// What a section's editor asks that is the page's to ask, from page `id`, which it is in.
-    pub(super) fn pass_on(&mut self, id: &str, ev: &EditorEvent, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn pass_on(&mut self, id: &str, ev: &EditorEvent, cx: &mut Context<Self>) {
         cx.emit(match ev {
             EditorEvent::OpenRelative(url, how) => EditorEvent::OpenRelativeFrom(id.to_string(), url.clone(), *how),
             EditorEvent::FollowLink(url, how) => EditorEvent::FollowLink(url.clone(), *how),
@@ -401,7 +401,7 @@ impl Editor {
         let Some(p) = &mut self.topic else { return };
         let row = p.active.and_then(|k| Some((p.rows.iter().position(|r| r.id == k)?, p.edits.get(&k)?.editor.read(cx).focus.clone())));
         let Some((i, focus)) = row else { p.held_row = None; return };
-        let Some(ix) = (self.item_keys.len()).checked_sub(p.rows.len()).map(|n| n + i) else { return };
+        let Some(ix) = (self.item_keys.len()).checked_sub(p.rows.len() + self.items_days).map(|n| n + i) else { return };
         let now = Some((ix, self.item_keys.get(ix).copied().unwrap_or(0)));
         if p.held_row == now { return }
         p.held_row = now;
@@ -414,7 +414,7 @@ impl Editor {
     fn show_card_caret(&mut self, ed: &Entity<Editor>, at: Bounds<Pixels>, cx: &mut Context<Self>) {
         let Some(p) = &self.topic else { return };
         let Some(key) = p.edits.iter().find(|(_, e)| e.editor == *ed).map(|(k, _)| *k) else { return };
-        let Some(ix) = p.rows.iter().position(|r| r.id == key).map(|i| self.items.len() - p.rows.len() + i) else { return };
+        let Some(ix) = p.rows.iter().position(|r| r.id == key).map(|i| self.items.len() - self.items_days - p.rows.len() + i) else { return };
         let view = self.list.viewport_bounds();
         let margin = px(40.);
         if self.list.bounds_for_item(ix).is_none_or(|b| !b.intersects(&view)) {

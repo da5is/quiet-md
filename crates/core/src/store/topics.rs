@@ -47,21 +47,26 @@ impl SectionsJob {
             let Ok(doc) = self.store.load(&w.page) else { return vec![None; w.keys.len()] };
             w.keys.iter().map(|k| {
                 let Found::One(at) = crate::sections::find(&doc, k) else { return None };
-                let mut part = Document { blocks: at.blocks(&doc)?.to_vec(), ..Default::default() };
-                // What its page keeps folded shows here, and the comments' marks stay there with the comments.
-                part.for_each_block_mut(|b| b.folded = false);
-                crate::comments::strip(&mut part, |_| true);
-                let mut embeds = HashMap::new();
-                part.for_each_block(|b| if matches!(b.kind, BlockKind::Embed { .. }) && let Some(EmbedTarget::Wiki(n)) = b.embed_target() {
-                    embeds.entry(n.to_string()).or_insert_with(|| self.store.page_meant(&w.page, n));
-                });
-                Some(Section { text: part.plain_text().to_lowercase().into(), blocks: part.blocks, embeds })
+                let part = Document { blocks: at.blocks(&doc)?.to_vec(), ..Default::default() };
+                Some(self.store.shown_apart(&w.page, part))
             }).collect()
         }).collect()
     }
 }
 
 impl Store {
+    /// `part` of page `page` as it shows outside it: what the page keeps folded unfolded, and the comments' marks left
+    /// there with the comments.
+    pub(super) fn shown_apart(&self, page: &str, mut part: Document) -> Section {
+        part.for_each_block_mut(|b| b.folded = false);
+        crate::comments::strip(&mut part, |_| true);
+        let mut embeds = HashMap::new();
+        part.for_each_block(|b| if matches!(b.kind, BlockKind::Embed { .. }) && let Some(EmbedTarget::Wiki(n)) = b.embed_target() {
+            embeds.entry(n.to_string()).or_insert_with(|| self.page_meant(page, n));
+        });
+        Section { text: part.plain_text().to_lowercase().into(), blocks: part.blocks, embeds }
+    }
+
     pub(super) fn topics_file(&self) -> PathBuf { self.internal().join("topics.json") }
 
     /// How topic page `id` is listed; the default for one never set otherwise.
@@ -92,9 +97,14 @@ impl Store {
 
     /// `wants`, to read on another thread. Only what these pages are goes along, not the whole library.
     pub fn sections_job(&self, wants: Vec<Want>) -> SectionsJob {
+        SectionsJob { store: self.only(wants.iter().map(|w| w.page.as_str())), wants }
+    }
+
+    /// This library with only pages `ids` in it, to read them on another thread.
+    pub(super) fn only<'a>(&self, ids: impl Iterator<Item = &'a str>) -> Store {
         let mut store = self.bare();
-        store.index = wants.iter().filter_map(|w| Some((w.page.clone(), self.index.get(&w.page)?.clone()))).collect();
+        store.index = ids.filter_map(|id| Some((id.to_string(), self.index.get(id)?.clone()))).collect();
         store.links = self.links.clone();
-        SectionsJob { store, wants }
+        store
     }
 }

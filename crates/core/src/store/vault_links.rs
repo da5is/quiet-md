@@ -104,7 +104,7 @@ impl Store {
         self.index.get(id).is_some_and(is_page) && self.path(id).parent().is_some_and(|d| crate::library_paths::vault_of(d).is_some())
     }
 
-    /// `topic` of page `id`, to run off the library's thread.
+    /// `topic` of page `id`, to run off the library's thread. Its `graph` is of the vault `id` is in.
     pub fn links_job(&self, id: &str) -> Option<LinksJob> {
         if !self.in_vault(id) { return None }
         let pages = self.index.iter().filter(|(_, m)| is_page(m)).map(|(id, m)| Listed {
@@ -112,6 +112,37 @@ impl Store {
         }).collect();
         let asked = self.links.asked.fetch_add(1, Ordering::Relaxed) + 1;
         Some(LinksJob { shared: self.links.clone(), asked, top: self.top_dir.clone(), id: id.to_string(), rel: self.index[id].rel.clone(), files: self.vault_files.clone(), pages, kept: self.topics_file() })
+    }
+
+    /// A page of a vault in this library, for `links_job` when none in particular is asked about.
+    pub fn any_vault_page(&self) -> Option<String> {
+        // (the folders are few beside the pages: each is looked at once)
+        let mut vaults = Vaults::default();
+        self.index.iter().filter(|(_, m)| is_page(m)).filter(|(id, _)| self.path(id).parent().is_some_and(|d| vaults.of(d).is_some())).map(|(id, _)| id).min().cloned()
+    }
+
+    /// The note of `m` with that one place linked to page `page`, as it would be: nothing is written. None when the
+    /// note changed since, or can't take the link there without reading differently.
+    pub fn preview_link(&mut self, page: &str, m: &Unlinked) -> Option<crate::link_index::unlinked::Linked> {
+        let text = self.read_doc_text(&m.id).ok()?;
+        crate::link_index::unlinked::link(&text, &m.spot, &self.name_from(&m.id, page)?)
+    }
+
+    /// Links that place (`preview_link`) in the note's file: that line and no other, over the text just read. An editor
+    /// that has the note open takes it in as a change from outside. False when there is nothing to link there any more.
+    pub fn link_mention(&mut self, page: &str, m: &Unlinked) -> Result<bool> {
+        let Some(name) = self.name_from(&m.id, page) else { return Ok(false) };
+        self.rewrite_text(&m.id, |text| crate::link_index::unlinked::link(text, &m.spot, &name).map(|l| l.text))
+    }
+
+    /// How a link in page `from` names page `to`: by its name, by its path where several have the name.
+    fn name_from(&self, from: &str, to: &str) -> Option<String> {
+        let links = self.links.links.lock().ok()?;
+        let at = |id: &str| links.vaults.iter().find_map(|v| Some((v, v.pages.iter().find(|p| p.1.0 == id)?.0)));
+        let ((v, from), (_, to)) = (at(from)?, at(to)?);
+        let whole = to.strip_suffix(".md")?;
+        let name = whole.rsplit('/').next().unwrap_or(whole);
+        Some(if v.index.resolve(name, from) == Resolved::One(to.clone()) { name.to_string() } else { whole.to_string() })
     }
 
     /// The page `![[name]]` in page `source` shows, by its id, as the index has it.
@@ -122,15 +153,71 @@ impl Store {
     }
 }
 
+/// Where a page's name stands in another note without a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unlinked {
+    /// The note, by its path from the vault's top and its id, and the day it is the daily note of.
+    pub source: String,
+    pub id: String,
+    pub date: Option<crate::vault::Day>,
+    pub spot: crate::link_index::unlinked::Spot,
+}
+
+/// What `LinksJob::unlinked` gives: the newest daily note's places first, then by path.
+#[derive(Clone, Debug, Default)]
+pub struct UnlinkedMentions { pub path: String, /** The name looked for, and what a link to the page is written with. */ pub name: String, pub places: Vec<Unlinked>, /** Notes not read, being online only. */ pub unread: usize }
+
+/// What `LinksJob::graph` gives.
+pub struct VaultGraph {
+    pub vault: PathBuf,
+    pub graph: crate::link_index::graph::Graph,
+    /// Obsidian's own graph settings (`.obsidian/graph.json`), read only: missing notes and notes nothing links are shown.
+    pub missing: bool,
+    pub orphans: bool,
+}
+
 impl LinksJob {
     /// None when the page is not in the library any more, or in no vault.
-    pub fn run(self) -> Option<PageLinks> {
+    pub fn run(self) -> Option<PageLinks> { self.asked(|v, path| Some(Self::page(v, path))) }
+
+    /// The graph of the vault the page is in.
+    pub fn graph(self) -> Option<VaultGraph> {
+        self.asked(|v, _| {
+            let set = |k: &str| crate::markdown::obsidian_setting_in(&v.root, "graph.json", k).and_then(|v| v.as_bool());
+            Some(VaultGraph { vault: v.root.clone(), graph: v.index.graph(|p| v.pages.get(p).map(|p| p.0.clone())), missing: !set("hideUnresolved").unwrap_or(false), orphans: set("showOrphans").unwrap_or(true) })
+        })
+    }
+
+    /// Where notes name the page without linking to it. The notes are read here: for a thread of its own.
+    pub fn unlinked(self) -> Option<UnlinkedMentions> {
+        let (path, name, notes) = self.asked(|v, path| {
+            let name = path.rsplit('/').next().unwrap_or(&path).strip_suffix(".md")?.to_string();
+            let notes: Vec<(String, String, PathBuf, Option<crate::vault::Day>)> = v.index.naming(&name).filter(|p| *p != path)
+                .filter_map(|p| Some((p.to_string(), v.pages.get(p)?.0.clone(), v.root.join(p.split('/').collect::<PathBuf>()), v.index.day_of(p)))).collect();
+            Some((path, name, notes))
+        })?;
+        let mut out = UnlinkedMentions { path, name, ..Default::default() };
+        for (source, id, file, date) in notes {
+            if crate::vfs::is_dataless(&file) { out.unread += 1; continue }
+            let Ok(text) = crate::vfs::read_to_string(&file) else { out.unread += 1; continue };
+            out.places.extend(crate::link_index::unlinked::find(&text, &out.name).into_iter().map(|spot| Unlinked { source: source.clone(), id: id.clone(), date, spot }));
+        }
+        out.places.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.source.cmp(&b.source)));
+        Some(out)
+    }
+
+    /// `with` the page's vault, brought up to date, and its path there.
+    fn asked<R>(self, with: impl FnOnce(&Vault, String) -> Option<R>) -> Option<R> {
         let shared = self.shared.clone();
         // (one that panicked midway leaves an index that can't be trusted: made afresh)
         let mut links = shared.links.lock().unwrap_or_else(|e| { let mut l = e.into_inner(); *l = Links::default(); shared.links.clear_poison(); l });
         // Asked before the state the index is at: that one answers, and isn't put back to this one's.
         if self.asked > links.asked { self.follow(&mut links); links.asked = self.asked; }
         let (v, path) = links.vaults.iter().find_map(|v| { let p = from_vault(&v.root, &self.top, &self.rel)?; v.pages.get(&p).is_some_and(|x| x.0 == self.id).then_some((v, p)) })?;
+        with(v, path)
+    }
+
+    fn page(v: &Vault, path: String) -> PageLinks {
         let topic = v.index.topic(&path);
         let out: Vec<(Route, Resolved)> = v.index.links(&path).map(|(r, m)| (r.clone(), m.clone())).collect();
         let mut ids = HashMap::new();
@@ -138,7 +225,7 @@ impl LinksJob {
         for c in topic.routed.iter().chain(&topic.mentions).chain(&topic.embeds) { std::iter::once(&c.source).chain(&c.ambiguous).chain(&c.chosen).chain(&c.with).for_each(&mut name); }
         for (_, m) in &out { match m { Resolved::One(p) => name(p), Resolved::Ambiguous(l) => l.iter().for_each(&mut name), Resolved::Missing => {} } }
         let unread = v.pages.keys().filter(|p| !v.index.has_page(p)).count();
-        Some(PageLinks { vault: v.root.clone(), day: v.index.day_of(&path), path, topic, out, ids, unread, whole: v.whole })
+        PageLinks { vault: v.root.clone(), day: v.index.day_of(&path), path, topic, out, ids, unread, whole: v.whole }
     }
 
     fn abs(&self, rel: &str) -> PathBuf { let mut p = self.top.clone(); p.extend(rel.split('/').filter(|s| !s.is_empty())); p }

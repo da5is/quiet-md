@@ -73,7 +73,7 @@ fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &
         items.push(Item::Block { path: path.clone(), gap });
         keys.push(row_key(seed, gap, path.len(), &list[ix], orders));
         if flattens(&list[ix]) {
-            rows(&list[ix].children, orders, path, 8., seed, items, keys);
+            rows(&list[ix].children, orders, path, if holds(&list[ix]).is_some() { 0. } else { 8. }, seed, items, keys);
         }
         path.pop();
     }
@@ -139,7 +139,7 @@ pub(super) fn splice_rows(core: &core::Core, items: &mut Vec<Item>, base: &mut V
         prev = Some(mb);
         new.push(Item::Block { path: vec![ix - 1], gap });
         keys.push(row_key(seed, gap, 1, b, orders));
-        if flattens(b) { rows(&b.children, orders, &mut vec![ix - 1], 8., seed, &mut new, &mut keys) }
+        if flattens(b) { rows(&b.children, orders, &mut vec![ix - 1], if holds(b).is_some() { 0. } else { 8. }, seed, &mut new, &mut keys) }
         // through the first shown after the blocks touched, whose margin above may have changed
         if ix > q { break }
     }
@@ -221,6 +221,8 @@ pub(super) enum Item {
     Below,
     /// Row n of what is sent to the page (topic.rs), after all of the page's own.
     Topic(usize),
+    /// Row n of the older daily notes (days.rs), after those.
+    Day(usize),
 }
 
 /// What to bring into view once the frame is laid out.
@@ -268,6 +270,18 @@ impl Editor {
     }
 }
 
+/// An item that is only a picture, a file or an embedded page (`- ![[Plan.docx]]`): what it holds is drawn on
+/// its own line, beside its mark, not under an empty one. How far down the mark sits, to be level with a file's card.
+pub(super) fn holds(b: &Block) -> Option<f32> {
+    if !b.kind.is_list() || b.folded || !b.text.is_empty() { return None }
+    let first = b.children.first()?;
+    match &first.kind {
+        BlockKind::Embed { .. } if first.file_embed().is_some() => Some(super::attach::CHIP_H / 2.),
+        BlockKind::Image { .. } | BlockKind::Embed { .. } => Some(0.),
+        _ => None,
+    }
+}
+
 /// Text, heading and list blocks whose children are drawn as separate rows.
 pub(super) fn flattens(b: &Block) -> bool {
     !b.children.is_empty()
@@ -288,7 +302,7 @@ pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, Stri
     std::mem::discriminant(&b.kind).hash(h);
     b.text.text.len().hash(h);
     b.text.runs.len().hash(h);
-    b.folded.hash(h);
+    (b.folded, holds(b).map(f32::to_bits)).hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, lines, .. } => (wrap, show_code, lines).hash(h),
@@ -468,6 +482,8 @@ impl R<'_> {
         let bm = core.in_block_mode() || self.ghost;
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
+        spec.files = self.ed.in_vault();
+        spec.tones = self.ed.tones_of(id);
         // Vim's Visual covers the character under the caret, and the caret stays shown in it.
         let visual = !bm && self.ed.vim_in_visual();
         let selection = if bm { None } else if visual { self.ed.vim_visual_range_in(id, self.units()) } else if sel.is_collapsed() { None }
@@ -906,7 +922,7 @@ impl R<'_> {
             return div();
         }
         let indent = theme::style().num("list.indent");
-        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(if holds(b).is_some() { 0. } else { theme::block_gap() })).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 
     fn list_item(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
@@ -990,6 +1006,8 @@ impl R<'_> {
                 div()
                     .id(("row", id.0))
                     .flex()
+                    // (its line is the one of what it holds, drawn right after it)
+                    .when_some(holds(b), |d, down| d.h_0().relative().top(px((down - lh / 2.).max(0.))))
                     .when(rtl, |d| d.flex_row_reverse())
                     .child(
                         div()
@@ -1027,6 +1045,7 @@ impl R<'_> {
             first_line_indent: false,
             dim_marks: false,
             link_underline: false,
+            tones: None,
             doc_font: true,
             font: None,
             italic: false,
@@ -1036,6 +1055,7 @@ impl R<'_> {
             shift: Point::default(),
             caption_math: false,
             ellipsis: false,
+            files: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -1508,7 +1528,7 @@ impl Editor {
         // The space below the last block changes with 打字机模式 and the page's height.
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
         // What is sent to the page comes after its own rows, which are listed without it.
-        self.items.truncate(self.items.len() - std::mem::take(&mut self.items_topic));
+        self.items.truncate(self.items.len() - std::mem::take(&mut self.items_topic) - self.items_days);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
         // Snapshot before rendering any row: the list lends its state mutably during layout.
@@ -1527,10 +1547,11 @@ impl Editor {
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
-        (self.core.generation, seed, keys[0], links, &nonces, self.topic_generation()).hash(&mut fh);
+        (self.core.generation, seed, keys[0], links, &nonces, self.topic_generation(), self.days_generation(), self.below_h.to_bits()).hash(&mut fh);
         let frame_key = fh.finish();
         if self.items_key == Some(frame_key) {
             self.list_topic_rows();
+            self.list_day_rows();
             self.settle_cat_items(None);
             return;
         }
@@ -1576,6 +1597,7 @@ impl Editor {
 
         let own = keys.len();
         keys.extend(self.topic_row_keys(seed));
+        keys.extend(self.day_row_keys(seed));
         let kept = self.topic_top();
         let old = &self.item_keys;
         let pre = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
@@ -1588,6 +1610,7 @@ impl Editor {
             // (the list would otherwise snap to its first line).
             let top = self.list.logical_scroll_top();
             self.list.splice(range.clone(), count);
+            self.day_rows_spliced();
             if range.contains(&top.item_ix) {
                 self.list.scroll_to(match count {
                     0 => ListOffset { item_ix: pre, offset_in_item: px(0.) },
@@ -1605,12 +1628,13 @@ impl Editor {
         self.items = items;
         self.item_keys = keys;
         self.list_topic_rows();
+        self.list_day_rows();
         self.settle_cat_items(spliced);
     }
 
     /// 外观 › 标题 隐藏 (#558) leaves the title out while it has text and the caret is elsewhere.
     pub(super) fn title_hidden(&self) -> bool {
-        crate::prefs::title_mode() == 2 && !self.core.doc.title.is_empty() && self.core.sel.head.block != TITLE
+        (self.title_off || crate::prefs::title_mode() == 2) && !self.core.doc.title.is_empty() && self.core.sel.head.block != TITLE
     }
 
     /// The list item showing `id` (the deepest row on its path).
@@ -1624,6 +1648,7 @@ impl Editor {
     pub(super) fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         if let Item::Topic(n) = item { return self.topic_row(n, window, cx) }
+        if let Item::Day(n) = item { return self.day_row(n, window, cx) }
         self.tables.row_at(ix);
         if let Item::Block { path, .. } = &item {
             let mut list = self.core.doc.blocks.as_slice();
@@ -1783,10 +1808,10 @@ impl Editor {
                 .w_full()
                 .children(self.page_comments(window, cx))
                 .children(self.refs_list(window, cx).filter(|_| !self.embedded && self.topic.is_none()))
-                .child(div().h(px(if self.topic.is_some() { super::topic::GAP } else { self.below_h })).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
+                .child(div().h(px(if self.topic.is_some() || self.day_rows() > 0 { super::topic::GAP } else { self.below_h })).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
-            Item::Topic(_) => div().into_any_element(),
+            Item::Topic(_) | Item::Day(_) => div().into_any_element(),
         };
         let targets = r.targets.into_inner();
         self.handle_targets.extend(targets);
@@ -1934,7 +1959,7 @@ impl Editor {
             if let Some(r) = range && let Some(b) = l.rects_for(r).into_iter().next() { return Some(b) }
         }
         // or in a section shown under it
-        self.topic_probe(needle, cx)
+        self.topic_probe(needle, cx).or_else(|| self.day_probe(needle, cx))
     }
 
     /// devtools `sel`: the caret's unit (in document order), offset, x and y on the page, the
@@ -2159,6 +2184,7 @@ impl Editor {
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
+        self.sync_attach(cx);
         self.sync_embeds(window, cx);
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
@@ -2228,9 +2254,11 @@ impl Editor {
         self.which_key.2 = active;
         self.touch_frame(focused, window, cx);
         self.sync_topic(window, cx);
+        self.sync_days(window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.hold_topic_row(cx);
+        self.hold_day_row(cx);
         self.sync_lit(window);
         let generation = self.core.generation;
         // Typing keeps the units (the blocks are the same), and the formula numbers unless a formula's block was typed in.
@@ -2249,6 +2277,7 @@ impl Editor {
 
         let flow = self.flow.is_some().then(|| self.flow_column(window, cx));
         let topic_layer = self.topic_layer(window, cx);
+        let day_bar = self.day_bar(cx);
         let entity = cx.entity();
         let focus = self.focus.clone();
         let dragging = self.dragging;
@@ -2537,6 +2566,7 @@ impl Editor {
             .children(comments)
             .when(whole, |d| d.child(self.page_scrollbar()))
             .children(topic_layer)
+            .children(day_bar)
             .children(file_line)
             .children(catalogue)
             .children(overlays)
@@ -3031,6 +3061,8 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
                 div()
                     .id(("row", id.0))
                     .flex()
+                    // (its line is the one of what it holds, drawn right after it)
+                    .when_some(holds(b), |d, down| d.h_0().relative().top(px((down - lh / 2.).max(0.))))
                     .when(rtl, |d| d.flex_row_reverse())
                     .child(
                         div()
@@ -3065,6 +3097,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             first_line_indent: false,
             dim_marks: false,
             link_underline: false,
+            tones: None,
             doc_font: true,
             font: None,
             italic: false,
@@ -3074,6 +3107,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             shift: Point::default(),
             caption_math: false,
             ellipsis: false,
+            files: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -3355,7 +3389,7 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
             return div();
         }
         let indent = theme::style().num("list.indent");
-        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        div().when(!rtl, |d| d.pl(px(indent))).when(rtl, |d| d.pr(px(indent))).mt(px(if holds(b).is_some() { 0. } else { theme::block_gap() })).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 }
 

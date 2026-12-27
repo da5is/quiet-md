@@ -124,6 +124,7 @@ impl Store {
         };
         #[cfg(test)]
         if let Some(f) = crate::disk::AFTER_LOOK.with(|h| h.borrow_mut().take()) { f(&self.path(id)) }
+        self.follow_edits(id, &disk, false);
         self.loaded.borrow_mut().insert(id.to_string(), disk.clone());
         let written = outside.then(|| self.written.borrow_mut().insert(id.to_string(), false));
         match self.write_doc_against(id, &laid.doc, Some(disk.clone()), true) {

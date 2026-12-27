@@ -7,6 +7,25 @@ use crate::library_paths::{INTERNAL, apart, assets_in, place};
 use crate::vfs::{self, KindExt, PathExt};
 use std::path::{Path, PathBuf};
 
+/// A file beside a folder's documents that is none: its name, its size, nothing read of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherFile { pub path: PathBuf, pub name: String, pub size: u64 }
+
+/// The files right in `dir` that no list of documents or pictures has (Word, Excel, PowerPoint, PDF, …),
+/// by name. Only the folder is read: a file still online stays there.
+pub fn others_in(dir: &Path) -> Vec<OtherFile> {
+    const LISTED: usize = 10_000;
+    let Ok(all) = vfs::read_dir(dir) else { return vec![] };
+    let mut out: Vec<OtherFile> = all.flatten().take(LISTED).filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // `~$Plan.docx`: Word's own while the file is open
+        if name.starts_with(['.', '~']) || !crate::doc_kind::names_other_file(&name) || !e.file_type().is_ok_and(|t| t.is_file()) { return None }
+        Some(OtherFile { path: e.path(), size: e.metadata().map(|m| m.len()).unwrap_or(0), name })
+    }).collect();
+    out.sort_by(|a, b| crate::natural::cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 /// The file an iCloud placeholder stands for: `.<name>.icloud` is `<name>`, its contents left in
 /// iCloud ("Optimize Mac Storage", macOS 13 and earlier; later ones keep the name and fetch on read).
 /// Never uploaded itself, and never taken as its file gone ([`scan`]).
@@ -231,4 +250,19 @@ pub fn remove(root: &Path, path: &str) -> Result<(), String> {
     let mut dir = p.parent();
     while let Some(d) = dir && d != root && vfs::remove_dir(d).is_ok() { dir = d.parent() }
     Ok(())
+}
+
+#[cfg(test)]
+mod other_file_tests {
+    use super::*;
+    /// Office files and PDFs by name, with their sizes; no page, picture, folder or lock file of Word's.
+    #[test]
+    fn the_files_that_are_no_documents() {
+        let d = crate::vfs::TestDir::new("quiet-others");
+        for (n, t) in [("Plan 10.docx", "1234"), ("Plan 2.DOCX", "12"), ("Costs.xlsx", ""), ("Talk.pptx", "x"), ("Scan.pdf", "x"), ("Note.md", "x"), ("Page.html", "x"), ("photo.png", "x"), ("~$Plan 2.docx", "x"), (".hidden.docx", "x"), ("v1.2", "x")] { std::fs::write(d.join(n), t).unwrap(); }
+        std::fs::create_dir(d.join("Old.docx")).unwrap();
+        let got: Vec<(String, u64)> = others_in(&d).into_iter().map(|f| (f.name, f.size)).collect();
+        assert_eq!(got, [("Costs.xlsx".to_string(), 0), ("Plan 2.DOCX".into(), 2), ("Plan 10.docx".into(), 4), ("Scan.pdf".into(), 1), ("Talk.pptx".into(), 1)]);
+        assert!(others_in(&d.join("gone")).is_empty());
+    }
 }

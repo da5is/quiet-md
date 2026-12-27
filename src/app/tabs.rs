@@ -501,7 +501,10 @@ impl Workspace {
         }
     }
 
-    fn face_of(&self, t: &Tab) -> (SharedString, Glyph) {
+    fn face_of(&self, t: &Tab, cx: &App) -> (SharedString, Glyph) {
+        // a day's note that has no file yet: by the name it will have
+        let (view, current, editor) = match &t.state { Some(s) => (s.view, &s.current, &s.editor), None => (self.view, &self.current, &self.editor) };
+        if view == View::Doc && current.is_none() && let Some(e) = editor.as_ref().map(|e| e.read(cx)).filter(|e| e.draft.is_some()) { return (e.core.doc.title.text.clone().into(), Glyph::Icon("doc")) }
         match &t.state {
             Some(s) => self.tab_face(s.view, &s.current, &s.folder_current, &s.pending),
             None => self.tab_face(self.view, &self.current, &self.folder_current, &self.tab_pending),
@@ -541,7 +544,7 @@ impl Workspace {
             room / n as f32 >= TITLE_W
         };
         let tabs = p.tabs.iter().enumerate().map(|(i, t)| {
-            let (title, glyph) = self.face_of(t);
+            let (title, glyph) = self.face_of(t, cx);
             let active = i == p.active;
             let id = t.id;
             let pinned = t.pinned;

@@ -359,6 +359,10 @@ impl SharedStore {
     pub fn with<R>(&self, id: Option<&str>, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
         match id { Some(id) => self.on_res(id, f), None => self.put(None, |s, _| f(s)) }
     }
+    /// Moves with every listing, and every row brought up to date after a save.
+    pub fn listing(&self) -> u64 { self.0.borrow().entries_gen }
+    /// `f` on the library of top-level folder `key`.
+    pub fn in_top<R>(&self, key: &str, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> { self.put(Some(&top_row(key)), |s, _| f(s)) }
     /// `f` on every open top-level folder's library.
     pub fn each(&self, mut f: impl FnMut(&mut Store)) {
         for r in self.0.borrow_mut().tops.folders.iter_mut() { if let Some(s) = r.store.as_mut() { f(s); } }

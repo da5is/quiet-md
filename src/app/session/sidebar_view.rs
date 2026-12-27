@@ -7,7 +7,7 @@ use crate::store::Entry;
 use crate::theme::{self, Theme};
 use crate::design::{Button, ButtonSize, Pointer};
 use crate::ui::{TipExt, icon, ui_text};
-use crate::sidebar_tree::footer::{Foot, FootAct, HeadAct, OnFoot, OnHead, foot, section};
+use crate::sidebar_tree::footer::{DayAct, Foot, FootAct, HeadAct, OnFoot, OnHead, days, foot, section};
 use crate::sidebar_tree::row_menu::OnBatch;
 use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
@@ -62,7 +62,18 @@ impl Workspace {
         let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
         let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
 
-        let nav = div().flex_none();
+        // An Obsidian vault with daily notes: today's a click away.
+        self.note_day();
+        let days = (self.has_daily() && !self.batch.read(cx).on()).then(|| {
+            let ws = cx.entity().downgrade();
+            let to: crate::sidebar_tree::footer::OnDay = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| match a {
+                DayAct::Today => w.open_today(window, cx),
+                DayAct::Prev => w.step_day(true, window, cx),
+                DayAct::Next => w.step_day(false, window, cx),
+            }); });
+            div().px(px(SB_X)).pb(px(6.)).child(days(self.on_today(cx), &to))
+        });
+        let nav = div().flex_none().children(days);
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.

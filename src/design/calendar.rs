@@ -27,7 +27,7 @@ fn from_days(days: i64) -> Day {
 }
 
 /// Today, here.
-pub fn today() -> Day { let (y, m, d, ..) = fdl_core::time::civil(fdl_core::time::now()); (y, m, d) }
+pub fn today() -> Day { let (y, m, d, ..) = fdl_core::time::civil_at(fdl_core::time::now(), fdl_core::time::offset_now()); (y, m, d) }
 
 /// The month `by` months from (year, month).
 pub fn step(year: i64, month: u32, by: i32) -> (i64, u32) {

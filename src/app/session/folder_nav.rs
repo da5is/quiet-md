@@ -141,17 +141,21 @@ impl Workspace {
         // a phone's page (in 批量管理 here) has no 瀑布流
         if !self.phone(window) && view.is_none_or(|v| v == crate::masonry::PageView::Masonry) {
             let body = self.render_masonry(&id, &children, window, cx).unwrap_or_else(|| div().flex_1().into_any_element());
-            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
+            let files = self.other_files(&id, false, cx);
+            return div().size_full().flex().flex_col().child(header).child(body).children(files).into_any_element();
         }
         // 表格: the folder's pages as a 数据表, a column per property (`folder_table.rs`)
         if !self.phone(window) && view == Some(crate::masonry::PageView::Table) {
             let (dir, views) = (self.table_dir(&id), self.folder_page.read(cx).masonry.table_views(&id));
             let body = self.folder_tables.update(cx, |t, cx| t.body(&id, dir, views, window, cx));
-            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
+            let files = self.other_files(&id, false, cx);
+            return div().size_full().flex().flex_col().child(header).child(body).children(files).into_any_element();
         }
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
         // a phone's 批量管理 keeps the cards its page had (`shows_grid`)
+        let files = self.other_files(&id, children.is_empty(), cx);
+        if children.is_empty() && let Some(files) = files { return div().size_full().flex().flex_col().child(header).child(files).into_any_element() }
         let grid = if self.phone(window) { self.shows_grid(window, cx) } else { view == Some(crate::masonry::PageView::Grid) } && !children.is_empty();
         let body = if children.is_empty() && crate::cloud::ui::mobile::first_downloading(&self.entries, &id, cx) {
             // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
@@ -165,7 +169,13 @@ impl Workspace {
             let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
             self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
         };
-        div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
+        div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).children(files).into_any_element()
+    }
+
+    /// A folder's Word, Excel and other files, in a vault (`folder_page::files`).
+    fn other_files(&self, id: &str, alone: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let store = &self.store;
+        self.folder_page.update(cx, |p, cx| p.other_files(id, alone, store, cx))
     }
 
     /// A folder's row menu (`folders::row_menu`), and its 排序 submenu when open.

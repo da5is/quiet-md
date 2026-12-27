@@ -8,6 +8,8 @@ actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, Impo
 // 前往 › 后退 / 前进 / 上层文件夹 (`nav_history`), 放大 / 缩小 / 实际大小 (`zoom`), 编辑 / 阅读 and the
 // 快捷键 drawer (`modes`): pages and boards bind them in their own key contexts too.
 actions!(nav_history, [GoBack, GoForward, GoUp]);
+// 前往 › 今天 / 前一篇日记 / 后一篇日记, of an Obsidian vault with daily notes (`app::session::create`).
+actions!(daily, [GoToday, GoPrevDay, GoNextDay]);
 actions!(workspace, [ZoomInText, ZoomOutText, ResetTextZoom, EditMode, ReadMode, ToggleShortcuts]);
 // 复制路径 / 复制相对路径 of the page in front (`copy_path`).
 actions!(workspace, [CopyPath, CopyRelativePath]);

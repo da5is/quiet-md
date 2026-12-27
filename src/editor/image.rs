@@ -2121,6 +2121,8 @@ impl Editor {
 
     /// `file_drag_move` at `p`, `inside` the page.
     pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
+        // (over a section or a day under the page: that one's to take)
+        let inside = inside && !self.under_page(p);
         let slot = if inside && let [path] = paths && super::html_preview::html_path(path) {
             self.block_bounds.borrow().iter().find_map(|(&id, bounds)| {
                 (bounds.contains(&p) && matches!(self.core.kind_of(id), Some(BlockKind::Html(s)) if s.source.is_empty())).then_some(id)
@@ -2218,6 +2220,8 @@ impl Editor {
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
     /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
     pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        // A vault's page: any file, where the vault keeps them (attach.rs).
+        if let Some(to) = self.attachments(cx) { return self.attach(to, paths.iter().cloned().map(super::attach::Given::File).collect(), target, window, cx) }
         let dir = self.files_dir(cx);
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();

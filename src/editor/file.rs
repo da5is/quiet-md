@@ -996,6 +996,7 @@ impl Editor {
     /// Copies `paths` into the library off the main thread, then inserts
     /// them at `target` (or the caret).
     pub(super) fn import_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.attachments(cx) { return self.attach(to, paths.into_iter().map(super::attach::Given::File).collect(), target, window, cx) }
         // A Markdown file keeps no attachments (dropped images still come in as images).
         if self.markdown { return; }
         let assets = self.files_dir(cx);

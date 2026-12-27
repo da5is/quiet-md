@@ -203,6 +203,17 @@ impl Workspace {
         self.run_file_history(window, cx);
     }
 
+    /// 撤销 in the toast of a page a link made: the page goes while it is still empty and nothing was done since.
+    pub(crate) fn undo_making(&mut self, token: u64, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_history.busy || self.store.file_task_busy() || self.tree_writes_pending() || self.file_history.undo.last().is_none_or(|r| r.token != token) { return }
+        let typed = self.current.as_deref() == Some(id) && self.unsaved || self.store.file_path(id).is_none_or(|p| fdl_core::vfs::metadata(p).map_or(0, |m| m.len()) != 0);
+        if typed { return self.show_toast(crate::l10n::tr("这篇笔记已经有内容了，没有撤销", "This note has text by now, so it was kept"), cx) }
+        // back to the page the link is in, or the tab it was opened in closed
+        if self.current.as_deref() == Some(id) { match self.nav.back.last().cloned() { Some(from) => { self.open_in(&from, crate::shell::OpenIn::Here, window, cx); } None if self.tabs.count() > 1 => self.close_front_tab(window, cx), None => {} } }
+        self.file_history.requests.push_back(false);
+        self.run_file_history(window, cx);
+    }
+
     fn run_file_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_history.busy || self.file_history.requests.is_empty() { return; }
         if self.tree_writes_pending() {

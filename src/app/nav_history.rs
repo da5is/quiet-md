@@ -151,6 +151,7 @@ impl NavHistory {
 /// editor's 移到文首 (its context is deeper); the 前往 menu's item works there too.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None)]);
+    cx.bind_keys([KeyBinding::new("cmd-shift-y", crate::shell::GoToday, None), KeyBinding::new("alt-pageup", crate::shell::GoPrevDay, None), KeyBinding::new("alt-pagedown", crate::shell::GoNextDay, None)]);
     #[cfg(target_family = "wasm")]
     { web::listen(cx); crate::web_parts::init(cx); }
     if crate::shortcuts::mac() { cx.bind_keys([KeyBinding::new("cmd-up", GoUp, None)]); }

@@ -86,3 +86,53 @@ fn vault_check_reports_and_writes_no_file() {
     assert_eq!(quiet(&home, &["vault", "check", home.to_str().unwrap()]).status.code(), Some(1), "no vault");
     assert_eq!(quiet(&home, &["vault", "fix"]).status.code(), Some(2));
 }
+
+/// `quiet lint`: a diff by default, nothing written until `--apply`, then only that note and only how it is written.
+#[test]
+fn lint_shows_before_it_writes() {
+    let (dir, home) = vault();
+    let page = dir.join("pages/Loose.md");
+    std::fs::write(&page, "# Loose\nwords \n\n\n\n* one\n#### [[Alpha]]\nhttps://e.com").unwrap();
+    let lib = dir.to_str().unwrap();
+    let before = all(&dir);
+    let run = |args: &[&str]| quiet(&home, &[&["--library", lib, "lint", "pages/Loose.md"], args].concat());
+    let o = run(&[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let t = text(&o);
+    assert!(t.contains("-words \n+\n+words\n") && t.contains("+<https://e.com>\n") && t.contains("trailing-spaces") && t.contains("pages/Loose.md:7  heading level 4") && t.ends_with("would change; --apply writes it\n"), "{t}");
+    let o = run(&["--check"]);
+    assert!(o.status.code() == Some(1) && !text(&o).contains("+words"), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&run(&["--levels", "--json"]).stdout).unwrap();
+    assert_eq!((v["changed"].as_bool(), v["applied"].as_bool(), v["rules"]["header-increment"].as_u64()), (Some(true), Some(false), Some(1)));
+    for bad in [&["--check", "--apply"][..], &["pages/Plan.md"]] { assert_eq!(run(bad).status.code(), Some(2)); }
+    assert!(!quiet(&home, &["--library", lib, "lint", "pages", "--apply"]).status.success(), "a folder");
+    assert!(before == all(&dir), "nothing is written by looking");
+
+    assert!(text(&run(&["--apply"])).contains("linted"));
+    let now = std::fs::read_to_string(&page).unwrap();
+    assert_eq!(now, "# Loose\n\nwords\n\n* one\n\n#### [[Alpha]]\n\n<https://e.com>\n");
+    assert!(run(&["--check"]).status.success());
+    assert!(run(&["--levels", "--apply"]).status.success());
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), now.replace("####", "##"));
+    let mut after = all(&dir);
+    after.insert(page.clone(), before[&page].clone());
+    assert!(before == after, "that note and no other file");
+    // An empty topic stays empty.
+    assert!(quiet(&home, &["--library", lib, "lint", "topics/Alpha.md", "--apply"]).status.success());
+    assert_eq!(std::fs::metadata(dir.join("topics/Alpha.md")).unwrap().len(), 0);
+}
+
+/// Where notes name a page without linking to it, and what a link there would make of the line; no file changes.
+#[test]
+fn mentions_are_shown_and_nothing_is_linked() {
+    let (dir, home) = vault();
+    let lib = dir.to_str().unwrap();
+    std::fs::write(dir.join("pages/Loose.md"), "# Loose ends\n\nAsk ALPHA about it, not [[Alpha]] or `Alpha`.\n\n- alpha again\n").unwrap();
+    let before = all(&dir);
+    let o = quiet(&home, &["--library", lib, "mentions", "Alpha", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&text(&o)).unwrap();
+    let at: Vec<_> = v["places"].as_array().unwrap().iter().filter(|p| p["source"].as_str().unwrap().contains("Loose")).map(|p| (p["line"].as_u64().unwrap(), p["linked"].as_str().unwrap().to_string(), p["role"].as_str().unwrap().to_string())).collect();
+    assert_eq!(at, [(3, "Ask [[Alpha|ALPHA]] about it, not [[Alpha]] or `Alpha`.".into(), "mention".into()), (5, "- [[Alpha|alpha]] again".to_string(), "item".to_string())]);
+    assert!(text(&quiet(&home, &["--library", lib, "mentions", "topics/Alpha.md"])).contains("(linked, it sends the item)"));
+    assert!(before == all(&dir));
+}

@@ -29,6 +29,8 @@ pub fn write_narrow(doc: &Document, opts: &Options) -> Option<Export> {
     let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, page: opts.page, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
     let norm = body.replace("\r\n", "\n");
     if norm.contains('\r') { return None }
+    // (as over any file that is there: an escape its author wrote is one to keep)
+    let _bare = BareHtml::set(false);
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
     let mut pieces = w.pieces(&doc.blocks);
     w.lines(&mut pieces);
@@ -57,6 +59,22 @@ pub fn write_narrow(doc: &Document, opts: &Options) -> Option<Export> {
         }
     }
     None
+}
+
+/// `doc` in place of what `opts.original` holds, after front matter `front`: in an Obsidian vault only the
+/// lines of what changed (`write_narrow`), where that says it; the way `write_file_with` keeps lines elsewhere.
+pub fn write_edited(doc: &Document, front: &str, opts: &Options) -> Export {
+    let narrow = || {
+        let o = opts.original.filter(|_| opts.attach.is_some())?;
+        let o = o.trim_start_matches('\u{feff}');
+        let (was, body) = front_matter(o);
+        // (an empty note's first words are a file written afresh)
+        if body.trim().is_empty() || front.is_empty() != was.is_empty() || !front.is_empty() && !front.ends_with('\n') { return None }
+        let mut out = write_narrow(doc, &Options { original: Some(o), ..*opts })?;
+        if front != was { out.text.replace_range(..was.len(), front); }
+        Some(out)
+    };
+    narrow().unwrap_or_else(|| write_file_with(doc, front, opts))
 }
 
 /// The file's lines with `edits` made (in order, none over another).
@@ -109,10 +127,12 @@ impl Narrow<'_> {
             let n = out.len();
             let gone_into = pairs && (0..to_old - i).all(|k| {
                 let (a, b, s) = (&old[was[i + k].at], &new[pieces[j + k].at], &spans[was[i + k].at]);
-                self.inside(a, s, b) && self.under(s.kids[0].from, prefix, a).is_some_and(|mark| {
+                // (what is on the item's own line, a picture or a file, is not under it)
+                let own = usize::from(a.kind.is_list() && s.kids.first().is_some_and(|k| k.from <= s.from));
+                self.inside(a, s, b, own) && self.under(s.kids[own].from, prefix, a).is_some_and(|mark| {
                     let mut w = self.writer();
-                    let (x, y) = (w.pieces(&a.children), w.pieces(&b.children));
-                    self.level(&a.children, &x, &s.kids, &b.children, &y, &mark, (s.from, s.to), out).is_some()
+                    let (x, y) = (w.pieces(&a.children[own..]), w.pieces(&b.children[own..]));
+                    self.level(&a.children[own..], &x, &s.kids[own..], &b.children[own..], &y, &mark, (s.from, s.to), out).is_some()
                 })
             });
             if !gone_into {
@@ -123,11 +143,11 @@ impl Narrow<'_> {
         }
     }
 
-    /// Whether what changed from `a` to `b` is all under its own line, and those under it have lines of their own.
-    fn inside(&self, a: &Block, s: &Lines, b: &Block) -> bool {
+    /// Whether what changed from `a` to `b` is all under its own line (which its first `own` children are on), and those under it have lines of their own.
+    fn inside(&self, a: &Block, s: &Lines, b: &Block, own: usize) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) || a.children.is_empty() || b.children.is_empty() || s.kids.len() != a.children.len() { return false }
-        // (one that starts on the item's own line is not below it)
-        if a.kind.is_list() && s.kids.iter().any(|k| k.from <= s.from) { return false }
+        if a.children.len() <= own || b.children.len() <= own || own > 0 && !crate::model::same_but_ids(&a.children[0], &b.children[0]) { return false }
+        if a.kind.is_list() && s.kids[own..].iter().any(|k| k.from <= s.from) { return false }
         let quote = matches!(a.kind, BlockKind::Quote | BlockKind::Callout { .. });
         // A callout's title is the first of its children.
         if matches!(a.kind, BlockKind::Callout { .. }) && !crate::model::same_but_ids(&a.children[0], &b.children[0]) { return false }
@@ -298,4 +318,42 @@ pub fn lines_changed(text: &str, was: &Document, doc: &Document) -> Option<Vec<(
     }
     if fresh || i < a.len() { run(i, a.len()); }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page of a vault is written with what was edited and nothing else (`write_edited`); a million characters of
+    /// one, printed with `--nocapture`, in the time the whole way takes.
+    #[test]
+    fn an_edited_paragraph_keeps_its_heading_close() {
+        let vault = Attach { vault: "/v".into(), folder: String::new(), wiki: true, format: "shortest".into(), lines: true };
+        fn opts<'a>(was: &'a str, vault: &'a Attach) -> Options<'a> { Options { original: Some(was), attach: Some(vault), ..Default::default() } }
+        let edit = |was: &str, f: &dyn Fn(&mut Document)| { let mut d = parse_file(was, "t", None); f(&mut d); write_edited(&d, front_matter(was).0, &opts(was, &vault)).text };
+        let push = |k: usize| move |d: &mut Document| d.blocks[k].text.push("!", Marks::default());
+        assert_eq!(edit("# A\nwords\n## B\n- x\n", &push(1)), "# A\nwords!\n## B\n- x\n");
+        assert_eq!(edit("# A\nwords\n## B\n- x\n", &push(0)), "# A!\nwords\n## B\n- x\n");
+        assert_eq!(edit("---\na: 1\n---\n# A\nwords\n", &|d| { d.blocks[1].text.push("!", Marks::default()); d.props = None; }), "---\na: 1\n---\n# A\nwords!\n");
+        assert_eq!(edit("# A\r\nwords\r\n```js title=\"x\"\r\n1\r\n```", &push(1)), "# A\r\nwords!\r\n```js title=\"x\"\r\n1\r\n```");
+        assert_eq!(edit("# A\nwords\n```js title=\"x\"\n1\n```\n", &push(2)), "# A\nwords\n```js title=\"x\"\n1!\n```\n");
+        // Its own lines gone, those beside it stay.
+        assert_eq!(edit("# A\nwords\nmore\n## B\n", &|d| { d.blocks.remove(1); }), "# A\nmore\n## B\n");
+        // An empty note's first words, and other folders, as ever.
+        assert_eq!(edit("", &|d| d.blocks = vec![Block::new(BlockKind::Heading { level: 1, seq_auto: false }, RichText::plain("A")), Block::text("b")]), "# A\n\nb\n");
+
+        let part = "## Week\nSome words with a [[Link]] and **more** of them, on a line of their own.\n- an item\n- [ ] a task\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n";
+        let long = part.repeat(1_000_000 / part.len());
+        let mut d = parse_file(&long, "t", None);
+        let k = d.blocks.len() / 2;
+        let k = (k..).find(|&k| d.blocks[k].kind == BlockKind::Text).unwrap();
+        d.blocks[k].text.push("!", Marks::default());
+        let t = web_time::Instant::now();
+        let _ = write_file_with(&d, "", &opts(&long, &vault)).text;
+        let whole = t.elapsed();
+        let t = web_time::Instant::now();
+        let out = write_edited(&d, "", &opts(&long, &vault)).text;
+        eprintln!("a million characters written: whole {whole:?}, only what changed {:?}", t.elapsed());
+        assert_eq!(out.len(), long.len() + 1);
+    }
 }
