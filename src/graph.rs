@@ -391,7 +391,8 @@ impl Render for GraphView {
                 .on_pinch(cx.listener(|g, ev: &PinchEvent, _, cx| { g.zoom_by(1. + ev.delta, Some(ev.position)); cx.notify(); }))
                 .on_key_down(cx.listener(|g, ev, _, cx| g.key(ev, cx)))
                 .child(canvas(move |b, _, cx| {
-                    this.update(cx, |g, _| { g.bounds.set(b); if g.fit && !g.shown.at.is_empty() { g.fit_to(b.size); } });
+                    // (brought into view, how large it is now is said in the next frame)
+                    this.update(cx, |g, _| { g.bounds.set(b); if g.fit && !g.shown.at.is_empty() { g.fit_to(b.size); true } else { false } }).then(|| { let this = this.downgrade(); cx.defer(move |cx| { let _ = this.update(cx, |_, cx| cx.notify()); }) });
                     paint::Scene::of(this.read(cx), b)
                 }, |_, scene, window, cx| scene.paint(window, cx)).size_full()))
             .children(say.map(|s| div().absolute().inset_0().flex().items_center().justify_center().text_size(px(13.)).text_color(color::muted_foreground()).child(s)))

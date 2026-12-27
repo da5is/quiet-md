@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0 to 5 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Everything else is a proposal. The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 to 6 are built, but for the list of unlinked mentions on a topic page (6.6). Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Phase 6: the graph, the command palette, other files in the list, comments and highlights, a topic on paper (6.3, 6.6 to 6.11). The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -44,7 +44,7 @@ Most of the hard parts exist: in-place saves that keep untouched lines, merging 
 
 **Shrink guard (F10).** An outside change that empties a note, or removes more than 75% of a note of 20 blocks or more, is not taken in at once. The editor keeps its text and looks again shortly. If the file stays that way, a bar offers "Use the file" or "Keep mine", and the previous text goes to a recovery copy first. The same check runs before a merge. The thresholds are outl's; they are a starting point.
 
-`docs/compat/obsidian.md` lists the smaller syntax gaps: block ids do not scroll, and `%%comments%%` and `==highlight==` show as plain text.
+`docs/compat/obsidian.md` lists the smaller syntax gaps.
 
 ### 3.1 Removing version history
 
@@ -283,11 +283,12 @@ A `VaultProfile` reads `.obsidian/app.json` and `daily-notes.json` and never wri
 | Always update links on rename | Done, `[[…]]` and `![[…]]` | Fixture tests; undo exists |
 | No delete prompt | Done for a single note; it can be undone | None |
 | Inline title hidden | Hidden when `showInlineTitle` is off | Done |
-| Show docx, xlsx, pptx | Not listed; html is | List them; they open in their own app (phase 6: a row of the list is a document everywhere in the code) |
+| Show docx, xlsx, pptx | Under a folder's page | Done, 6.3; not in the sidebar's tree |
 | Search, tags, file list | Done | Apply the exclusions |
 | Outgoing links | Read from the index (5.1) | Done |
-| Graph, command palette | None | New, phase 6 |
-| Properties, slash commands, outline and other plugins that are off | On or available | Hidden in vault mode |
+| Graph, command palette | Ctrl+G, Ctrl+P | Done, 6.8 and 6.7 |
+| Properties and outline, when off in `core-plugins.json` | Hidden | Done, 6.11 |
+| Slash commands and other plugins that are off | Available | None: each would need a switch of its own |
 
 ### 6.2 Daily note and new topics
 
@@ -349,6 +350,10 @@ Everything put in a Markdown page of a vault goes one way (`src/editor/attach.rs
 - `pages/attachments/` is read, never written to or tidied.
 
 **How files show.** A line that is only `![[file.docx]]`, or a list item, task or numbered item that is only that, is a card with the file's kind, name (or alias) and size; a click opens it in its own app, an `.html` too. A picture is a picture. In a list the card is on the item's own line, beside its mark; what is under the item stays under it. Among words, `![[file.docx]]` reads as a link. A file that isn't there is said to be missing; a name several files have says so and asks on the click. Two pictures of one name don't ask: the page's folder, then the attachments folder has it, as before. The words stay in the document as they are, so the page is written back byte for byte.
+
+**In the file list.** A folder's page lists its other files under what it shows: Word, Excel, PowerPoint, PDF and the rest of `doc_kind::FILES`, but for pictures (瀑布流 shows them) and what is a page already. The part is folded to a count, and open by itself in a folder with no pages, such as `attachments/`; in a vault such a folder is in the sidebar too, where before it was left out. A click opens the file in its own app; one that would run a program is shown in its folder instead. A right click offers both.
+
+They are no documents (`library_files::others_in`, `src/folder_page/files.rs`): only the folder is read, off the window's thread, for names and sizes, so a file still online stays there, and none is in the index, the search or the sidebar's tree, where a row is a document everywhere in the code. Renaming and deleting are not offered. A rename would have to rewrite `![[…]]` in every note, and a delete would leave them broken; Obsidian does the first, and "Show in Explorer" leads to the file.
 
 ### 6.4 Lint
 
@@ -415,6 +420,61 @@ Where two styles are used alike the Linter's defaults win: `-`, `1.`, `*`, `**`.
 
 A collapsed list on a topic page shows where its name appears without a link. Linking one is a single, previewed edit in the source. There is no "link all", since links are not to be backfilled.
 
+**Built: finding and linking, and `quiet mentions PAGE`** (reads only; `--json` has each line as linking it would make it).
+
+- `LinksJob::unlinked` runs on another thread: the index says which notes have the name in their words, only those are read. Whole words, letter case aside; Chinese and the like need no space around. Not in links and embeds, code, equations, addresses, tags, block ids or front matter, nor in a line with a comment in it. The name is the file's; `aliases` are not looked for. Conflict copies and the page itself are left out. Newest daily note first.
+- `Store::preview_link` gives the line before and after, and the link's role there: in a heading or a list item it would send that section or item to the page, which the preview has to say. The words stay as written (`[[Alpha|ALPHA]]`), a name several notes have is linked by its path, and in a table the `|` is escaped. The text is read again before and after: if anything but that one link reads differently, or the note changed since, there is no preview.
+- `Store::link_mention` writes it, through `rewrite_text`: that line and no other, only over the text just read. An open editor takes it in as a change from outside.
+
+**Not built: the list on the page.** It goes in `src/editor/topic/`, after the mentions:
+
+1. A second collapsed group, "Unlinked mentions". Its count is not known before it is opened. Opening it asks `store.with(Some(&id), |s| Ok(s.links_job(&id)))` and runs `job.unlinked()` on the background executor, as `Pane` does for `run()`; an answer the library has moved past is dropped the same way.
+2. A row per `Unlinked`: the note and day as a mention's row, `spot.text` with `spot.at` marked. A click opens the note at the line.
+3. "Link" on the row shows `preview_link(page, m)`: `before`, `after`, and for `Role::Heading` and `Role::Item` that the section or item will then be shown here. Apply saves the note first when it is open with edits (`Ask::WhenSaved`), then calls `link_mention`; `Ok(false)` means the place changed: say so and ask again.
+
+### 6.7 Command palette
+
+Ctrl+P (⌘P), in any library: Obsidian's key, which nothing in Quiet had. A board keeps its own palette on Ctrl+Shift+P.
+
+- **No second list.** Each time it opens it takes the menu bar (`app::menu_bar`), the open page's ⋯ menu with its submenus (`docmenu::commands`) and the shortcuts of Settings (`shortcuts::rows`), each command once. One added to any of them is in it.
+- **Only what applies.** What nothing in the window listens to is left out (GPUI's own answer, for the page's text wherever the keyboard was), and what `command_palette::applies` rules out: Back with nowhere to go, Edit Mode while editing, daily notes and the graph without a vault, what a Markdown file can't hold, what changes a page that is read-only.
+- **Finding.** Letters in order, best at the start of words and in runs (`tdm`, `dark`, `tab new`), in the label, the menu's name, and the English and Chinese names whatever the interface's language.
+- **Recent.** With nothing typed the last five run come first, then all by menu. Kept in `recent-commands.json` beside the shortcuts, never in a vault.
+- A command runs where the keyboard was.
+
+### 6.8 Graph
+
+Ctrl+G, as in Obsidian, Go › Graph and Graph of This Note, for vaults only. It is a tab of its own, one a window (`src/graph.rs`, `src/app/graph.rs`).
+
+| | |
+|---|---|
+| Nodes | Every note, and each name a link asks for that no file has (hollow). A topic, a note something is sent to, is blue; a daily note paler than others. Larger with more links |
+| Lines | One a pair. Stronger where one sends the other a section or an item, fainter for mentions and embeds. An ambiguous link joins each note it may mean |
+| Left out | Tags, attachments, `.obsidian/`, `.github/`, `.trash/`, conflict copies |
+| At first | Unresolved names and orphans as `.obsidian/graph.json` says (`hideUnresolved`, `showOrphans`), shown by default; two buttons change it for the window |
+| This note | What is one step or two from the note last in front, and it follows that note when the graph is beside it |
+| Pointer | Drag moves the view, or a node, which stays there; the wheel zooms where the pointer is; over a node its neighbours stay bright. A click opens the note, with Ctrl or the middle button in a tab behind |
+| Keys | Arrows, `+`, `-`, `0` for all of it; in the search field Enter goes to the next match |
+| An unresolved node | A click asks, with a button that makes the note (6.2): a dot is easily pressed in passing |
+
+`LinkIndex::graph` makes it from the index; `link_index::layout` places it: springs, repulsion with far nodes taken in groups, a pull to the middle. It starts from fixed places and uses no function that differs between machines, so a vault always comes out the same. After a change the nodes stay where they are and only new ones look for a place; asked for anew, it is laid out afresh. Reading and layout run on another thread, and nothing is drawn while nothing changes.
+
+**Cost.** On a two-core Linux machine with software rendering, `quick` profile: laid out in 0.5 s at 2,000 notes and 2 s at 5,000, once a launch. A frame while panning or with a node lit takes 8 ms with 2,000 notes and 3,300 lines and 17 ms with 5,000 and 8,500; made-up vaults with three links a note 11 ms and 30 ms (`frames_of_thousands` prints these). Left alone it uses no processor time (`CASES=speed tools/harness/vault_graph.py`).
+
+### 6.9 Comments, highlights and block ids
+
+In a vault's page `%%comment%%` and `<!-- comment -->` are drawn dimmed, `==words==` with a highlighter and its signs dimmed, and a trailing `^id` dimmed (`markdown::marks`, `TextSpec::tones`). They stay text: typed, copied and saved as they are. A comment runs over lines, headings and lists as in 4.1.1, and a test holds the two readings together. A card that starts inside a comment opened above its section does not know of it.
+
+`[[Note#^id]]`, `[[#^id]]` and `[…](#^id)` open the note at the block that ends with `^id`; with the id on a line of its own, at the block over it.
+
+### 6.10 A topic on paper
+
+Export › PDF with Backlinks, in a vault's page: the page's text, then every section and item sent to it under its note's name, day and headings, newest first (`topic_list::on_paper`), through the exporter as it is. Filters and the order chosen in the pane are not applied, mentions are left out, and an embedded page prints as it does in any export. There is no HTML export in the app: the exporter makes HTML only on the way to the PDF, with styles for paper.
+
+### 6.11 What is off in Obsidian
+
+With Outline or Properties turned off in `.obsidian/core-plugins.json`, Quiet's outline and properties panel are not shown in that vault's pages, whatever Settings say. Both forms of the file are read; with none, nothing is hidden. Everything else stays.
+
 ## 7. Phases
 
 Each phase is its own change and can be used without the later ones.
@@ -427,7 +487,7 @@ Each phase is its own change and can be used without the later ones.
 | 3. In-place editing | `editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
 | 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
 | 5. Lint (built) | Rules, diff, route check | Linting twice equals linting once; routes never change |
-| 6. The rest | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
+| 6. The rest (built, but for 6.6's list) | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
 
 Layering: the index goes in core and reaches the CLI through `api`. The pane and scope belong to the editor view. Launch and creation belong to the shell. New modules are added to `LAYERS` in `tools/dsm/dsm.py`.
 
@@ -471,6 +531,10 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Daily note | Formats, there and back; midnight; month change; many making one file at once; online only (`vault.rs`, `store/capture/tests.rs`). The stream: which days, scrolling changes no file nor the day written in, saving and undo per day, a change outside, a task, the draft (`editor/days/tests.rs`). The app itself, from launch to attachment, comparing the vault after each: `tools/harness/vault_capture.py` |
 | Attachments | Name clash, characters Windows does not allow, two files at once, docx and image, a file of the vault, ambiguous and missing names, byte-for-byte round trip with CRLF (`store/capture/tests.rs`, `editor/days/tests.rs`) |
 | Lint | `lint/tests.rs`: a before and after table for each rule with what it must leave alone, also with CRLF; random notes and every fixture note, whole and by lines: twice equals once, the same blocks, routes and words, no other line changed. `store/lint/tests.rs`: only lines edited here, outside edits and merges, undo to the byte, empty topics, new notes' names. `editor/lint/tests.rs`: Ctrl+S, the caret, the preview. The app itself, comparing files: `tools/harness/vault_lint.py` |
+| Graph | `link_index/tests.rs`: what is joined, the fixture vault's topics against it; `link_index/layout.rs`: twice the same to the bit, nothing overlaps, places kept. `src/graph/tests.rs`: opened, dragged, searched, narrowed, following a change, the fixture vault unchanged |
+| Command palette | `src/command_palette/tests.rs`: finding, what applies, no command twice, the keyboard |
+| Unlinked mentions | `link_index/unlinked.rs`: where, and one line changed by a link, over the fixture vault too; the CLI in `crates/cli/tests/vault.rs` |
+| Marks, other files, paper | `markdown/marks.rs`, `library_files.rs`, `topic_list/tests.rs`. The app itself, comparing files: `tools/harness/vault_graph.py` |
 | Saves | `compat_obsidian.rs`: words typed in each block of each fixture note in turn change that block's own line and no other |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |
 | Performance | Index 5,000 notes and update one, against `docs/performance/goals.md` |

@@ -100,8 +100,8 @@ impl Scene {
                 }
             }
             // ---- names: the lit node's always, then the best joined, each where no other is
-            // nor over the larger dots
-            let mut taken: Vec<(f32, f32, f32, f32)> = s.order.iter().map(|&i| (at[i as usize], drawn(s.r(i as usize), self.zoom))).take_while(|(_, r)| *r >= 3.5)
+            // nor over a topic's dot
+            let mut taken: Vec<(f32, f32, f32, f32)> = s.order.iter().filter(|&&i| s.graph.nodes[i as usize].topic).map(|&i| (at[i as usize], drawn(s.r(i as usize), self.zoom))).take_while(|(_, r)| *r >= 3.5)
                 .filter(|(p, _)| p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1).take(500).map(|(p, r)| (p.x - r, p.y - r, p.x + r, p.y + r)).collect();
             let first = self.lit.map(|i| i as u32).into_iter().chain(s.centre).chain(self.found.iter().copied().take(60));
             let mut left = NAMES;

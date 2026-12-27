@@ -72,7 +72,6 @@ cpu = []
 
 def run(v, script, look="light", size=(1180, 820)):
     home = v.parent
-    cpu.clear()
     (home / "tmp").mkdir(exist_ok=True)
     kept = lambda: [d for d in (home / "tmp").glob("quiet-md-local/homes/*/vaults/*") if d.is_dir()]
     if script != "wait 100":
@@ -86,6 +85,7 @@ def run(v, script, look="light", size=(1180, 820)):
     env = {**os.environ, "HOME": str(home / "home"), "TMPDIR": str(home / "tmp"), "QUIET_MD_HOME": str(v), "FDL_SCRIPT": str(home / "s.txt"), "FDL_SHOTS": os.environ.get("SHOTS_DIR", str(home)), "FDL_NOPARK": "1", "FDL_NOBLINK": "1"}
     env.pop("XDG_DATA_HOME", None)
     with open(home / "log", "w") as log:
+        cpu.clear()
         app = subprocess.Popen([binary], env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT)
         try:
             taken, end = 0, time.time() + 180
