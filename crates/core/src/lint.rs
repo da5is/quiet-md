@@ -127,14 +127,18 @@ pub fn unified(text: &str, changes: &[Change], around: usize) -> String {
 /// `blocks`, a page read from `was` and perhaps edited since in its words only, as it is once its file is `now`
 /// (`lint` of it): the same blocks, but for the empty lines a lint takes away, the heading it adds and the levels `fix_levels` gives. None where the two texts differ in more.
 pub fn follow(blocks: &[Block], was: &str, now: &str) -> Option<Vec<Block>> {
-    let (a, b) = (crate::markdown::parse_file(was, "", None).blocks, crate::markdown::parse_file(now, "", None).blocks);
+    follow_blocks(blocks, &crate::markdown::parse_file(was, "", None).blocks, &crate::markdown::parse_file(now, "", None).blocks)
+}
+
+/// `follow` of one part of a page: `a` is what it was read as, `b` what it is once linted.
+pub(crate) fn follow_blocks(blocks: &[Block], a: &[Block], b: &[Block]) -> Option<Vec<Block>> {
     // How many empty lines come before each block that is none.
     let empties = |l: &[Block]| { let mut out = vec![0isize]; for b in l { if empty(b) { *out.last_mut().unwrap() += 1 } else { out.push(0) } } out };
-    let (x, mut y, own) = (empties(&a), empties(&b), empties(blocks));
+    let (x, mut y, own) = (empties(a), empties(b), empties(blocks));
     let mut out = vec![];
     if y.len() == x.len() + 1 { out.push(b.iter().find(|b| !empty(b))?.clone()); y.remove(0); }
     if x.len() != y.len() || own.len() != x.len() { return None }
-    let levels: Vec<Option<u8>> = b.iter().filter(|b| !empty(b)).skip(empties(&b).len() - y.len()).map(|b| match b.kind { BlockKind::Heading { level, .. } => Some(level), _ => None }).collect();
+    let levels: Vec<Option<u8>> = b.iter().filter(|b| !empty(b)).skip(empties(b).len() - y.len()).map(|b| match b.kind { BlockKind::Heading { level, .. } => Some(level), _ => None }).collect();
     let mut k = 0;
     let mut gone = x[0] - y[0];
     for b in blocks {
@@ -146,7 +150,7 @@ pub fn follow(blocks: &[Block], was: &str, now: &str) -> Option<Vec<Block>> {
     Some(out)
 }
 
-fn empty(b: &Block) -> bool { b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty() }
+pub(crate) fn empty(b: &Block) -> bool { b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty() }
 
 // ---------------------------------------------------------------- the note
 

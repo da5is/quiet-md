@@ -27,6 +27,8 @@ pub struct Scope {
     pub now: Vec<Block>,
     /// What they are an edit of, when that is not what its file was last read or saved with.
     pub base: Option<Vec<Block>>,
+    /// The lines to write it as, after a lint of it or one undone: what differs from what they say is written over these, not over the file's.
+    pub spelled: Option<String>,
 }
 
 /// What follows a section in its page.

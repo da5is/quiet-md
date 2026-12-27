@@ -665,3 +665,72 @@ fn quitting_asks_no_window(cx: &mut TestAppContext) {
 }
 impl Shown { fn copies(&self) -> Vec<String> { let mut v = vec![]; self.store.each(|s| v.extend(fdl_core::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| fdl_core::vfs::read_to_string(e.path()).unwrap()))); v } }
 impl Shown { fn quietly(&mut self, f: impl FnOnce(&mut Editor)) { let e = self.editor.clone(); self.cx.update(|_, cx| e.update(cx, |e, _| f(e))); self.settle(); } }
+
+// ---- Ctrl+S lints a card (6.4)
+
+impl Shown {
+    /// Ctrl+S in a card.
+    fn ctrl_s(&mut self, ed: &Entity<Editor>) { self.cx.update(|window, cx| ed.update(cx, |e, cx| { cx.emit(EditorEvent::Save); e.lint_edited(window, cx) })); self.cx.run_until_parked(); self.settle(); }
+    fn undone(&mut self, ed: &Entity<Editor>) { self.cx.update(|window, cx| ed.update(cx, |e, cx| { assert!(e.core.undo()); e.changed(window, cx); })); self.cx.run_until_parked(); self.saved(); }
+}
+const UNTIDY: &str = "# Top \n\n\n\n*  outside \n\n## [[T]] a\nfirst \n* one \n\n\n\n_x_ last \n\n\n\n## Other\n*  else \n\n\n\n- before \n    * ask [[T]] now \n        * kid \n    * after \n\n\n\nend ";
+
+/// Ctrl+S in a card lints the lines typed in, in its section and nowhere else, as one step of the card's; undone, the file is back to the byte.
+#[gpui::test]
+fn ctrl_s_in_a_card_lints_what_was_typed_there(cx: &mut TestAppContext) {
+    let mut v = Shown::note("cardlint", UNTIDY, cx);
+    let (_, a) = v.begin("n: T a");
+    // nothing typed: nothing linted
+    v.ctrl_s(&a);
+    assert_eq!(v.file("n.md"), UNTIDY);
+    v.typed(&a, "one", "!");
+    let caret = v.cx.update(|_, cx| a.read(cx).core.sel);
+    v.ctrl_s(&a);
+    let typed = UNTIDY.replace("* one \n", "* one!\n");
+    let linted = typed.replace("* one!\n\n\n\n", "* one!\n\n");
+    assert_eq!(v.file("n.md"), linted, "that line and the blank ones beside it");
+    assert_eq!(v.cx.update(|_, cx| a.read(cx).core.sel), caret);
+    v.ctrl_s(&a);
+    assert_eq!(v.file("n.md"), linted);
+    v.undone(&a);
+    assert_eq!(v.file("n.md"), typed, "the lint alone");
+    v.cx.update(|window, cx| a.update(cx, |e, cx| { assert!(e.core.redo()); e.changed(window, cx); }));
+    v.saved();
+    assert_eq!(v.file("n.md"), linted);
+    // The section's last line: the blank ones after it are not the section's.
+    v.typed(&a, "last", " y");
+    v.ctrl_s(&a);
+    assert_eq!(v.file("n.md"), linted.replace("_x_ last \n", "_x_ last y\n"));
+    v.leave();
+    // An item's card: its own lines.
+    let was = v.file("n.md");
+    let (_, item) = v.begin("n: ask T now");
+    v.typed(&item, "kid", " <b>");
+    v.typed(&item, "kid", " https://example.org");
+    v.ctrl_s(&item);
+    let file = v.file("n.md");
+    let (head, tail) = (was.split("* kid").next().unwrap(), was.split("* kid \n").nth(1).unwrap());
+    assert!(file.starts_with(head) && file.ends_with(tail), "{file}");
+}
+
+/// Nothing is linted from a card whose section is lost, or whose save was refused; nor what another program wrote in the section.
+#[gpui::test]
+fn a_card_out_of_its_note_is_not_linted(cx: &mut TestAppContext) {
+    let page = "## [[T]] a\n\none \n\n\n\nmore \n\n## [[T]] b\n\ntwo \n\n%% note %%\n";
+    let mut v = Shown::note("cardlintnot", page, cx);
+    let (_, a) = v.begin("n: T a");
+    v.typed(&a, "one", "!");
+    v.cx.update(|window, cx| a.update(cx, |e, cx| { e.core.enter(); e.core.insert_text("%% open"); e.changed(window, cx); }));
+    v.ctrl_s(&a);
+    assert_eq!(v.file("n.md"), page, "refused");
+    v.typed(&a, "%% open", " %%");
+    v.saved();
+    let saved = v.file("n.md");
+    assert!(saved.contains("%% open %%"));
+    let theirs = saved.replace("T]] a", "T]] renamed").replace("more \n", "more \n\n\n\nof theirs \n");
+    v.typed(&a, "one", "?");
+    v.write("n.md", &theirs);
+    v.ctrl_s(&a);
+    assert_eq!(v.file("n.md"), theirs, "lost");
+    v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+}

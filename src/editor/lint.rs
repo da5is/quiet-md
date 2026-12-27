@@ -51,20 +51,23 @@ pub(crate) fn rule_name(r: Rule) -> &'static str {
 
 fn store(cx: &App) -> Option<crate::shared_store::SharedStore> { cx.try_global::<crate::shared_store::SharedStore>().cloned() }
 
+fn rules_off() -> Vec<Rule> { crate::prefs::lint_off().iter().filter_map(|r| Rule::named(r)).collect() }
+
 impl Editor {
     /// Whether the keys are the preview's.
     pub(super) fn lint_asks(&self) -> bool { self.lint.shown.is_some() }
 
     /// A lint undone, redone or made: the page's next save writes its lines as that text has them (`Store::respell`).
     pub(super) fn sync_spelling(&mut self, cx: &App) {
+        // (a section's goes with its own save: `Core::scope_save`)
+        if self.core.is_within() { return }
         if let Some(t) = self.core.take_respell() && let Some(s) = store(cx) { let _ = s.with(Some(&self.doc_id), |s| { s.respell(&self.doc_id, &t); Ok(()) }); }
     }
 
     /// After Ctrl+S: the lines edited here, once the page is on disk.
     pub(super) fn lint_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::prefs::lint_on_save() || !self.in_vault() || self.doc_id.is_empty() || self.read_only || self.locked { return }
-        // AFTER THE MERGE OF TOPIC CARDS: lint a card's section here, `fdl_core::lint::lint(text, &rules, Ask { lines: Some(&[its lines]), closed: true, title: None })`, its lines being `core.scope_filed()`'s.
-        if self.core.is_within() { return }
+        if self.core.is_within() { return self.lint_section(window, cx) }
         let generation = self.core.generation;
         // (the save is the windows' or the day stream's, done when this update is)
         self.lint.run = Some(cx.spawn_in(window, async move |this, cx| {
@@ -80,8 +83,44 @@ impl Editor {
         }));
     }
 
+    /// The same of a section edited in its card: only its own lines, and nothing while what is typed in it is not in the file (its section is
+    /// lost, or its save was refused).
+    fn lint_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.core.generation;
+        self.lint.run = Some(cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(job)) = this.update(cx, |e, cx| if e.core.generation == generation { e.section_job(cx) } else { None }) else { return };
+            let (job, linted) = cx.background_executor().spawn(async move { let l = job.run(); (job, l) }).await;
+            let _ = this.update_in(cx, |e, window, cx| {
+                // Typed in meanwhile, here or in another view: the next Ctrl+S has all of it.
+                if e.core.generation != generation { return }
+                match e.take_section(&job, &linted, cx) { Ok(true) => { e.changed_preserving_viewport(window, cx); cx.emit(EditorEvent::Save); } Ok(false) => {} Err(why) => e.toast_kind(ToastKind::Error, refusal(why), cx) }
+            });
+        }));
+    }
+
+    /// The lint of this section's lines edited here, for another thread.
+    pub(super) fn section_job(&self, cx: &App) -> Option<fdl_core::store::LintJob> {
+        if !self.core.in_step() || self.core.scope_typed() || self.core.scope_split() { return None }
+        let (off, filed, hidden) = (rules_off(), self.core.scope_filed()?, self.core.scope_hidden());
+        store(cx)?.with(Some(&self.doc_id), |s| Ok(if s.saving(&self.doc_id) { None } else { s.lint_section(&self.doc_id, filed, hidden, &off) })).ok().flatten()
+    }
+
+    /// The section as linted, one undo step. Whether it is to be saved.
+    pub(super) fn take_section(&mut self, job: &fdl_core::store::LintJob, linted: &Linted, cx: &App) -> Result<bool, Refused> {
+        let (Some(s), Some(lines), true) = (store(cx), job.section_lines(), self.core.in_step()) else { return Ok(false) };
+        // (the file was saved from another view since, or written outside)
+        if !s.with(Some(&self.doc_id), |s| Ok(s.reads_as_text(&self.doc_id, job.text()))).unwrap_or(false) { return Ok(false) }
+        if let Some(why) = linted.refused { return Err(why) }
+        if !linted.changes.is_empty() {
+            let to = job.section(linted, &self.core.doc.blocks).ok_or(Refused::Reads)?;
+            self.core.relined(to.blocks, to.was, to.now);
+        }
+        let _ = s.with(Some(&self.doc_id), |s| { s.linted_in(&self.doc_id, lines); Ok(()) });
+        Ok(!linted.changes.is_empty())
+    }
+
     fn lint_job(&self, whole: bool, cx: &App) -> Option<fdl_core::store::LintJob> {
-        let off: Vec<Rule> = crate::prefs::lint_off().iter().filter_map(|r| Rule::named(r)).collect();
+        let off = rules_off();
         store(cx)?.with(Some(&self.doc_id), |s| Ok(if s.saving(&self.doc_id) { None } else { s.lint_job(&self.doc_id, whole, &off) })).ok().flatten()
     }
 

@@ -3,7 +3,7 @@
 //! conflict record or a recovery copy; a save of a card changes no byte outside the sections typed in; and once all is
 //! quiet every view shows what the file has. Every piece of text has a word of its own to be found by.
 
-use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, peer, save, save_open, store, typed};
+use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, open_beside, peer, save, save_open, store, typed};
 use gpui::{Context, Entity, IntoElement, Render, Window, div};
 use crate::editor::core::{Pos, Selection};
 use fdl_core::store::Store;
@@ -56,7 +56,7 @@ fn chunks(t: &str) -> Vec<String> {
 fn doc_text(d: &fdl_core::model::Document) -> String { let mut t = String::new(); d.for_each_block(|b| { t.push_str(&b.text.text); t.push('\n') }); t.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 #[derive(Default, Debug)]
-struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, guarded: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
+struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, guarded: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, day: u64, jobs: u64, wholes: u64, linted: u64, lint_refused: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
 
 struct World<'a> {
     cx: &'a mut gpui::TestAppContext, window: gpui::WindowHandle<Nothing>, _dir: vfs::TestDir, file: std::path::PathBuf, store: SharedStore, id: String,
@@ -68,6 +68,10 @@ struct World<'a> {
     /// What the other program took out of the file, to put back.
     bin: Vec<(String, String)>,
     log: Vec<String>, counts: &'a mut Counts,
+    /// The note shown whole inside another page too, as a day of the stream is: written in or not, and whether its save is due.
+    day: Option<(Entity<Editor>, bool)>,
+    /// The tab's save on another thread: what it wrote, and the tab's text it was of.
+    job: Option<(fdl_core::store::Written, u64)>,
 }
 
 impl World<'_> {
@@ -154,7 +158,7 @@ impl World<'_> {
 
     /// What `f` writes is only in the sections typed in: every other line is there, byte for byte, in the order it was.
     fn save(&mut self, f: impl FnOnce(&mut Self)) -> Result<(), String> {
-        let (was, id) = (self.text(), self.id.clone());
+        let id = self.id.clone();
         let typed: BTreeSet<String> = self.cx.update(|cx| editors(&id, None).iter().filter(|e| e.read(cx).core.scope_typed()).flat_map(|e| { let c = &e.read(cx).core; let mut m = marks(&doc_text(&c.doc)); m.extend(c.scope_heading().into_iter().flat_map(|h| marks(&h.text.text))); m.extend(c.scope_filed().into_iter().flat_map(|f| f.was.iter()).flat_map(|b| marks(&doc_text(&fdl_core::model::Document { blocks: vec![b.clone()], ..Default::default() })))); m }).collect());
         // (and what is written in those sections since: a merge may put that in a conflict's record)
         let there = self.store.with(Some(&id), |s| s.load(&id)).unwrap();
@@ -169,6 +173,14 @@ impl World<'_> {
             }
             typed.extend(own);
         } });
+        // (what is typed in the day is saved with it, or by it)
+        if CHANGED.with(|c| c.borrow().contains(&id)) && let Some((e, _)) = self.day.clone() { typed.extend(self.differs(&e).unwrap_or_default()); if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { TAB_OWN.set(true); } }
+        self.saved(typed, f)
+    }
+
+    /// `save` of what has the words `typed`.
+    fn saved(&mut self, typed: BTreeSet<String>, f: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let (was, id) = (self.text(), self.id.clone());
         self.counts.saves += 1;
         // (what is typed in the tab too is merged then, wherever it is)
         let (outside, records) = (self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap(), self.records());
@@ -179,7 +191,7 @@ impl World<'_> {
         if now == was { return Ok(()) }
         self.counts.written += 1;
         // (nor is what was written outside in the words the tab's page has another way: that is in a conflict's record)
-        if with_tab || outside && any_tab().is_some() && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
+        if with_tab || outside && (any_tab().is_some() || self.day.is_some()) && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
         let lines: BTreeSet<&str> = now.lines().collect();
         let mut at = 0;
         for c in chunks(&was) {
@@ -195,24 +207,112 @@ impl World<'_> {
 
     fn records(&self) -> usize { let mut n = 0; self.store.each(|s| n += fdl_core::remote::cloud::conflict::load(&fdl_core::app_dirs::local_data_dir(), s.key(), "n.md").len()); n }
 
-    /// The tab's own save (`Workspace::flush`).
-    fn save_tab(&mut self) {
-        let Some(t) = any_tab().filter(|_| UNSAVED_TAB.get()) else { return };
+    /// The words of what page `e` has otherwise than its file was read, and of what is beside that.
+    fn differs(&mut self, e: &Entity<Editor>) -> Option<BTreeSet<String>> {
+        let id = self.id.clone();
+        let doc = self.cx.update(|cx| e.read(cx).core.whole().into_owned());
+        let Some(read) = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id))).unwrap() else { return None };
+        let one = |b: &crate::model::Block| fdl_core::model::Document { blocks: vec![b.clone()], ..Default::default() };
+        let said = |d: &fdl_core::model::Document| d.blocks.iter().map(|b| (fdl_core::markdown::write_file(&one(b), "", None), marks(&doc_text(&one(b))))).collect::<Vec<_>>();
+        let (a, b) = (said(&read), said(&doc));
+        let mut typed = BTreeSet::new();
+        // (the blocks in both, in one order)
+        let mut same = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+        for i in (0..a.len()).rev() { for j in (0..b.len()).rev() { same[i][j] = if a[i].0 == b[j].0 { same[i + 1][j + 1] + 1 } else { same[i + 1][j].max(same[i][j + 1]) }; } }
+        let mut more = |x: &[(String, BTreeSet<String>)], i: usize| {
+            // (what comes in is in the part of the words around it)
+            typed.extend(x[i].1.iter().chain(x[..i].iter().rev().find(|b| !b.1.is_empty()).into_iter().flat_map(|b| &b.1)).chain(x[i + 1..].iter().find(|b| !b.1.is_empty()).into_iter().flat_map(|b| &b.1)).cloned());
+        };
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            if i < a.len() && j < b.len() && a[i].0 == b[j].0 { (i, j) = (i + 1, j + 1); }
+            else if j == b.len() || i < a.len() && same[i + 1][j] >= same[i][j + 1] { more(&a, i); i += 1; } else { more(&b, j); j += 1; }
+        }
+        Some(typed)
+    }
+
+    /// `f` writes page `e` whole: only what is not as the file had it.
+    fn save_whole(&mut self, e: &Entity<Editor>, f: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let id = self.id.clone();
+        let Some(typed) = self.differs(e) else { f(self); self.settle(); return Ok(()) };
+        if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { TAB_OWN.set(true); }
+        self.counts.wholes += 1;
+        self.saved(typed, f)
+    }
+
+    /// The save of the tab that is on another thread, taken back (`Workspace::land_save_job`).
+    fn land(&mut self) -> Result<(), String> {
+        let Some((w, generation)) = self.job.take() else { return Ok(()) };
+        let (id, store) = (self.id.clone(), self.store.clone());
+        let done = store.with(Some(&id), |s| s.save_done(w)).map_err(|e| format!("{e:#}"))?;
+        let Some(t) = any_tab() else { return Ok(()) };
+        let clean = self.cx.update(|cx| t.read(cx).core.generation) == generation;
+        self.log.push(format!("the tab's save landed, {} (clean {clean})", if done.is_some() { "written" } else { "not" }));
+        if done.is_none() { UNSAVED_TAB.set(true); return self.save_tab() }
+        if clean { UNSAVED_TAB.set(false); TAB_OWN.set(false); }
+        self.cx.update(|cx| { page_saved(&id, clean, cx); if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { (TABS.merged)(&id, m, cx); } });
+        self.settle();
+        Ok(())
+    }
+
+    /// The tab's autosave (`Workspace::autosave`): written on another thread, and landed some steps later.
+    fn start_job(&mut self) -> Result<(), String> {
+        let Some(t) = any_tab().filter(|_| UNSAVED_TAB.get() && self.job.is_none()) else { return Ok(()) };
+        let (id, store) = (self.id.clone(), self.store.clone());
+        self.cx.update(|cx| before_saving(&id, std::slice::from_ref(&t), cx));
+        let (doc, generation) = self.cx.update(|cx| { let c = &t.read(cx).core; (c.doc.clone(), c.generation) });
+        let Some(mut job) = store.with(Some(&id), |s| Ok(s.save_job(&id, move || Some(doc)))).unwrap() else { return self.save_tab() };
+        job.prepare();
+        if !store.with(Some(&id), |s| Ok(s.save_job_ready(&mut job))).unwrap() { return self.save_tab() }
+        self.counts.jobs += 1;
+        self.save_whole(&t, move |w| w.job = Some((job.run(), generation)))
+    }
+
+    /// The tab's own save (`Workspace::flush`): the one on its way lands first.
+    fn save_tab(&mut self) -> Result<(), String> {
+        self.land()?;
+        let Some(t) = any_tab().filter(|_| UNSAVED_TAB.get()) else { return Ok(()) };
         let id = self.id.clone();
         let store = self.store.clone();
-        let failed = self.cx.update(|cx| {
-            before_saving(&id, std::slice::from_ref(&t), cx);
-            let doc = t.read(cx).core.doc.clone();
-            let r = store.with(Some(&id), |s| s.save_editor(&id, &doc));
-            if let Err(e) = &r { return Some(format!("{e:#}")) }
-            UNSAVED_TAB.set(false);
-            TAB_OWN.set(false);
-            page_saved(&id, true, cx);
-            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { (TABS.merged)(&id, m, cx); }
-            None
+        self.cx.update(|cx| before_saving(&id, std::slice::from_ref(&t), cx));
+        let of = t.clone();
+        self.save_whole(&of, |w| {
+            let failed = w.cx.update(|cx| {
+                let doc = t.read(cx).core.doc.clone();
+                let r = store.with(Some(&id), |s| s.save_editor_naming_later_since(&id, &doc, None));
+                if let Err(e) = &r { return Some(format!("{e:#}")) }
+                UNSAVED_TAB.set(false);
+                page_saved(&id, true, cx);
+                if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { (TABS.merged)(&id, m, cx); }
+                None
+            });
+            if let Some(e) = failed { w.log.push(format!("  the tab's save failed: {e}")); }
+        })?;
+        if !UNSAVED_TAB.get() { TAB_OWN.set(false); }
+        Ok(())
+    }
+
+    /// The day's save, `Ctrl+S` or in its time.
+    fn save_day(&mut self) -> Result<(), String> {
+        let Some((e, due)) = &mut self.day else { return Ok(()) };
+        *due = false;
+        let (e, id) = (e.clone(), self.id.clone());
+        self.save_whole(&e.clone(), move |w| w.cx.update(|cx| { save(&id, &e, cx); }))
+    }
+
+    /// Ctrl+S in card `e`, saved just now: its lines edited here linted, in its section and nowhere else.
+    fn lint_card(&mut self, e: &Entity<Editor>) -> Result<(), String> {
+        let id = self.id.clone();
+        let done = self.cx.update(|cx| {
+            let job = e.read(cx).section_job(cx)?;
+            let l = job.run();
+            Some(e.update(cx, |e, cx| e.take_section(&job, &l, cx)))
         });
-        if let Some(e) = failed { self.log.push(format!("  the tab's save failed: {e}")); }
-        self.settle();
+        match done { Some(Ok(true)) => {} Some(Err(_)) => { self.counts.lint_refused += 1; return Ok(()) } _ => return Ok(()) }
+        self.counts.linted += 1;
+        self.log.push("  linted".into());
+        self.cx.update(|cx| mirror(&id, e, cx));
+        self.save(|w| w.cx.update(|cx| { save(&id, e, cx); }))
     }
 
     /// The library moved: whoever has to looks at the file.
@@ -221,7 +321,7 @@ impl World<'_> {
         self.store.list();
         self.save(|w| w.cx.update(|cx| look(&id, cx)))?;
         if tab(true).is_empty() { return Ok(()) }
-        if UNSAVED_TAB.get() { self.save_tab(); return Ok(()) }
+        if UNSAVED_TAB.get() { return self.save_tab() }
         let id = self.id.clone();
         let store = self.store.clone();
         self.cx.update(|cx| if let Ok(Some(doc)) = store.with(Some(&id), |s| s.refresh_external(&id)) {
@@ -267,7 +367,7 @@ impl World<'_> {
     fn step(&mut self) -> Result<(), String> {
         self.counts.steps += 1;
         let id = self.id.clone();
-        let what = match self.rng.below(24) {
+        let what = match self.rng.below(28) {
             0..=7 if !self.cards.is_empty() => {
                 let i = self.rng.below(self.cards.len());
                 let e = self.cards[i].0.clone();
@@ -283,6 +383,7 @@ impl World<'_> {
                 let e = self.cards[i].0.clone();
                 self.log.push(format!("save of card {i}"));
                 self.save(|w| w.cx.update(|cx| { save(&id, &e, cx); }))?;
+                if self.rng.chance(40) { self.lint_card(&e)?; }
                 // (the caret left it)
                 if self.rng.chance(50) { self.cx.update(|cx| e.update(cx, |e, _| if !e.core.scope_typed() { e.core.end_scope() })); }
                 "saved".into()
@@ -298,11 +399,11 @@ impl World<'_> {
                 self.cx.update(|cx| { let core = t.read(cx).core.clone(); for e in editors(&id, None) { e.update(cx, |e, cx| e.receive_document(&core, cx)); } });
                 format!("tab: {s}")
             }
-            18 => { self.save_tab(); "the tab's save".into() }
+            18 => { if self.rng.chance(50) { self.start_job()?; "the tab's save on its way".into() } else { self.save_tab()?; "the tab's save".into() } }
             19 => {
                 if any_tab().is_some() {
                     // (a page is saved before another comes to the front: `Workspace::activate_tab`)
-                    self.save_tab();
+                    self.save_tab()?;
                     if UNSAVED_TAB.get() { return Ok(()) }
                     if self.rng.chance(50) { TAB.with(|t| { let mut t = t.borrow_mut(); let t = t.as_mut().unwrap(); t.front = !t.front; }); let _ = &self.look()?; "the tab to the front or behind".into() }
                     else {
@@ -327,6 +428,31 @@ impl World<'_> {
                     "a tab opened".into()
                 }
             }
+            21 => { self.land()?; "landed".into() }
+            22 | 23 if self.day.is_some() => {
+                let e = self.day.as_ref().unwrap().0.clone();
+                self.counts.day += 1;
+                let s = self.edit(&e);
+                TAB_OWN.set(true);
+                self.day.as_mut().unwrap().1 = true;
+                self.cx.update(|cx| mirror(&id, &e, cx));
+                format!("day: {s}")
+            }
+            24 if self.day.is_some() => { self.save_day()?; "the day's save".into() }
+            25 => match self.day.take() {
+                // (left: saved if it is due, then let go of, as `days::retire` does)
+                Some((e, due)) => {
+                    if due && self.rng.chance(70) { self.day = Some((e.clone(), due)); self.save_day()?; self.day = None; }
+                    if self.rng.chance(60) { let of = e.clone(); self.save_whole(&e, move |w| w.cx.update(|cx| close(&id, &of, cx)))?; drop(e); } else { self.save_whole(&e.clone(), move |_| drop(e))?; }
+                    "the day closed".into()
+                }
+                None => {
+                    let w = self.window;
+                    let e = self.cx.update(|cx| { let peer = peer(&id, cx); w.update(cx, |_, window, cx| open_beside(&id, peer, window, cx)).unwrap() }).map_err(|e| format!("the day does not open: {e:#}"))?;
+                    self.day = Some((e, false));
+                    "a day opened".into()
+                }
+            },
             20 if !self.cards.is_empty() => {
                 let i = self.rng.below(self.cards.len());
                 let (e, pending) = self.cards.remove(i);
@@ -352,18 +478,21 @@ impl World<'_> {
         Ok(())
     }
 
+    /// What waited for the tab's save on another thread is written.
+    fn wait(&mut self) -> Result<(), String> { self.land()?; self.save(|w| { w.cx.executor().advance_clock(std::time::Duration::from_millis(100)); w.cx.run_until_parked(); }) }
+
     /// Nothing is going on: all that can be is saved, and every view shows what the file has.
     fn quiet(&mut self) -> Result<(), String> {
         // (a page behind with no card of it is looked at when it comes to the front)
-        if self.cards.is_empty() { TAB.with(|t| if let Some(t) = t.borrow_mut().as_mut() { t.front = true }); }
-        for _ in 0..3 { self.look()?; self.save_tab(); }
+        if self.cards.is_empty() && self.day.is_none() { TAB.with(|t| if let Some(t) = t.borrow_mut().as_mut() { t.front = true }); }
+        for _ in 0..3 { self.wait()?; self.save_day()?; self.look()?; self.save_tab()?; }
         // (cut down outside to little of what it was, it is held back until it is said that it is to be so)
-        if self.store.shrunk(&self.id).is_some() { self.counts.guarded += 1; self.store.with(Some(&self.id), |s| { s.accept_file(&self.id); Ok(()) }).unwrap(); self.look()?; self.save_tab(); }
+        if self.store.shrunk(&self.id).is_some() { self.counts.guarded += 1; self.store.with(Some(&self.id), |s| { s.accept_file(&self.id); Ok(()) }).unwrap(); self.look()?; self.save_tab()?; }
         self.look()?;
         let id = self.id.clone();
         let file = self.text();
         let read = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id))).unwrap();
-        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.cards.iter().map(|c| c.0.clone())).collect();
+        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.day.iter().chain(&self.cards).map(|c| c.0.clone())).collect();
         let Some(read) = read else { return if views.is_empty() { Ok(()) } else { Err("what the views were read from is forgotten".into()) } };
         if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { return Err(format!("the file is not what was read:\n{file}")) }
         let has = doc_text(&read);
@@ -371,7 +500,7 @@ impl World<'_> {
             let (step, typed, lost, page) = self.cx.update(|cx| { let e = e.read(cx); (e.core.in_step(), e.core.scope_typed(), e.core.scope_lost().is_some(), doc_text(&e.core.whole())) });
             if lost { self.counts.lost += 1; continue }
             if !step { self.counts.held += 1; continue }
-            if typed && any_tab().as_ref() != Some(&e) { return Err(format!("typed and not saved: {page}")) }
+            if typed && any_tab().as_ref() != Some(&e) && self.day.as_ref().is_none_or(|d| d.0 != e) { return Err(format!("typed and not saved: {page}")) }
             self.counts.compared += 1;
             if page != has {
                 // Some of what is typed can't be said in Markdown (a line of spaces, a mark that is read as something else): the words are.
@@ -385,7 +514,7 @@ impl World<'_> {
     /// Every word that nobody took out is in the file, a view, a recovery copy or a conflict record.
     fn somewhere(&mut self) -> Result<(), String> {
         let mut has = marks(&self.text());
-        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.cards.iter().map(|c| c.0.clone())).collect();
+        let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.day.iter().chain(&self.cards).map(|c| c.0.clone())).collect();
         self.cx.update(|cx| for e in views { has.extend(marks(&doc_text(&e.read(cx).core.whole()))); });
         let (mut copies, mut n, mut records) = (String::new(), 0, 0);
         self.store.each(|s| {
@@ -403,7 +532,8 @@ impl World<'_> {
         self.save(|w| w.cx.update(|cx| save_open(cx).unwrap()))?;
         let id = self.id.clone();
         for (e, _) in std::mem::take(&mut self.cards) { if self.rng.chance(50) { self.cx.update(|cx| close(&id, &e, cx)); } drop(e); self.settle(); }
-        self.save_tab();
+        self.save_tab()?;
+        if let Some((e, _)) = self.day.take() { self.cx.update(|cx| close(&id, &e, cx)); drop(e); self.settle(); }
         TAB.with(|t| t.borrow_mut().take());
         self.settle();
         self.somewhere()?;
@@ -424,7 +554,7 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     UNSAVED.with(|c| c.borrow_mut().clear());
     TEST_HOST.set(Some(&TABS));
     let window = cx.add_window(|_, _| Nothing);
-    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx };
+    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx, day: None, job: None };
     let page = w.page();
     vfs::write(&w.file, &page).unwrap();
     w.gone = w.all.difference(&marks(&page)).cloned().collect();
@@ -442,6 +572,9 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     let views = w.cx.update(|cx| any_tab().iter().chain(w.cards.iter().map(|c| &c.0)).map(|e| { let c = &e.read(cx).core; format!("lost {:?} apart {} typed {}: {}", c.scope_lost(), c.scope_apart(), c.scope_typed(), doc_text(&c.doc)) }).collect::<Vec<_>>().join("\n  "));
     let r = r.map_err(|e| format!("seed {seed}: {e}\nviews:\n  {views}\nlast steps:\n  {}\n---- first\n{page}", w.log.iter().rev().take(if one { 500 } else { 12 }).rev().cloned().collect::<Vec<_>>().join("\n  ")));
     w.cards.clear();
+    w.day = None;
+    w.job = None;
+    super::AFTER.with(|a| a.borrow_mut().clear());
     TAB.with(|t| t.borrow_mut().take());
     let _ = w.window.update(w.cx, |_, window, _| window.remove_window());
     w.settle();

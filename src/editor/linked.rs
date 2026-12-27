@@ -46,6 +46,8 @@ thread_local! {
     static OF: std::cell::RefCell<std::collections::HashMap<String, (String, String)>> = Default::default();
     /// `save_open` is at it.
     static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pages to be saved once the window's own save of them is done.
+    static AFTER: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
     /// `save_quitting` is at it: a window is being updated, and can't be asked.
     static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The pages edited in one since it was last saved, those above among them.
@@ -202,8 +204,9 @@ type Out = (Entity<Editor>, crate::store::NotWithin, Option<Vec<fdl_core::model:
 /// written from it. What is typed in them is taken out of the page of the other views (`all` and those here), so that these can
 /// be saved, and no save of one brings back what was deleted. `gone`: the same of one whose view is gone.
 fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all: &[Entity<Editor>], cx: &mut App) {
-    let mut were: Vec<Core> = gone.into_iter().chain(out.iter().map(|o| &o.0.read(cx).core)).filter(|c| c.in_step() && c.scope_typed()).cloned().collect();
-    let keep: Vec<_> = typed(id, cx).into_iter().filter(|e| !out.iter().any(|o| o.0 == *e)).filter(|e| { let c = &e.read(cx).core; were.iter().any(|w| w.scope_holds(c)) }).filter_map(|e| e.read(cx).core.scope_save()).collect();
+    let is_lost = |o: &Out| matches!(o.1, crate::store::NotWithin::Lost(_));
+    let mut were: Vec<(Core, bool)> = gone.into_iter().map(|c| (c, true)).chain(out.iter().map(|o| (&o.0.read(cx).core, is_lost(o)))).filter(|(c, _)| c.in_step() && c.scope_typed()).map(|(c, l)| (c.clone(), l)).collect();
+    let keep: Vec<_> = typed(id, cx).into_iter().filter(|e| !out.iter().any(|o| o.0 == *e)).filter(|e| { let c = &e.read(cx).core; were.iter().any(|w| w.0.scope_holds(c)) }).filter_map(|e| e.read(cx).core.scope_save()).collect();
     for (e, why, base) in out {
         e.update(cx, |e, cx| {
             match why {
@@ -216,8 +219,9 @@ fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all
             cx.notify();
         });
     }
-    were.sort_by_key(|c| c.scope_item().is_some());
-    if let Some(page) = Core::page_without(&were.iter().collect::<Vec<_>>(), &keep) { give(id, page, all, cx); }
+    were.sort_by_key(|c| c.0.scope_item().is_some());
+    let (cores, lost): (Vec<&Core>, Vec<bool>) = were.iter().map(|w| (&w.0, w.1)).unzip();
+    if let Some(page) = Core::page_without(&cores, &lost, &keep) { give(id, page, all, cx); }
 }
 
 /// The sections typed in here, and `gone`, one whose view is gone already, in page `id`'s file, each on its own. The page's
@@ -373,6 +377,8 @@ pub(crate) fn mirror(id: &str, editor: &Entity<Editor>, cx: &mut App) {
 /// with a new one: the returned row says where it is. Of a section, all that are typed in of its page are written. None: what is in `editor` is not in the file.
 pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<crate::table::NoteSaved> {
     let store = store(cx)?;
+    // The window's own save of the page is on its way on another thread (`Store::save_job`): what it writes is not a change made outside, so after it.
+    if store.with(Some(id), |s| Ok(s.saving(id))).unwrap_or(false) && !LEAVING.get() { save_after(id, cx); return None }
     let within = editor.read(cx).core.is_within();
     let done = if within { write_sections(id, None, &store, cx) } else {
         let all = wholes(id, cx);
@@ -390,10 +396,7 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
             if left { UNSAVED.with(|u| u.borrow_mut().remove(id)); } else { saved_now(id); }
             // changed outside since it was read: the save merged the two, every view of it takes the merge,
             // and where both changed the same words its bar comes up, as when a window saves
-            if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
-                if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }
-                if host().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
-            }
+            take_merge(id, &store, cx);
             copies_soon(id, cx);
             bars_soon(id, cx);
             // (one refused has what is not in the file)
@@ -422,6 +425,30 @@ pub(crate) fn save(id: &str, editor: &Entity<Editor>, cx: &mut App) -> Option<cr
             None
         }
     }
+}
+
+/// `save_any` of page `id` in a moment, once.
+fn save_after(id: &str, cx: &mut App) {
+    if !AFTER.with(|a| a.borrow_mut().insert(id.to_string())) { return }
+    let id = id.to_string();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
+        cx.update(|cx| { AFTER.with(|a| a.borrow_mut().remove(&id)); save_any(&id, cx); });
+    }).detach();
+}
+
+/// A save that merged a change made outside: every view of the page takes the merge.
+fn take_merge(id: &str, store: &SharedStore, cx: &mut App) {
+    let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) else { return };
+    if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }
+    if host().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
+}
+
+/// Page `id` as a view of all of it had it, `doc`, that is gone or going: written (true), or a recovery copy. The cards of it follow, as after any save.
+fn write_or_keep(id: &str, doc: &fdl_core::model::Document, store: &SharedStore, cx: &mut App) -> anyhow::Result<bool> {
+    let wrote = store.with(Some(id), |s| s.save_or_keep(id, doc))?.is_some();
+    if wrote { page_saved(id, true, cx); take_merge(id, store, cx); }
+    Ok(wrote)
 }
 
 /// Whatever is typed in page `id`'s views and not saved, saved.
@@ -461,7 +488,7 @@ pub(crate) fn save_open(cx: &mut App) -> anyhow::Result<()> {
         if let Some(e) = typed(&id, cx).first() { let doc = e.read(cx).core.whole().into_owned(); if let Err(e) = keep(&id, &doc, cx) { said(&id, e) } }
         else if changed(&id) && let Some(e) = editors(&id, None).into_iter().find(|e| !e.read(cx).core.is_within()) {
             let doc = e.read(cx).core.doc.clone();
-            match store.with(Some(&id), |s| s.save_or_keep(&id, &doc)) { Ok(Some(_)) => { saved_now(&id); } Ok(None) => {} Err(e) => said(&id, e) }
+            if let Err(e) = write_or_keep(&id, &doc, &store, cx) { said(&id, e) }
         }
     }
     // What sections no longer in their pages have, and those that could not be saved: only in their editors.
@@ -485,10 +512,7 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
         else {
             let done = write_sections(id, Some(core), &store, cx);
             page_saved(id, false, cx);
-            if let Ok(Some(m)) = store.with(Some(id), |s| Ok(s.take_outside_merge(id))) {
-                if let Some(d) = &m.doc { for e in editors(id, None) { e.update(cx, |e, cx| e.receive_external(d, cx)); } }
-                if host().is_some() { later(id, cx, move |h, id, cx| (h.merged)(id, m, cx)); }
-            }
+            take_merge(id, &store, cx);
             done.map(|_| ()).or_else(|e| {
                 log::warn!("{id}: {e:#}");
                 // (a window's page has it too, and saves it, unless it is one that can't be: `set_out`)
@@ -496,7 +520,7 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
                 keep(id, &core.whole(), cx)
             })
         }
-    } else if changed(id) && !whole { store.with(Some(id), |s| s.save_or_keep(id, &core.doc).map(|_| ())) } else { Ok(()) };
+    } else if changed(id) && !whole { write_or_keep(id, &core.doc, &store, cx).map(|_| ()) } else { Ok(()) };
     if let Err(e) = kept { log::error!("恢复副本 {id}: {e:#}"); }
     copies_soon(id, cx);
     if !whole && editors(id, None).is_empty() { saved_now(id); store.forget_loaded(id); }

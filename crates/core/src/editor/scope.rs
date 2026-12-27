@@ -179,6 +179,8 @@ impl Core {
 
     /// The page's file has the scope as it is here: it was read, or saved, just now.
     pub fn filed(&mut self) {
+        // (as a lint has its lines, if it was linted)
+        self.take_respell();
         let now = self.filed_now();
         let was = if now.is_none() { Some(Arc::new(self.scope_all())) } else { None };
         let Some(w) = &mut self.within else { return };
@@ -215,7 +217,7 @@ impl Core {
     /// What a save of the scope takes (`Store::save_scopes`). None: it is lost, or its file was never known.
     pub fn scope_save(&self) -> Option<Scope> {
         let w = self.within.as_ref().filter(|w| w.lost.is_none())?;
-        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_all(), base: w.apart.clone() })
+        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_all(), base: w.apart.clone(), spelled: self.respelled() })
     }
 
     /// The scope's blocks with those not shown at its end.
@@ -239,8 +241,9 @@ impl Core {
     pub fn only_here(&self) -> bool { !self.in_step() && self.scope_typed() }
 
     /// The page the scopes `out` are in, all one page's, without what is typed in them: each as its file last had it. What is typed in the
-    /// scopes `keep` stays, those that are in one of them where that had them.
-    pub fn page_without(out: &[&Core], keep: &[Scope]) -> Option<Arc<Document>> {
+    /// scopes `keep` stays, those that are in one of them where that had them. What such a scope has that isn't shown stays the page's own,
+    /// but for the lost ones: another view may have typed there.
+    pub fn page_without(out: &[&Core], lost: &[bool], keep: &[Scope]) -> Option<Arc<Document>> {
         let mut whole = out.first()?.whole().into_owned();
         let head = |c: &Core| c.within.as_ref().map(|w| w.head);
         for (i, c) in out.iter().enumerate() {
@@ -251,7 +254,8 @@ impl Core {
             let mut up = vec![];
             let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
             let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_all().len());
-            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n, filed.was.iter().cloned()); }
+            let stay = if lost.get(i) == Some(&true) || w.part == Part::Item { 0 } else { w.hidden.min(n).min(filed.was.len()) };
+            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n - stay, filed.was[..filed.was.len() - stay].iter().cloned()); }
         }
         for s in keep {
             let Ok(p) = s.filed.place(&whole) else { continue };

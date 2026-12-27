@@ -1547,6 +1547,7 @@ impl Core {
     }
 
     /// The text to write the page's lines as, once after a lint, or after one was undone or redone.
+    pub(super) fn respelled(&self) -> Option<String> { self.respell.as_ref().map(|(s, after)| if *after { s.1.clone() } else { s.0.clone() }) }
     pub fn take_respell(&mut self) -> Option<String> { self.respell.take().map(|(s, after)| if after { s.1.clone() } else { s.0.clone() }) }
 
     pub fn undo(&mut self) -> bool { if self.within.is_some() { self.step_within(false) } else { self.undo_here() } }

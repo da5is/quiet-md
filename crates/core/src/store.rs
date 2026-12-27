@@ -4025,9 +4025,13 @@ impl Store {
         // Sections saved on their own were written and compared already, over the file as it is (`save_scopes`).
         let ready = self.ready_text();
         // (a lint, or one undone: its lines as that text has them, over the file it was made of. Not a section's save: it is for the page's own)
-        let sections = ready.is_some();
+        let (sections, relined) = (ready.is_some(), self.relines());
         let spelled = self.spelled(id).filter(|_| overwrite && !sections && self.is_markdown(id));
-        let (xml, copies) = ready.unwrap_or_else(|| self.serialize_with_copies(id, doc, spelled.as_deref().or(disk.as_deref())));
+        let (xml, copies) = ready.unwrap_or_else(|| {
+            let as_said = self.serialize_with_copies(id, doc, spelled.as_deref().or(disk.as_deref()));
+            // (a link's definition written outside since that text was made is in no page, so nothing would miss it)
+            if spelled.is_some() && disk.as_deref().is_some_and(|d| !within::keeps_defs(d, &as_said.0)) { self.serialize_with_copies(id, doc, disk.as_deref()) } else { as_said }
+        });
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
             let message = if self.index.get(id).is_some_and(Meta::local) { "文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件" } else { "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本" };
@@ -4071,7 +4075,7 @@ impl Store {
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); self.reads_as_gone(id); }
         if !sections { self.spelled_out(id); }
-        if same { self.set_loaded(id, disk.unwrap_or(xml)); } else { self.set_saved(id, xml, spelled.is_none()); }
+        if same { self.set_loaded(id, disk.unwrap_or(xml)); } else { self.set_saved(id, xml, spelled.is_none() && !relined); }
         if same { self.written.borrow_mut().remove(id); }
         else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)

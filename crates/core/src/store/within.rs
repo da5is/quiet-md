@@ -11,7 +11,7 @@ use crate::sections::{Found, Part, Place};
 
 /// The save going on: what is written is only the lines that changed.
 #[derive(Default)]
-pub(super) struct Saving { /** `serialize_with_copies` of what is about to be written, looked at already. */ ready: Option<(String, Vec<(PathBuf, String)>)> }
+pub(super) struct Saving { /** `serialize_with_copies` of what is about to be written, looked at already. */ ready: Option<(String, Vec<(PathBuf, String)>)>, /** What is written is a lint of it, or one undone. */ relined: bool }
 
 /// Why a scope is not saved. What was typed stays in its editor.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +161,16 @@ impl Store {
         let places: Vec<_> = at.iter().map(|(i, p)| (&p.up[..], p.from..p.to, of[*i].filed.key.part != Part::Item)).collect();
         let mut lines = crate::markdown::lines_of_all(disk, there, &places).ok_or((alone, NotWithin::Reaches))?;
         if tab.is_some() { for (i, p) in &mut at { *p = all_of(onto, of, *i, inner).map_err(|(i, e)| (Some(i), e))?.0; } }
+        // As a lint of one has its lines, or as they were before that: over the file with those in place of its own. Not where the file is another by now.
+        let mut over = None;
+        if was.is_none() && at.iter().any(|(i, _)| of[*i].spelled.is_some()) {
+            let own: Vec<_> = at.iter().map(|(i, _)| of[*i].filed.place(there).ok()).collect();
+            let mut raw: Vec<&str> = disk.split_inclusive('\n').collect();
+            let mut by: Vec<usize> = (0..at.len()).filter(|&k| own[k].as_ref() == Some(&at[k].1)).collect();
+            by.sort_by_key(|&k| std::cmp::Reverse(lines[k].0));
+            for k in by { if let Some(t) = &of[at[k].0].spelled { raw.splice((lines[k].0 as usize - 1).min(raw.len())..(lines[k].1 as usize).min(raw.len()), [t.as_str()]); } }
+            over = Some(raw.concat());
+        }
         // (the view of all of it may have one where another is by now)
         if let Some((i, _)) = at.iter().find(|(i, p)| at.iter().any(|(j, q)| j != i && { let (p, q) = (span(&of[*i], p), span(&of[*j], q)); starts_in(&p, &q) || starts_in(&q, &p) } && (of[*i].base.is_some(), *i) > (of[*j].base.is_some(), *j))) { return Err((Some(*i), NotWithin::Reaches)) }
         // From the page's end, so that the places before stay where they are.
@@ -197,9 +207,12 @@ impl Store {
         let before: Vec<Place> = at.iter().map(|x| x.1.clone()).collect();
         if crate::sections::hidden_outside(onto, &before) != crate::sections::hidden_outside(&doc, &now) { return Err((alone, NotWithin::Comment)) }
         if let Some(t) = tab { lines.extend(crate::markdown::lines_changed(disk, there, t).ok_or((alone, NotWithin::Reaches))?); }
-        let (text, copies) = self.serialize_with_copies(id, &doc, Some(disk));
-        if crate::markdown::only_within(disk, &text, &lines).is_none() { return Err((alone, NotWithin::Reaches)) }
-        if let Some(w) = &mut *self.within.borrow_mut() { w.ready = Some((text, copies)); }
+        let fits = |t: &str| crate::markdown::only_within(disk, t, &lines).is_some();
+        let relined = over.map(|o| self.serialize_with_copies(id, &doc, Some(&o))).filter(|(t, _)| fits(t) && keeps_defs(disk, t));
+        let is = relined.is_some();
+        let (text, copies) = relined.unwrap_or_else(|| self.serialize_with_copies(id, &doc, Some(disk)));
+        if !fits(&text) { return Err((alone, NotWithin::Reaches)) }
+        if let Some(w) = &mut *self.within.borrow_mut() { (w.ready, w.relined) = (Some((text, copies)), is); }
         Ok(Laid { doc, regions, merged })
     }
 
@@ -223,6 +236,9 @@ impl Store {
 
     /// What `save_scopes` looked at already of what is written now.
     pub(super) fn ready_text(&self) -> Option<(String, Vec<(PathBuf, String)>)> { self.within.borrow_mut().as_mut()?.ready.take() }
+
+    /// The save going on writes sections as a lint of them has their lines.
+    pub(super) fn relines(&self) -> bool { self.within.borrow().as_ref().is_some_and(|w| w.relined) }
 
     pub(super) fn writes_narrow(&self) -> bool { self.within.borrow().is_some() }
 }
@@ -273,6 +289,12 @@ fn all_of(doc: &Document, of: &[Scope], i: usize, inner: &[usize]) -> std::resul
         if q.up == p.up { p.to = p.to.max(q.to); }
     }
     Ok((p, now))
+}
+
+/// Whether every link definition of `was` is in `now`: they show nothing, so no page says that one is missing.
+pub(super) fn keeps_defs(was: &str, now: &str) -> bool {
+    let has: std::collections::HashSet<&str> = now.lines().filter(|l| crate::paste::link_def(l).is_some()).collect();
+    was.lines().filter(|l| crate::paste::link_def(l).is_some()).all(|l| has.contains(l))
 }
 
 /// `p`, where scope `s` is, with its heading.
