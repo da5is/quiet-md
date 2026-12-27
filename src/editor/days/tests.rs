@@ -343,3 +343,30 @@ fn a_long_day_beside_a_tab_with_only_its_first_part(cx: &mut TestAppContext) {
     assert!(v.file(&rel(1)) == page.replacen("Short one", "Short and typed one", 1), "{} bytes of {}", v.file(&rel(1)).len(), page.len());
     v.cx.update(|_, cx| for e in [&tab, &day] { assert!(e.read(cx).core.doc.plain_text().ends_with("last words")); });
 }
+
+/// What was typed in a view of all of the page that is gone before its save is the tab's behind: a look at the file saves it, and doesn't put the file's text in its place.
+#[gpui::test]
+fn what_a_closed_day_left_to_a_tab_behind_is_saved(cx: &mut TestAppContext) {
+    let mut v = open("left", &[0, 1], Some(&rel(0)), &[], cx);
+    let id = v.id(1);
+    let (s, i) = (v.store.clone(), id.clone());
+    let tab = v.cx.update(|window, cx| { let doc = s.load_for_edit(&i, false).unwrap(); cx.new(|cx| { let mut e = Editor::new(doc, 0, None, window, cx); (e.markdown, e.core.markdown, e.doc_id) = (true, true, i); e }) });
+    let _tab = Tab::set(&tab);
+    let peer = Some(tab.clone());
+    let (day, other) = v.cx.update(|window, cx| (linked::open_beside(&id, peer.clone(), window, cx).unwrap(), linked::open_beside(&id, peer, window, cx).unwrap()));
+    v.cx.update(|window, cx| {
+        linked::close(&id, &other, cx);
+        day.update(cx, |e, cx| { let b = e.core.doc.blocks.iter().find(|b| b.text.text.starts_with("Note")).unwrap(); e.core.sel = Selection::caret(Pos::new(b.id, 4)); e.core.insert_text(" typed"); e.changed(window, cx) });
+        linked::mirror(&id, &day, cx);
+        linked::close(&id, &day, cx);
+        // (a card of the page is there still, which is who looks)
+        let doc = tab.read(cx).core.doc.clone();
+        let at = doc.blocks.iter().position(|b| matches!(b.kind, BlockKind::Heading { .. })).unwrap();
+        let card = linked::open_scope(&id, &fdl_core::sections::scope_at(&doc, &[], at as u32).unwrap().0, 0, Some(tab.clone()), window, cx).unwrap();
+        std::fs::write(v.dir.join(rel(1)), format!("{}\nand theirs\n", note(1))).unwrap();
+        linked::look(&id, cx);
+        assert!(tab.read(cx).core.doc.plain_text().contains("Note typed 1."));
+        linked::close(&id, &card, cx);
+    });
+    assert_eq!(v.file(&rel(1)), format!("{}\nand theirs\n", note(1).replace("Note", "Note typed")));
+}

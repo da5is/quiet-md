@@ -227,7 +227,7 @@ impl Core {
     /// What a save of the scope takes (`Store::save_scopes`). None: it is lost, or its file was never known.
     pub fn scope_save(&self) -> Option<Scope> {
         let w = self.within.as_ref().filter(|w| w.lost.is_none())?;
-        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_all(), hidden: if w.part == Part::Item { 0 } else { w.hidden }, base: w.apart.clone(), spelled: self.respelled() })
+        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_filed_all(), hidden: if w.part == Part::Item || self.cut_off() > 0 { 0 } else { w.hidden }, base: w.apart.clone(), spelled: self.respelled() })
     }
 
     /// The scope's blocks with those not shown at its end.
@@ -237,6 +237,25 @@ impl Core {
         let n = if w.part == Part::Item { n } else { n + w.left_out().len() };
         let from = w.at.from as usize;
         list(&whole, &w.at.up).and_then(|l| l.get(from..from + n)).unwrap_or_default().to_vec()
+    }
+
+    /// So many blocks after the scope are its file's scope's still: a heading typed in another view ends the section before them, which the file
+    /// doesn't have yet. Put in the file's place without them, the section would take them out of it.
+    fn cut_off(&self) -> usize {
+        let Some((w, filed)) = self.within.as_ref().filter(|w| w.part != Part::Item).and_then(|w| Some((w, w.filed.as_ref()?))) else { return 0 };
+        let mine = self.scope_all();
+        if mine.len() >= filed.was.len() && filed.was.iter().zip(&mine).all(|(a, b)| crate::model::same_but_ids(a, b)) { return 0 }
+        let (whole, from) = (self.whole_shared(), w.at.from as usize);
+        let Some(more) = filed.next.find(whole.blocks.get(from..).unwrap_or_default()).ok().and_then(|k| whole.blocks.get(from + mine.len()..from + k)) else { return 0 };
+        // (what another view put after it is not)
+        if more.iter().any(|b| !blank(b) && filed.was.iter().any(|f| crate::model::same_but_ids(f, b)) && !mine.iter().any(|m| crate::model::same_but_ids(m, b))) { more.len() } else { 0 }
+    }
+
+    /// The scope's blocks here that stand for what its file has of it (`cut_off`).
+    fn scope_filed_all(&self) -> Vec<Block> {
+        let mut all = self.scope_all();
+        if let (Some(w), n @ 1..) = (&self.within, self.cut_off()) { let at = w.at.from as usize + all.len(); all.extend_from_slice(&self.whole_shared().blocks[at..at + n]); }
+        all
     }
 
     /// What is typed here could not be saved: it stays here, the other views' page goes on without it, and what their
@@ -258,13 +277,13 @@ impl Core {
         let head = |c: &Core| c.within.as_ref().map(|w| w.head);
         for (i, c) in out.iter().enumerate() {
             // (one in another goes with it; of two of one section, the one that is longer by a heading typed in it)
-            let long = |c: &Core| c.scope_all().len();
+            let long = |c: &Core| c.scope_filed_all().len();
             if out.iter().enumerate().any(|(j, o)| j != i && if head(o) == head(c) { (long(o), i) > (long(c), j) } else { o.scope_holds(c) }) { continue }
             let (Some(w), Some(filed)) = (&c.within, c.scope_filed()) else { continue };
             let mut up = vec![];
             let Some(at) = find_id(&whole.blocks, w.head, &mut up) else { continue };
-            let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_all().len());
-            let stay = if lost.get(i) == Some(&true) || w.part == Part::Item { 0 } else { w.hidden.min(n).min(filed.was.len()) };
+            let (from, n) = (at as usize + usize::from(w.part != Part::Item), c.scope_filed_all().len());
+            let stay = if lost.get(i) == Some(&true) || w.part == Part::Item || c.cut_off() > 0 { 0 } else { w.hidden.min(n).min(filed.was.len()) };
             if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n - stay, filed.was[..filed.was.len() - stay].iter().cloned()); }
         }
         for s in keep {
@@ -279,12 +298,12 @@ impl Core {
         let (Some(w), Some(filed)) = (&self.within, self.scope_filed()) else { return false };
         let kids = |bs: &[Block]| if w.part == Part::Item { bs.first().map(|b| b.children.clone()).unwrap_or_default() } else { bs.to_vec() };
         let tail = |bs: Vec<Block>| { let n = bs.len().saturating_sub(w.hidden); bs[n..].to_vec() };
-        w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
+        self.cut_off() > 0 || w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
     }
 
     /// The scope was saved merged with a change made outside, as `blocks`: they are taken in.
     pub fn take_saved(&mut self, blocks: &[Block]) {
-        let (mut whole, n) = (self.whole().into_owned(), self.scope_all().len());
+        let (mut whole, n) = (self.whole().into_owned(), self.scope_filed_all().len());
         let Some(w) = &mut self.within else { return };
         if let Some(l) = list_mut(&mut whole, &w.at.up) { let from = w.at.from as usize; l.splice(from..from + n, blocks.iter().cloned()); }
         (w.apart, w.typed) = (None, false);
@@ -293,10 +312,10 @@ impl Core {
     }
 
     /// Whether `o` is an editor of something in this scope, or of the same.
-    pub fn scope_holds(&self, o: &Core) -> bool { self.within.as_ref().zip(o.within.as_ref()).is_some_and(|(a, b)| a.head == b.head || ids(&self.scope_all()).contains(&b.head)) }
+    pub fn scope_holds(&self, o: &Core) -> bool { self.within.as_ref().zip(o.within.as_ref()).is_some_and(|(a, b)| a.head == b.head || ids(&self.scope_filed_all()).contains(&b.head)) }
 
     /// Whether all that is in the scope of `o`, an editor of the same page, is in this one too.
-    pub fn scope_has_all(&self, o: &Core) -> bool { self.in_step() && o.in_step() && ids(&o.scope_all()).is_subset(&ids(&self.scope_all())) }
+    pub fn scope_has_all(&self, o: &Core) -> bool { self.in_step() && o.in_step() && ids(&o.scope_all()).is_subset(&ids(&self.scope_filed_all())) }
 
     /// The scope's blocks as they are written, a section's without its heading: what there is to keep of it when it is lost.
     pub fn scope_blocks(&self) -> Vec<Block> { self.standing() }

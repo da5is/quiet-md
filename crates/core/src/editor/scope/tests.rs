@@ -247,3 +247,26 @@ fn an_edit_taken_back_leaves_the_one_before() {
     assert_eq!(c.doc.blocks, was.blocks);
     assert!(c.undo() && c.doc.blocks[0].children.len() == 1);
 }
+
+/// A heading typed in a section inside this one ends this one before what the file has in it still: a save of this one leaves that where it is.
+#[test]
+fn a_heading_typed_inside_takes_nothing_from_the_section_around() {
+    let doc = parse_file("# Day\n\n## [[Alpha]] a\n\nwords\n\n### [[Beta]]\n\none\n\ntwo\n\n### [[Gamma]]\n\nlast\n\n## After\n\nend\n", "n", None);
+    let at = |t: &str| crate::sections::scope_at(&doc, &[], doc.blocks.iter().position(|b| b.text.text.contains(t)).unwrap() as u32).unwrap().0;
+    let (mut a, mut b) = (Core::within(doc.clone(), &at("Alpha"), 0).unwrap(), Core::within(doc.clone(), &at("Beta"), 0).unwrap());
+    a.filed();
+    b.filed();
+    b.checkpoint(EditKind::Other);
+    let one = b.doc.blocks[0].id;
+    b.sel = Selection::caret(Pos::new(one, 3));
+    b.enter();
+    b.insert_text("## ");
+    b.markdown_block_shortcut();
+    b.insert_text("New");
+    b.scope_edited();
+    assert!(a.follow(b.whole_shared(), None));
+    let words = |bs: &[Block]| bs.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>().join("|");
+    assert_eq!(words(&a.doc.blocks), "words|[[Beta]]|one".replace("[[Beta]]", &words(&doc.blocks[3..4])));
+    let now = words(&a.scope_save().unwrap().now);
+    assert!(now.contains("one|New|two") && now.ends_with("last"), "{now}");
+}

@@ -471,7 +471,9 @@ fn save_any(id: &str, cx: &mut App) {
     let of = editors(id, None);
     if let Some(e) = of.iter().find(|e| { let c = &e.read(cx).core; c.scope_typed() && c.scope_lost().is_none() }) { save(id, e, cx); }
     if !changed(id) { return }
-    match of.iter().find(|e| !e.read(cx).core.is_within()) { Some(e) => { save(id, e, cx); } None => if typed(id, cx).is_empty() { saved_now(id); } }
+    // (one that is gone left what was typed in it to the tab behind)
+    let whole = of.iter().find(|e| !e.read(cx).core.is_within()).cloned().or_else(|| if showing(id, cx).is_empty() { behind(id, cx).into_iter().next() } else { None });
+    match whole { Some(e) => { save(id, &e, cx); } None => if typed(id, cx).is_empty() { saved_now(id); } }
 }
 
 /// What is typed in page `id`'s sections is in its file, or in no page but its own.
