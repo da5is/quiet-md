@@ -2,6 +2,7 @@
 /dist
 /dist-preview
 .DS_Store
+__pycache__/
 /archive/
 /shared-mock/*
 !/shared-mock/library/
