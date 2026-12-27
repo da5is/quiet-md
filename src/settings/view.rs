@@ -1351,12 +1351,14 @@ impl SettingsView {
 fn update_row(cx: &App) -> Div {
     use crate::update::State;
     let state = crate::update::state(cx);
+    // (this copy is a changed one: what the updater offers is the original's next version)
+    let original = || desc(tr("更新来自原版 Quiet，安装后会替换这个版本，它为 Obsidian 仓库加的功能也就没有了。", "Updates are the original Quiet’s: installing one replaces this copy, and with it what it adds for Obsidian vaults."));
     let (title, detail): (SharedString, Option<SharedString>) = match &state {
-        State::Idle => (tr("软件更新", "Software update").into(), None),
+        State::Idle => (tr("软件更新", "Software update").into(), original()),
         State::Unsupported => (tr("软件更新", "Software update").into(), desc(tr("这个版本不能自动更新，请从网站下载新版本。", "This copy cannot update itself. Download new versions from the website."))),
         State::Checking => (tr("正在检查更新…", "Checking for updates…").into(), None),
         State::Current => (tr("已是最新版本", "Quiet is up to date").into(), None),
-        State::Available(m) => (crate::localized_format!("新版本 {} 可用", "Version {} is available", m.version).into(), None),
+        State::Available(m) => (crate::localized_format!("新版本 {} 可用", "Version {} is available", m.version).into(), original()),
         State::Downloading(m) => (crate::localized_format!("正在后台下载 {}（{:.0}%）", "Downloading {} in the background ({:.0}%)", m.version, crate::update::progress(m) * 100.).into(), desc(tr("下载完成后会提示你重启。", "Quiet asks you to restart once it has downloaded."))),
         State::Ready(m, _) => (crate::localized_format!("{} 已准备好", "{} is ready to install", m.version).into(), desc(tr("重启后完成更新，打开的文档会先保存。", "Quiet restarts to finish; open documents are saved first."))),
         State::Installing(m) => (crate::localized_format!("{} 将在退出后安装", "{} installs when Quiet quits", m.version).into(), None),

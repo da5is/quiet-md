@@ -194,7 +194,7 @@ pub(crate) fn page(library: u32, scroll: &ScrollHandle, rollback: Rc<dyn Fn(&'st
         previous(releases, VERSION).into_iter().map(|r| {
             let desc = match blocked(r.format, library) {
                 Some(why) => why.into(),
-                None => tr("文档、文件夹和设置都会保留。", "Your documents, folders and settings stay.").into(),
+                None => tr("文档、文件夹和设置都会保留。上一版是原版 Quiet，没有这个版本为 Obsidian 仓库加的功能。", "Your documents, folders and settings stay. The previous version is the original Quiet, without what this copy adds for Obsidian vaults.").into(),
             };
             crate::design::rows::row(crate::localized_format!("Quiet {}（{}）", "Quiet {} ({})", r.version, r.date), Some(desc), rollback_control(r.version, r.format, library, &busy, rollback.clone())).into_any_element()
         }).collect()
