@@ -202,6 +202,16 @@ impl Core {
         true
     }
 
+    /// `filed` where the file has this page as it was a moment ago, `saved`: a save of it on another thread, with what is typed since not in it.
+    pub fn filed_as(&mut self, saved: &Document) -> bool {
+        let Some((mut at, hidden)) = self.place_in(saved) else { return false };
+        let item = self.within.as_ref().is_some_and(|w| w.part == Part::Item);
+        if !item { at.to += hidden as u32; }
+        let Some((key, _)) = sections::scope_at(saved, &at.up, if item { at.from } else { at.from - 1 }) else { return false };
+        if let Some(w) = &mut self.within { w.filed = Some(Filed::of(saved, key, &at)); }
+        true
+    }
+
     fn filed_now(&self) -> Option<Filed> {
         let key = self.scope_now()?.0;
         let w = self.within.as_ref()?;
@@ -262,6 +272,14 @@ impl Core {
             if let Some(l) = list_mut(&mut whole, &p.up) { l.splice(p.from as usize..p.to as usize, s.now.iter().cloned()); }
         }
         Some(Arc::new(whole))
+    }
+
+    /// What the scope has that isn't shown here is not as its file had it: another view typed there.
+    pub fn hidden_changed(&self) -> bool {
+        let (Some(w), Some(filed)) = (&self.within, self.scope_filed()) else { return false };
+        let kids = |bs: &[Block]| if w.part == Part::Item { bs.first().map(|b| b.children.clone()).unwrap_or_default() } else { bs.to_vec() };
+        let tail = |bs: Vec<Block>| { let n = bs.len().saturating_sub(w.hidden); bs[n..].to_vec() };
+        w.hidden > 0 && !alike(&tail(kids(&self.scope_all())), &tail(kids(&filed.was)))
     }
 
     /// The scope was saved merged with a change made outside, as `blocks`: they are taken in.

@@ -2287,7 +2287,12 @@ impl Workspace {
     fn land_save_job(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(l) = self.autosave.land(&self.store, self.current.as_deref(), self.editor.as_ref(), cx) else { return };
         match l.done {
-            Some((row, r)) => { let failed = r.is_err(); self.after_saving(&l.id, &l.ed, row, r, l.clean && !failed, cx); }
+            Some((row, r)) => {
+                let failed = r.is_err();
+                // (a card typed in since goes by what the file has now)
+                if !failed && !l.clean && l.here && !crate::editor::linked::editors(&l.id, None).is_empty() && let Some(d) = self.autosave.wrote().cloned() { crate::editor::linked::page_saved_as(&l.id, &d, cx); }
+                self.after_saving(&l.id, &l.ed, row, r, l.clean && !failed, cx);
+            }
             // Not as it was when taken (changed outside, moved): saved here, which merges.
             None => if l.here { self.unsaved = true; self.flush_in_use(cx); },
         }

@@ -181,6 +181,11 @@ pub(crate) fn before_saving(id: &str, all: &[Entity<Editor>], cx: &mut App) {
     set_out(id, out, None, None, all, cx);
 }
 
+/// Page `id` was written whole on another thread, as `saved`, its views' page a moment ago; something was typed since.
+pub(crate) fn page_saved_as(id: &str, saved: &fdl_core::model::Document, cx: &mut App) {
+    for e in editors(id, None) { let c = &e.read(cx).core; if c.is_within() && c.in_step() { e.update(cx, |e, _| { e.core.filed_as(saved); }); } }
+}
+
 /// Page `id` was written whole, as every view of it has it. `all`: nothing was typed since.
 pub(crate) fn page_saved(id: &str, all: bool, cx: &mut App) {
     if all { saved_now(id); }
@@ -209,7 +214,9 @@ type Out = (Entity<Editor>, crate::store::NotWithin, Option<Vec<fdl_core::model:
 fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all: &[Entity<Editor>], cx: &mut App) {
     let is_lost = |o: &Out| matches!(o.1, crate::store::NotWithin::Lost(_));
     let mut were: Vec<(Core, bool)> = gone.into_iter().map(|c| (c, true)).chain(out.iter().map(|o| (&o.0.read(cx).core, is_lost(o)))).filter(|(c, _)| c.in_step() && c.scope_typed()).map(|(c, l)| (c.clone(), l)).collect();
-    let keep: Vec<_> = typed(id, cx).into_iter().filter(|e| !out.iter().any(|o| o.0 == *e)).filter(|e| { let c = &e.read(cx).core; were.iter().any(|w| w.0.scope_holds(c)) }).filter_map(|e| e.read(cx).core.scope_save()).collect();
+    #[cfg(test)]
+    fuzz::told_out(&were, &out.iter().map(|o| format!("{:?}", o.1)).collect::<Vec<_>>());
+    let stay: Vec<_> = typed(id, cx).into_iter().filter(|e| !out.iter().any(|o| o.0 == *e)).filter(|e| { let c = &e.read(cx).core; were.iter().any(|w| w.0.scope_holds(c)) }).filter_map(|e| e.read(cx).core.scope_save()).collect();
     for (e, why, base) in out {
         e.update(cx, |e, cx| {
             match why {
@@ -222,9 +229,11 @@ fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all
             cx.notify();
         });
     }
+    // (typed in another view, where the card shows nothing of it, and taken out with the rest: a copy, as it is in no view then)
+    for (c, lost) in &were { if (*lost || c.scope_item().is_some()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), cx) { log::error!("恢复副本 {id}: {e:#}"); } }
     were.sort_by_key(|c| c.0.scope_item().is_some());
     let (cores, lost): (Vec<&Core>, Vec<bool>) = were.iter().map(|w| (&w.0, w.1)).unzip();
-    if let Some(page) = Core::page_without(&cores, &lost, &keep) { give(id, page, all, cx); }
+    if let Some(page) = Core::page_without(&cores, &lost, &stay) { give(id, page, all, cx); }
 }
 
 /// The sections typed in here, and `gone`, one whose view is gone already, in page `id`'s file, each on its own. The page's
