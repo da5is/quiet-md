@@ -112,6 +112,9 @@ pub(crate) fn open_scope(id: &str, key: &ScopeKey, hidden: usize, peer: Option<E
     Ok(editor)
 }
 
+/// Something typed in a view of page `id` inside another is in no file yet: a view made of it now has that too.
+pub(crate) fn unsaved(id: &str, cx: &App) -> bool { changed(id) || !typed(id, cx).is_empty() }
+
 /// Another view of document `id`, if it has one: one document with it. All of it, when it was opened from its first part.
 /// One whose section was lost, or could not be saved, has a page of its own.
 pub(crate) fn peer(id: &str, cx: &mut App) -> Option<Entity<Editor>> {

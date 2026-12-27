@@ -1426,6 +1426,8 @@ impl Workspace {
             && self.document_peers(previous, window, cx).is_empty() { self.store.forget_loaded(previous); }
         self.editor = Some(editor);
         self.current = Some(id.to_string());
+        // (it has what is typed in a card or a day and not saved: taken in from the file, that would be gone)
+        if crate::editor::linked::unsaved(id, cx) { self.unsaved = true; }
         // The disk loop looks at the new document's file now (a page read off the main thread may have
         // been written meanwhile, its change reported while another was open), and follows its folder
         // if it is outside the top-level folders.

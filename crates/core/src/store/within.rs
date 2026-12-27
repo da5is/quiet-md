@@ -262,7 +262,10 @@ fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope])
     let all: Vec<usize> = typed.iter().map(|t| t.0).collect();
     for (i, p) in &spans {
         if spans.iter().any(|(j, o)| j != i && starts_in(o, p) && (!starts_in(p, o) || j < i)) { continue }
-        let Ok((p, now)) = all_of(was, of, *i, &all) else { continue };
+        let Ok((p, mut now)) = all_of(was, of, *i, &all) else { continue };
+        // (what a card doesn't show is not its own, whoever typed there)
+        let (n, had) = (of[*i].hidden, p.blocks(was).unwrap_or_default());
+        if n > 0 && n <= had.len().min(now.len()) { now.truncate(now.len() - n); now.extend_from_slice(&had[had.len() - n..]); }
         let mut list = &mut own.blocks;
         for &u in &p.up { list = &mut list[u as usize].children; }
         list.splice(p.from as usize..p.to as usize, now);

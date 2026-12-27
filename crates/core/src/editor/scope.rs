@@ -217,7 +217,7 @@ impl Core {
     /// What a save of the scope takes (`Store::save_scopes`). None: it is lost, or its file was never known.
     pub fn scope_save(&self) -> Option<Scope> {
         let w = self.within.as_ref().filter(|w| w.lost.is_none())?;
-        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_all(), base: w.apart.clone(), spelled: self.respelled() })
+        Some(Scope { filed: w.filed.clone()?, head: w.head, now: self.scope_all(), hidden: if w.part == Part::Item { 0 } else { w.hidden }, base: w.apart.clone(), spelled: self.respelled() })
     }
 
     /// The scope's blocks with those not shown at its end.

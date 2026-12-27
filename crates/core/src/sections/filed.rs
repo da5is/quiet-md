@@ -25,6 +25,8 @@ pub struct Scope {
     pub head: BlockId,
     /// All of its blocks as they are to be, those the card doesn't show too.
     pub now: Vec<Block>,
+    /// So many at their end are those: what is typed in them is another view's.
+    pub hidden: usize,
     /// What they are an edit of, when that is not what its file was last read or saved with.
     pub base: Option<Vec<Block>>,
     /// The lines to write it as, after a lint of it or one undone: what differs from what they say is written over these, not over the file's.
@@ -81,7 +83,13 @@ impl Filed {
         let from = at.from as usize;
         let next = self.next.find(doc.blocks.get(from..).unwrap_or_default()).map(|i| (from + i) as u32);
         // (hidden by a comment that starts in the section, it still ends it here)
-        if self.split || self.next == Next::Other { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
+        if self.split {
+            at.to = next?;
+            // (a section put between, or one of its own gone from there or called otherwise: which are its own is not to be told)
+            let level = doc.blocks.get(from - 1).and_then(heading).map_or(0, |h| h.0);
+            let ends = |bs: &[Block]| bs.iter().filter_map(heading).filter(|h| h.0 <= level).collect::<Vec<_>>();
+            if ends(doc.blocks.get(from..at.to as usize).unwrap_or_default()) != ends(&self.was) { return Err(Found::NotUnique) }
+        } else if self.next == Next::Other { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
         Ok(at)
     }
 }

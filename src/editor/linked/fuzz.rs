@@ -3,7 +3,7 @@
 //! conflict record or a recovery copy; a save of a card changes no byte outside the sections typed in; and once all is
 //! quiet every view shows what the file has. Every piece of text has a word of its own to be found by.
 
-use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, open_beside, peer, save, save_open, store, typed};
+use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, open_beside, peer, save, save_open, store, unsaved};
 use gpui::{Context, Entity, IntoElement, Render, Window, div};
 use crate::editor::core::{Pos, Selection};
 use fdl_core::store::Store;
@@ -174,24 +174,24 @@ impl World<'_> {
             typed.extend(own);
         } });
         // (what is typed in the day is saved with it, or by it)
-        if CHANGED.with(|c| c.borrow().contains(&id)) && let Some((e, _)) = self.day.clone() { typed.extend(self.differs(&e).unwrap_or_default()); if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { TAB_OWN.set(true); } }
-        self.saved(typed, f)
+        if CHANGED.with(|c| c.borrow().contains(&id)) && let Some((e, _)) = self.day.clone() { typed.extend(self.differs(&e).unwrap_or_default()); }
+        if TAB_OWN.get() && let Some(t) = any_tab() { typed.extend(self.differs(&t).unwrap_or_default()); }
+        self.saved(typed, false, f)
     }
 
     /// `save` of what has the words `typed`.
-    fn saved(&mut self, typed: BTreeSet<String>, f: impl FnOnce(&mut Self)) -> Result<(), String> {
+    fn saved(&mut self, typed: BTreeSet<String>, whole: bool, f: impl FnOnce(&mut Self)) -> Result<(), String> {
         let (was, id) = (self.text(), self.id.clone());
         self.counts.saves += 1;
-        // (what is typed in the tab too is merged then, wherever it is)
+        let read = self.store.with(Some(&id), |s: &mut Store| Ok(s.as_read(&id).map(|d| doc_text(&d)))).unwrap();
         let (outside, records) = (self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap(), self.records());
-        let with_tab = TAB_OWN.get() && outside;
         f(self);
         self.settle();
         let now = self.text();
         if now == was { return Ok(()) }
         self.counts.written += 1;
         // (nor is what was written outside in the words the tab's page has another way: that is in a conflict's record)
-        if with_tab || outside && (any_tab().is_some() || self.day.is_some()) && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
+        if outside && (whole || any_tab().is_some() || self.day.is_some()) && self.records() > records { self.counts.merged_with_the_tabs += 1; TAB_OWN.set(false); return Ok(()) }
         let lines: BTreeSet<&str> = now.lines().collect();
         let mut at = 0;
         for c in chunks(&was) {
@@ -199,7 +199,7 @@ impl World<'_> {
             if m.is_empty() { continue }
             if m.is_disjoint(&typed) {
                 // (the last one gets a line break when something follows it, and loses none)
-                match now[at..].find(c.trim_end_matches(['\r', '\n'])) { Some(i) => at += i + c.trim_end().len(), None => return Err(format!("not as it was: {c:?}\n---- was\n{was}\n---- now\n{now}")) }
+                match now[at..].find(c.trim_end_matches(['\r', '\n'])) { Some(i) => at += i + c.trim_end().len(), None => return Err(format!("not as it was: {c:?}\nrecords {records} to {} outside {outside} read {}\nwords {typed:?}\n---- was\n{was}\n---- now\n{now}", self.records(), read.unwrap_or_default())) }
             } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
         }
         Ok(())
@@ -233,11 +233,9 @@ impl World<'_> {
 
     /// `f` writes page `e` whole: only what is not as the file had it.
     fn save_whole(&mut self, e: &Entity<Editor>, f: impl FnOnce(&mut Self)) -> Result<(), String> {
-        let id = self.id.clone();
         let Some(typed) = self.differs(e) else { f(self); self.settle(); return Ok(()) };
-        if self.store.with(Some(&id), |s| Ok(s.changed_outside(&id))).unwrap() { TAB_OWN.set(true); }
         self.counts.wholes += 1;
-        self.saved(typed, f)
+        self.saved(typed, true, f)
     }
 
     /// The save of the tab that is on another thread, taken back (`Workspace::land_save_job`).
@@ -353,7 +351,7 @@ impl World<'_> {
                 Some((old, _)) => { let old = if old.ends_with('\n') { old } else { old + "\n" }; if all.last().is_some_and(|c| !c.ends_with('\n')) { all.last_mut().unwrap().push('\n'); } all.insert(i.max(1).min(all.len()), old); "a section put back" }
                 None => "nothing",
             },
-            _ => { let s = format!("## [[T]] {w}\n\nwritten outside\n\n"); if !all[i].ends_with('\n') { all[i].push('\n'); } all.insert(i + 1, s); "a new section" }
+            _ => { let s = format!("## [[T]] {w}\n\nwritten outside, {w}\n\n"); if !all[i].ends_with('\n') { all[i].push('\n'); } all.insert(i + 1, s); "a new section" }
         };
         let new = all.concat();
         let new = format!("{}{}", &was[..front], if crlf { new.replace('\n', "\r\n") } else { new });
@@ -418,7 +416,7 @@ impl World<'_> {
                         let peer = peer(&id, cx);
                         let doc = s.load_for_edit(&id, peer.is_some()).unwrap();
                         let core = peer.map(|p| p.read(cx).core.clone());
-                        let waits = !typed(&id, cx).is_empty();
+                        let waits = unsaved(&id, cx);
                         let e = w.update(cx, |_, window, cx| made(&id, doc, window, cx)).unwrap();
                         e.update(cx, |e, cx| { e.markdown = true; e.core.markdown = true; if let Some(c) = &core { e.receive_document(c, cx); } });
                         UNSAVED_TAB.set(waits);
@@ -515,7 +513,7 @@ impl World<'_> {
     fn somewhere(&mut self) -> Result<(), String> {
         let mut has = marks(&self.text());
         let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.day.iter().chain(&self.cards).map(|c| c.0.clone())).collect();
-        self.cx.update(|cx| for e in views { has.extend(marks(&doc_text(&e.read(cx).core.whole()))); });
+        self.cx.update(|cx| for e in views { let c = &e.read(cx).core; has.extend(marks(&if c.in_step() { doc_text(&c.whole()) } else { doc_text(&c.doc) })); });
         let (mut copies, mut n, mut records) = (String::new(), 0, 0);
         self.store.each(|s| {
             for e in vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten() { n += 1; copies.push_str(&vfs::read_to_string(e.path()).unwrap()); }
