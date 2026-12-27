@@ -4254,6 +4254,7 @@ impl Store {
         self.write_text_over(id, &out, Some(&text))?;
         // its links and words as read are stale now; `list` reads it again
         self.parsed.remove(id);
+        self.writes.set(self.writes.get() + 1);
         Ok(true)
     }
 

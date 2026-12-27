@@ -1,6 +1,6 @@
 # Obsidian vault mode: routed sections, topic pages, in-place backlinks
 
-Status: phases 0 to 6 are built, but for the list of unlinked mentions on a topic page (6.6). Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Phase 6: the graph, the command palette, other files in the list, comments and highlights, a topic on paper (6.3, 6.6 to 6.11). The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
+Status: phases 0 to 6 are built. Phase 0: the fixture vault, `VaultProfile`, F2 to F5 and F9 to F11 (section 3.2 says how), and version history removed (3.1). Phase 1: the routing index (section 4), `quiet routes` and `quiet vault check` (6.5); it has not been compared with Obsidian on a copy of the real vault yet (8.3, step 1). Phase 2: topic pages (5.1). Phase 3: their sections edited in place (5.2); not tried on Windows, nor on a copy of the real vault (8.3, step 2). Phase 4: the daily note, new topics, attachments and the day stream (6.2, 6.3); not tried on Windows either. Phase 5: lint (6.4), but for Ctrl+S in a topic card, which still only saves. Phase 6: the graph, the command palette, other files in the list, comments and highlights, unlinked mentions, a topic on paper (6.3, 6.6 to 6.11). The findings come from reading the code at `a57143ce`; those marked **test first** started as a failing test. What Windows alone does (the OneDrive attributes, `ReplaceFileW`) is type-checked and its logic tested on Linux, but has not run on Windows yet.
 
 All names below are made up. This repository is public: never put real vault content, note titles or attachment names in fixtures, tests, screenshots or commit messages.
 
@@ -431,17 +431,20 @@ Where two styles are used alike the Linter's defaults win: `-`, `1.`, `*`, `**`.
 
 A collapsed list on a topic page shows where its name appears without a link. Linking one is a single, previewed edit in the source. There is no "link all", since links are not to be backfilled.
 
-**Built: finding and linking, and `quiet mentions PAGE`** (reads only; `--json` has each line as linking it would make it).
+**Finding and linking**, and `quiet mentions PAGE` (reads only; `--json` has each line as linking it would make it).
 
 - `LinksJob::unlinked` runs on another thread: the index says which notes have the name in their words, only those are read. Whole words, letter case aside; Chinese and the like need no space around. Not in links and embeds, code, equations, addresses, tags, block ids or front matter, nor in a line with a comment in it. The name is the file's; `aliases` are not looked for. Conflict copies and the page itself are left out. Newest daily note first.
 - `Store::preview_link` gives the line before and after, and the link's role there: in a heading or a list item it would send that section or item to the page, which the preview has to say. The words stay as written (`[[Alpha|ALPHA]]`), a name several notes have is linked by its path, and in a table the `|` is escaped. The text is read again before and after: if anything but that one link reads differently, or the note changed since, there is no preview.
 - `Store::link_mention` writes it, through `rewrite_text`: that line and no other, only over the text just read. An open editor takes it in as a change from outside.
 
-**Not built: the list on the page.** It goes in `src/editor/topic/`, after the mentions:
+**The list on the page** (`src/editor/topic/loose.rs`): a second folded group, "Unlinked mentions", after the mentions. An empty topic nothing is sent to has it under its one line. A daily note has none, as days are named all over.
 
-1. A second collapsed group, "Unlinked mentions". Its count is not known before it is opened. Opening it asks `store.with(Some(&id), |s| Ok(s.links_job(&id)))` and runs `job.unlinked()` on the background executor, as `Pane` does for `run()`; an answer the library has moved past is dropped the same way.
-2. A row per `Unlinked`: the note and day as a mention's row, `spot.text` with `spot.at` marked. A click opens the note at the line.
-3. "Link" on the row shows `preview_link(page, m)`: `before`, `after`, and for `Role::Heading` and `Role::Item` that the section or item will then be shown here. Apply saves the note first when it is open with edits (`Ask::WhenSaved`), then calls `link_mention`; `Ok(false)` means the place changed: say so and ask again.
+- Nothing is looked for until it is opened, so its count comes then. The question runs on another thread, is asked again when the library moved, and an answer the library has moved past is dropped; what was found before stays listed meanwhile.
+- A row per place: its note and day as for a mention, its line, the name marked. A long line shows the words round the name. Filters and the year apply as to the mentions. A click opens the note there; Enter on the row asks to link it, Space opens the note.
+- "Link…" shows the line as it is and as it would be, and says when it is a heading or a list item: the section, or the item with what is under it, will then show on this page.
+- What is typed in the note and not saved, in a card, a day, a tab or another window, is saved first (`linked::save_now`), both before the preview and before the link. If it can't be, nothing is linked and a message says why.
+- Only what was shown is written. If the line changed meanwhile, a message says so, the places are looked for again, and what a link would make of the same place now is asked about, if it is still there.
+- The message after it has Undo (`Store::unlink_mention`): that line as it was, wherever it is by now, unless it was changed since. After that the link is taken out in the note, as any text.
 
 ### 6.7 Command palette
 
@@ -498,7 +501,7 @@ Each phase is its own change and can be used without the later ones.
 | 3. In-place editing | `editor::scope`, conflict bar in cards | Fuzzed edits never change a byte outside the scope |
 | 4. Capture | Daily note, new topics, attachments (F6 to F8), then the day stream | The daily workflow works from launch to attachment |
 | 5. Lint (built) | Rules, diff, route check | Linting twice equals linting once; routes never change |
-| 6. The rest (built, but for 6.6's list) | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
+| 6. The rest (built) | Graph, command palette, office files in the list, `%%` and `==`, PDF with backlinks, unlinked mentions | Per item |
 
 Layering: the index goes in core and reaches the CLI through `api`. The pane and scope belong to the editor view. Launch and creation belong to the shell. New modules are added to `LAYERS` in `tools/dsm/dsm.py`.
 
@@ -545,7 +548,7 @@ Layering: the index goes in core and reaches the CLI through `api`. The pane and
 | Lint | `lint/tests.rs`: a before and after table for each rule with what it must leave alone, also with CRLF; random notes and every fixture note, whole and by lines: twice equals once, the same blocks, routes and words, no other line changed. `store/lint/tests.rs`: only lines edited here, outside edits and merges, undo to the byte, empty topics, new notes' names. `editor/lint/tests.rs`: Ctrl+S, the caret, the preview. In a card: `editor/topic/tests.rs`. The app itself, comparing files: `tools/harness/vault_lint.py` |
 | Graph | `link_index/tests.rs`: what is joined, the fixture vault's topics against it; `link_index/layout.rs`: twice the same to the bit, nothing overlaps, places kept. `src/graph/tests.rs`: opened, dragged, searched, narrowed, following a change, the fixture vault unchanged |
 | Command palette | `src/command_palette/tests.rs`: finding, what applies, no command twice, the keyboard |
-| Unlinked mentions | `link_index/unlinked.rs`: where, and one line changed by a link, over the fixture vault too; the CLI in `crates/cli/tests/vault.rs` |
+| Unlinked mentions | `link_index/unlinked.rs`: where, and one line changed by a link, over the fixture vault too, and taken back; the CLI in `crates/cli/tests/vault.rs`. The list: `src/editor/topic/tests.rs` (not read until opened, stale answers dropped, one line's bytes there and back, unsaved edits of the note, a line changed meanwhile). The app itself: `CASES=loose tools/harness/vault_graph.py` |
 | Marks, other files, paper | `markdown/marks.rs`, `library_files.rs`, `topic_list/tests.rs`. The app itself, comparing files: `tools/harness/vault_graph.py` |
 | Saves | `compat_obsidian.rs`: words typed in each block of each fixture note in turn change that block's own line and no other |
 | Windows | Online-only files are not downloaded by listing; a locked file is retried; paths with spaces and commas |

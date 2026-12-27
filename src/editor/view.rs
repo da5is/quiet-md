@@ -4578,7 +4578,7 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
     f: F,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |e, a: &A, w, cx| {
-        if e.cd.dialog.is_none() && !e.lint_asks() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+        if e.cd.dialog.is_none() && !e.lint_asks() && !e.link_asks() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
             e.restore_multi_ime();
             f(e, a, w, cx)
         } else {

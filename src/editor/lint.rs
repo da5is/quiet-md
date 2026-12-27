@@ -240,15 +240,17 @@ fn refusal(why: Refused) -> &'static str {
 fn change_rows(c: &Change, out: &mut Vec<AnyElement>) {
     let names = c.rules.iter().map(|r| rule_name(*r)).collect::<Vec<_>>().join(tr("、", ", "));
     out.push(div().px(px(12.)).pt(px(6.)).font_family(crate::theme::ui_family()).text_color(color::muted_foreground()).child(crate::localized_format!("第 {} 行 · {}", "Line {} · {}", c.line, names)).into_any_element());
-    let row = |mark: &'static str, l: &str, tint: Hsla| {
-        // Spaces at the end are what a rule may be about: seen as dots.
-        let words = l.trim_end_matches([' ', '\t']);
-        let line = if l.is_empty() { div().text_color(color::muted_foreground()).child(tr("（空行）", "(blank line)")) }
-            else { div().flex_1().min_w_0().child(format!("{words}{}", l[words.len()..].replace(' ', "·").replace('\t', "→"))) };
-        div().px(px(12.)).flex().gap(px(8.)).bg(design::alpha(tint, if crate::theme::dark() { 0.16 } else { 0.1 })).child(div().flex_none().text_color(tint).child(mark)).child(line).into_any_element()
-    };
-    for l in &c.old { out.push(row("-", l, color::destructive())); }
-    for l in &c.new { out.push(row("+", l, color::success())); }
+    for l in &c.old { out.push(diff_row("-", l, color::destructive())); }
+    for l in &c.new { out.push(diff_row("+", l, color::success())); }
+}
+
+/// A line of a diff, gone or come.
+pub(super) fn diff_row(mark: &'static str, l: &str, tint: Hsla) -> AnyElement {
+    // Spaces at the end are what a rule may be about: seen as dots.
+    let words = l.trim_end_matches([' ', '\t']);
+    let line = if l.is_empty() { div().text_color(color::muted_foreground()).child(tr("（空行）", "(blank line)")) }
+        else { div().flex_1().min_w_0().child(format!("{words}{}", l[words.len()..].replace(' ', "·").replace('\t', "→"))) };
+    div().px(px(12.)).flex().gap(px(8.)).bg(design::alpha(tint, if crate::theme::dark() { 0.16 } else { 0.1 })).child(div().flex_none().text_color(tint).child(mark)).child(line).into_any_element()
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ static TABS: Host = Host {
     showing: |_, _| tab(true), behind: |_, _| tab(false),
     mirror: |_, core, cx| if let Some(t) = any_tab() { UNSAVED_TAB.set(true); t.update(cx, |e, cx| e.receive_document(core, cx)); },
     merged: |id, m, cx| if let Some(d) = &m.doc { for e in any_tab().into_iter().chain(editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)); } },
-    bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+    bars: |_, _| {}, save: |_, _| true, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
 };
 
 struct Nothing;

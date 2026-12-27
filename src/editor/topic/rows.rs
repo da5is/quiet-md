@@ -68,6 +68,7 @@ impl Editor {
                     Say::Nothing => tr("还没有内容链接到这里。标题里链接了这个页面的段落会显示在这里。", "Nothing links here yet. Sections whose heading links to this page will show here.").to_string(),
                     Say::OnlyMentioned => tr("还没有标题或列表项链接到这里", "No heading or list item links here yet").to_string(),
                     Say::Filtered => tr("没有符合筛选条件的内容", "Nothing passes the filters").to_string(),
+                    Say::NotNamed => tr("没有笔记只提到这个页面的名字而没有链接", "No note names this page without linking to it").to_string(),
                     Say::NoLinks => t("本文暂未引用其它文档").to_string(),
                     Say::Unread(n) => localized_format!("{n} 篇笔记还没有下载，这里没有它们的内容", "{n} notes are not downloaded yet: what they send here is not shown"),
                 };
@@ -84,18 +85,21 @@ impl Editor {
                         }),
                 ).child(count(cards)).into_any_element()
             }
-            Kind::Sent(Row::Source { first, cards }) => { let c = p.cards[first].clone(); self.topic_source(&c, Some(cards), ring(6.), n, cx) }
-            Kind::Line(Row::Source { first, cards: _ }) => { let c = p.lines[first].clone(); self.topic_source(&c, None, None, n, cx) }
+            Kind::Sent(Row::Source { first, cards }) => { let c = p.cards[first].clone(); let page = p.id_of(&c.source).cloned(); self.topic_source(&c, page, Some(cards), ring(6.), n, cx) }
+            Kind::Line(Row::Source { first, cards: _ }) => { let c = p.lines[first].clone(); let page = p.id_of(&c.source).cloned(); self.topic_source(&c, page, None, None, n, cx) }
+            Kind::Place(Row::Source { first, cards: _ }) => { let c = p.loose.cards[first].clone(); let page = p.loose.found.as_ref().map(|f| f.places[first].id.clone()); self.topic_source(&c, page, None, None, n, cx) }
+            Kind::Place(Row::Card { card, .. }) => self.topic_place(card, ring(6.), n, cx),
             Kind::Sent(Row::Card { card, trail }) => { let c = p.cards[card].clone(); self.topic_card(&c, trail, id, ring(geo().card_r), n, w, window, cx) }
             Kind::Line(Row::Card { card, trail }) => { let c = p.lines[card].clone(); self.topic_mention(&c, trail, ring(6.), n, cx) }
-            Kind::Sent(Row::Older(k)) | Kind::Line(Row::Older(k)) => div().pt(px(16.)).flex().child(
+            Kind::Sent(Row::Older(k)) | Kind::Line(Row::Older(k)) | Kind::Place(Row::Older(k)) => div().pt(px(16.)).flex().child(
                 Button::outline(("topic-older", n)).sized(ButtonSize::Sm).label(localized_format!("显示更早的 {k} 条", "Show {k} older"))
                     .on_click(cx.listener(|e, _, _, cx| e.topic_session(|s| s.older = true, cx)))
                     .children(ring(geo().button_r)).children(crate::devtools::anchor_probe("topic-older"))).into_any_element(),
             Kind::Mentions => self.topic_mentions(ring(geo().button_r), n, cx),
+            Kind::Loose => self.topic_loose(ring(geo().button_r), n, cx),
             Kind::Out(i) => self.topic_out(i, n, cx),
             Kind::Child(i) => self.topic_child(i, n, cx),
-            Kind::Line(Row::Topic { .. }) => div().into_any_element(),
+            Kind::Line(Row::Topic { .. }) | Kind::Place(Row::Topic { .. }) => div().into_any_element(),
         };
         div().w_full().child(
             div().ml(px(ml)).w(px(w)).relative().font_family(crate::theme::ui_family()).cursor_default()
@@ -178,9 +182,8 @@ impl Editor {
     }
 
     /// The page the next cards are in: its name opens it, the fold keeps its count (`cards`; None: of the mentions).
-    fn topic_source(&self, c: &Card, cards: Option<usize>, ring: Option<Div>, n: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn topic_source(&self, c: &Card, page: Option<String>, cards: Option<usize>, ring: Option<Div>, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = &self.topic else { return div().into_any_element() };
-        let page = p.id_of(&c.source).cloned();
         let key = p.source_key(&c.source);
         let folded = p.s.folded.contains(&key);
         let name = list::stem(&c.source).to_string();
@@ -352,6 +355,35 @@ impl Editor {
         div().when(trail, |d| d.child(div().pt(px(4.)).flex().child(self.topic_trail(c, n, cx)))).child(row).into_any_element()
     }
 
+    /// Where the page is named without a link: its count comes once it is opened.
+    fn topic_loose(&self, ring: Option<Div>, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = &self.topic else { return div().into_any_element() };
+        let on = p.s.loose;
+        let label = match p.loose.found.as_ref().filter(|_| on) { Some(f) => { let all = f.places.len(); localized_format!("未链接的提及 {all}", "Unlinked mentions {all}") } None => tr("未链接的提及", "Unlinked mentions").to_string() };
+        div().pt(px(if p.s.mentions || p.lines.is_empty() { 28. } else { 4. })).flex().items_center().child(Button::ghost(("topic-loose", n)).sized(ButtonSize::Sm).ml(px(-8.)).icon(if on { "chevron-down" } else { "chevron-right" })
+            .label(label)
+            .on_click(cx.listener(|e, _, _, cx| e.topic_session(|s| s.loose = !s.loose, cx)))
+            .children(ring).children(crate::devtools::anchor_probe("topic-loose")))
+            .when(on && p.loose.found.is_none() && p.loose.reading(), |d| d.child(div().px(px(6.)).child(Spinner::new(14.).id("topic-loose-reading"))))
+            .into_any_element()
+    }
+
+    /// A place that names the page: its line, the name in it marked; a click opens its note there, the button asks to link it.
+    fn topic_place(&self, i: usize, ring: Option<Div>, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(place) = self.topic.as_ref().and_then(|p| p.loose.found.as_ref()?.places.get(i)) else { return div().into_any_element() };
+        let (line, at) = super::loose::excerpt(&place.spot.text, &place.spot.at);
+        let hl = [(at, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), background_color: Some(color::muted()), ..Default::default() })];
+        let to = LinkTo::DocAt(place.id.clone(), place.block);
+        let open = to.clone();
+        let words = div().id(("topic-place", n)).relative().children(ring).flex_1().min_w_0().px(px(8.)).ml(px(-8.)).py(px(4.)).rounded(px(6.)).text_size(px(text::SM)).line_height(px(22.)).text_color(color::foreground())
+            .cursor_control().hover(|s| s.bg(color::muted())).on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| cx.emit(open.event(OpenIn::click(&ev.modifiers(), cx)))))
+            .child(div().line_clamp(3).child(StyledText::new(line).with_highlights(hl)));
+        div().flex().items_start().gap(px(8.)).child(page_link(words, to, cx))
+            .child(div().flex_none().pt(px(3.)).child(focus::skip(Button::outline(("topic-link", n)).sized(ButtonSize::Xs).label(tr("链接…", "Link…"))
+                .on_click(cx.listener(move |e, _, _, cx| e.ask_link(i, cx))).children(crate::devtools::anchor_probe(format!("topic-link {} {}", list::stem(&place.source), place.spot.line))))))
+            .into_any_element()
+    }
+
     /// One of the page's own links: a name several notes have asks which on a click, as in the text.
     fn topic_out(&self, i: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some((r, m)) = self.topic.as_ref().and_then(|p| p.out.get(i)).cloned() else { return div().into_any_element() };
@@ -514,7 +546,10 @@ impl Editor {
             Kind::Sent(Row::Card { .. }) if key == "enter" => self.edit_card(row.id, super::edit::For::Caret(None), window, cx),
             Kind::Sent(Row::Card { card, .. }) if enter => if let Some(ev) = open(&p.cards[*card]) { cx.emit(ev) },
             Kind::Line(Row::Card { card, .. }) if enter => if let Some(ev) = open(&p.lines[*card]) { cx.emit(ev) },
-            Kind::Sent(Row::Older(_)) | Kind::Line(Row::Older(_)) if enter => self.topic_session(|s| s.older = true, cx),
+            Kind::Place(Row::Card { card, .. }) if key == "enter" => self.ask_link(*card, cx),
+            Kind::Place(Row::Card { card, .. }) if enter => if let Some(m) = p.loose.found.as_ref().and_then(|f| f.places.get(*card)) { cx.emit(EditorEvent::OpenDocAt(m.id.clone(), m.block, OpenIn::Here)) },
+            Kind::Loose => { let on = match key { "left" => false, "right" => true, _ => !p.s.loose }; self.topic_session(move |s| s.loose = on, cx) }
+            Kind::Sent(Row::Older(_)) | Kind::Line(Row::Older(_)) | Kind::Place(Row::Older(_)) if enter => self.topic_session(|s| s.older = true, cx),
             Kind::Mentions => { let on = match key { "left" => false, "right" => true, _ => !p.s.mentions }; self.topic_session(move |s| s.mentions = on, cx) }
             _ => {}
         }
@@ -555,4 +590,4 @@ impl Editor {
 
 fn count(n: usize) -> Div { div().flex_none().text_size(px(text::XS)).line_height(px(16.)).text_color(color::muted_foreground()).child(ui_text(n.to_string())) }
 /// The rows the cursor stops at.
-fn stops(k: &Kind) -> bool { matches!(k, Kind::Sent(Row::Source { .. } | Row::Card { .. } | Row::Older(_)) | Kind::Line(Row::Card { .. } | Row::Older(_)) | Kind::Mentions) }
+fn stops(k: &Kind) -> bool { matches!(k, Kind::Sent(Row::Source { .. } | Row::Card { .. } | Row::Older(_)) | Kind::Line(Row::Card { .. } | Row::Older(_)) | Kind::Place(Row::Card { .. } | Row::Older(_)) | Kind::Mentions | Kind::Loose) }

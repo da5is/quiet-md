@@ -132,6 +132,36 @@ pub fn link(text: &str, spot: &Spot, target: &str) -> Option<Linked> {
     })
 }
 
+/// `text` with the line `linked` changed (the one at `line`, from 1, or the only one like it) as it was before. None
+/// when there is none, or no telling which.
+pub fn unlink(text: &str, line: u32, linked: &Linked) -> Option<String> {
+    let body = text.trim_start_matches('\u{feff}');
+    let mut at = text.len() - body.len();
+    let mut like = vec![];
+    for (i, l) in body.split_inclusive('\n').enumerate() {
+        if l.trim_end_matches(['\n', '\r']) == linked.after { like.push((i + 1 == line as usize, at)); }
+        at += l.len();
+    }
+    let from = like.iter().find(|l| l.0).or(if like.len() == 1 { like.first() } else { None })?.1;
+    Some(format!("{}{}{}", &text[..from], linked.before, &text[from + linked.after.len()..]))
+}
+
+/// The innermost block of `doc` read from `line` (from 1), as the nth `Document::for_each_block` visits; `lines` as
+/// `parse_file_with_lines` gives them.
+pub(crate) fn block_at(doc: &Document, lines: &[crate::paste::Lines], line: u32) -> usize {
+    use crate::model::Block;
+    fn size(b: &Block) -> usize { let mut n = 0; crate::model::each_block(std::slice::from_ref(b), &mut |_| n += 1); n }
+    let (line, mut n) = ((line as usize).saturating_sub(1), 0);
+    let (mut blocks, mut lines) = (&doc.blocks[..], lines);
+    while let Some(i) = lines.iter().take(blocks.len()).position(|l| l.from <= line && line < l.to) {
+        n += blocks[..i].iter().map(size).sum::<usize>();
+        (blocks, lines) = (&blocks[i].children, &lines[i].kids);
+        if !lines.iter().any(|l| l.from <= line && line < l.to) { break }
+        n += 1;
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +203,26 @@ mod tests {
         // beside a link to the page already
         assert_eq!(linked("ALPHA, not [[Alpha]] or `Alpha`, nor Alpha.\n", "Alpha"), ["[[Alpha|ALPHA]], not [[Alpha]] or `Alpha`, nor Alpha.", "ALPHA, not [[Alpha]] or `Alpha`, nor [[Alpha]]."]);
         assert_eq!(link(t, &spots[0], "topics/Alpha").unwrap().after, "[[topics/Alpha|Alpha]] met alpha. [[Beta]]");
+    }
+
+    /// A link is taken back wherever its line is by now, but not by a guess.
+    #[test]
+    fn a_link_is_taken_back() {
+        let t = "\u{feff}one\r\n\r\nAlpha here\r\n";
+        let l = link(t, &find(t, "Alpha")[0], "Alpha").unwrap();
+        assert_eq!(unlink(&l.text, 3, &l).as_deref(), Some(t));
+        assert_eq!(unlink("new\n[[Alpha]] here", 3, &l).as_deref(), Some("new\nAlpha here"));
+        assert_eq!((unlink("[[Alpha]] here\n[[Alpha]] here\n", 3, &l), unlink("[[Alpha]] here!\n", 1, &l)), (None, None));
+    }
+
+    /// The block a place is in is found again by its number in the page.
+    #[test]
+    fn a_place_is_in_a_block() {
+        let t = "---\na: 1\n---\n# H\n\n- one\n    - two\n        - Alpha\n- three\n\n> quoted\n>\n> Alpha too\n\n| a |\n|---|\n| b |\n\nAlpha last\n";
+        let (doc, lines) = crate::markdown::parse_file_with_lines(t, "", None);
+        let mut words = vec![];
+        doc.for_each_block(|b| words.push(b.text.text.clone()));
+        assert_eq!(find(t, "Alpha").iter().map(|s| words[block_at(&doc, &lines, s.line)].as_str()).collect::<Vec<_>>(), ["Alpha", "Alpha too", "Alpha last"]);
     }
 
     #[test]

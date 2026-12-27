@@ -7,9 +7,10 @@
 //! whenever the library moved since; its order, groups and filters are `topic_list`'s. A card's
 //! section is read there too (`Store::sections_job`) and drawn by an `Editor` of its own that holds
 //! just that section, read-only and at its whole height (`Flow`): the page's renderer, not another.
-//! rows.rs draws the rest; edit.rs is a section edited in its card.
+//! rows.rs draws the rest; edit.rs is a section edited in its card; loose.rs where the page is named without a link.
 
 mod edit;
+mod loose;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,9 @@ enum Kind {
     Mentions,
     /// Of the mentions: `Pane::lines`.
     Line(Row),
+    /// Where the page is named without a link: the heading, folded or not, and of the places (`Loose::cards`).
+    Loose,
+    Place(Row),
     /// The page's own link n (`Pane::out`), or a page under it.
     Out(usize),
     Child(usize),
@@ -62,7 +66,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
-enum Say { Nothing, OnlyMentioned, Filtered, NoLinks, Unread(usize) }
+enum Say { Nothing, OnlyMentioned, Filtered, NoLinks, NotNamed, Unread(usize) }
 
 /// `id`: the same row after the list changed. `key`: moves with what its height depends on.
 #[derive(Clone, Debug)]
@@ -80,6 +84,8 @@ struct Session {
     tab: Option<Tab>,
     older: bool,
     mentions: bool,
+    /// The places that name the page without a link are listed.
+    loose: bool,
     /// Sources folded, by id.
     folded: HashSet<String>,
     /// By card, the parts of its section asked for (`More::key`).
@@ -100,6 +106,7 @@ pub struct Pane {
     /// `s.links`' sections, mentions (the places showing the page among them) and own links, each target once.
     cards: Rc<Vec<Card>>,
     lines: Rc<Vec<Card>>,
+    loose: loose::Loose,
     out: Rc<Vec<(fdl_core::sections::Route, Resolved)>>,
     keys: HashMap<u64, usize>,
     /// What is listed, and how many of it pass the filters.
@@ -186,6 +193,7 @@ impl Pane {
     fn build(&mut self) {
         self.generation += 1;
         let (blank, children, hidden) = self.page_is;
+        let loose = self.loose_rows();
         let mut rows: Vec<Line> = vec![];
         let mut put = |kind: Kind, id: u64, key: u64| rows.push(Line { kind, id, key: hash_of((id, key)) });
         let links = self.s.links.clone();
@@ -196,7 +204,10 @@ impl Pane {
         let daily = links.as_ref().is_some_and(|l| l.day.is_some());
         match (&links, tab) {
             _ if hidden => {}
-            (Some(_), None) => if blank && !daily { put(Kind::Say(Say::Nothing), 1, 0) },
+            (Some(_), None) => if blank && !daily {
+                put(Kind::Say(Say::Nothing), 1, 0);
+                for (kind, id, key) in loose { put(kind, id, key) }
+            },
             (Some(l), Some(tab)) => {
                 put(Kind::Head, 2, 0);
                 match tab {
@@ -238,6 +249,8 @@ impl Pane {
                                 }
                             }
                         }
+                        // (a day is named all over, and is no topic)
+                        if !daily { for (kind, id, key) in loose { put(kind, id, key) } }
                         if l.unread > 0 { put(Kind::Say(Say::Unread(l.unread)), 9, 0) }
                     }
                 }
@@ -284,6 +297,7 @@ impl Editor {
         let page_is = (blank, self.links.children.len(), self.links.hidden);
         if let Some(p) = &mut self.topic && p.page_is != page_is { p.page_is = page_is; p.build(); }
         let now = (self.doc_id.clone(), store.moved(&self.doc_id));
+        if self.topic.as_ref().is_some_and(|p| p.page == now.0) { self.sync_loose(now.1, cx); }
         if self.topic_seen.as_ref() == Some(&now) { return }
         self.topic_seen = Some(now);
         let id = self.doc_id.clone();
@@ -302,7 +316,7 @@ impl Editor {
         let field = cx.new(|cx| Input::new(crate::l10n::tr("筛选：页面或文字", "Filter by page or words"), window, cx));
         let subs = vec![cx.subscribe_in(&field, window, |e, _, ev: &TextFieldEvent, window, cx| e.topic_field(ev, window, cx)), cx.observe(&field, |_, _, cx| cx.notify())];
         let s = SESSIONS.with(|m| m.borrow().iter().find(|x| x.0 == page).map(|x| x.1.clone())).unwrap_or_default();
-        let mut p = Pane { page, s, view, cards: Rc::default(), lines: Rc::default(), out: Rc::default(), keys: HashMap::new(), rows: vec![], kept: (0, 0), page_is, generation: 0, drawn: vec![], asking: false, next: None,
+        let mut p = Pane { page, s, view, cards: Rc::default(), lines: Rc::default(), loose: Default::default(), out: Rc::default(), keys: HashMap::new(), rows: vec![], kept: (0, 0), page_is, generation: 0, drawn: vec![], asking: false, next: None,
             reading: HashMap::new(), bodies: HashMap::new(), live: HashMap::new(), edits: HashMap::new(), active: None, held: HashSet::new(), gone: vec![], pressed: None, held_row: None, texts: HashMap::new(), texts_on_way: false, frame: 0, focus: cx.focus_handle().tab_stop(true), cursor: None, menu: None, filtering: false, field, lit: 0, at: Default::default(), _subs: subs };
         // As it was left, at once; what changed since follows.
         if let Some(l) = p.s.links.take() { p.take((*l).clone()); }

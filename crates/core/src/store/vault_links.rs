@@ -135,6 +135,12 @@ impl Store {
         self.rewrite_text(&m.id, |text| crate::link_index::unlinked::link(text, &m.spot, &name).map(|l| l.text))
     }
 
+    /// Takes the link `linked` made at that place back: that line as it was, wherever it is by now. False when it
+    /// isn't there any more, or several are like it.
+    pub fn unlink_mention(&mut self, m: &Unlinked, linked: &crate::link_index::unlinked::Linked) -> Result<bool> {
+        self.rewrite_text(&m.id, |text| crate::link_index::unlinked::unlink(text, m.spot.line, linked))
+    }
+
     /// How a link in page `from` names page `to`: by its name, by its path where several have the name.
     fn name_from(&self, from: &str, to: &str) -> Option<String> {
         let links = self.links.links.lock().ok()?;
@@ -161,11 +167,28 @@ pub struct Unlinked {
     pub id: String,
     pub date: Option<crate::vault::Day>,
     pub spot: crate::link_index::unlinked::Spot,
+    /// The block it is in: the nth of the page (`Document::for_each_block`).
+    pub block: usize,
 }
 
 /// What `LinksJob::unlinked` gives: the newest daily note's places first, then by path.
 #[derive(Clone, Debug, Default)]
 pub struct UnlinkedMentions { pub path: String, /** The name looked for, and what a link to the page is written with. */ pub name: String, pub places: Vec<Unlinked>, /** Notes not read, being online only. */ pub unread: usize }
+
+impl UnlinkedMentions {
+    /// The places as cards, one each in their order, for a topic's list (`topic_list::layout`): mentions that link nothing.
+    pub fn cards(&self) -> Vec<crate::link_index::Card> {
+        use crate::sections::{Part, Place, Role, ScopeKey};
+        let mut same: HashMap<(&str, &str), u32> = HashMap::new();
+        self.places.iter().map(|p| {
+            let n = same.entry((&p.id, &p.spot.text)).or_default();
+            *n += 1;
+            let scope = ScopeKey { part: Part::Block, text: p.spot.text.clone(), nth: *n - 1, of: 0, crumbs: vec![], hash: 0 };
+            let route = Route { target: self.name.clone(), anchor: String::new(), alias: None, path: false, role: Role::Mention, scope, at: Place::default(), lines: (p.spot.line, p.spot.line) };
+            crate::link_index::Card { source: p.source.clone(), date: p.date, route, ambiguous: vec![], chosen: vec![], with: vec![] }
+        }).collect()
+    }
+}
 
 /// What `LinksJob::graph` gives.
 pub struct VaultGraph {
@@ -200,7 +223,10 @@ impl LinksJob {
         for (source, id, file, date) in notes {
             if crate::vfs::is_dataless(&file) { out.unread += 1; continue }
             let Ok(text) = crate::vfs::read_to_string(&file) else { out.unread += 1; continue };
-            out.places.extend(crate::link_index::unlinked::find(&text, &out.name).into_iter().map(|spot| Unlinked { source: source.clone(), id: id.clone(), date, spot }));
+            let spots = crate::link_index::unlinked::find(&text, &out.name);
+            if spots.is_empty() { continue }
+            let (doc, lines) = crate::markdown::parse_file_with_lines(&text, "", None);
+            out.places.extend(spots.into_iter().map(|spot| Unlinked { source: source.clone(), id: id.clone(), date, block: crate::link_index::unlinked::block_at(&doc, &lines, spot.line), spot }));
         }
         out.places.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.source.cmp(&b.source)));
         Some(out)

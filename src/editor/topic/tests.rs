@@ -451,7 +451,7 @@ impl Tabs {
             behind: |id, cx| SHOWN.with(|s| s.borrow().1.clone()).into_iter().filter(|e| e.read(cx).doc_id == id).collect(),
             mirror: |id, c, cx| for e in all() { if e.read(cx).doc_id == id { e.update(cx, |e, cx| e.receive_document(c, cx)) } },
             merged: |id, m, cx| if let Some(d) = &m.doc { for e in all().into_iter().filter(|e| e.read(cx).doc_id == id).collect::<Vec<_>>().into_iter().chain(linked::editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)) } },
-            bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+            bars: |_, _| {}, save: |_, _| true, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
         };
         SHOWN.with(|s| *s.borrow_mut() = (front, behind));
         linked::TEST_HOST.set(Some(&HOST));
@@ -655,7 +655,7 @@ fn quitting_asks_no_window(cx: &mut TestAppContext) {
     let (_, a) = v.begin("n: T a");
     static BUSY: linked::Host = linked::Host {
         showing: |_, _| panic!("a window is being updated"), behind: |_, _| panic!("a window is being updated"),
-        mirror: |_, _, _| {}, merged: |_, _, _| {}, bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+        mirror: |_, _, _| {}, merged: |_, _, _| {}, bars: |_, _| {}, save: |_, _| true, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
     };
     linked::TEST_HOST.set(Some(&BUSY));
     v.typed(&a, "one", " typed");
@@ -733,4 +733,103 @@ fn a_card_out_of_its_note_is_not_linted(cx: &mut TestAppContext) {
     v.ctrl_s(&a);
     assert_eq!(v.file("n.md"), theirs, "lost");
     v.cx.update(|_, cx| linked::save_open(cx).unwrap());
+}
+
+// ---- where the page is named without a link (6.6)
+
+impl Shown {
+    /// The places listed, by their note, line and words.
+    fn places(&mut self) -> Vec<String> { self.pane(|p| p.rows.iter().filter_map(|r| if let Kind::Place(Row::Card { card, .. }) = r.kind { let m = &p.loose.found.as_ref().unwrap().places[card]; Some(format!("{}:{} {}", list::stem(&m.source), m.spot.line, m.spot.text)) } else { None }).collect()) }
+    fn ask(&mut self, i: usize) -> Option<(String, String)> { self.edit(|e, _, cx| e.ask_link(i, cx)); self.pane(|p| p.loose.asked().map(|a| (a.1.before.clone(), a.1.after.clone()))) }
+}
+const NAMED: &str = "Alpha is late.\r\n\r\n## About alpha\r\n\r\nWords.\r\n\r\n- ask Alpha\r\n    - below\r\n";
+
+/// The list is looked for only once it is opened, follows the library, and an answer the library has moved past is dropped. One place is linked
+/// after it was shown: that line of the note's file and no other byte; the section comes to the page, and goes when the link is taken back.
+#[gpui::test]
+fn a_name_without_a_link_is_linked_one_at_a_time(cx: &mut TestAppContext) {
+    let mut v = open("loose", |d| {
+        std::fs::create_dir_all(d.join(".obsidian")).unwrap();
+        std::fs::write(d.join("Alpha.md"), "").unwrap();
+        std::fs::write(d.join("n.md"), NAMED).unwrap();
+        std::fs::write(d.join("o.md"), "[[Alpha]] and `Alpha`, an alphabet\n").unwrap();
+    }, "Alpha.md", cx);
+    assert!(v.pane(|p| p.rows.iter().any(|r| r.kind == Kind::Loose) && p.loose.found.is_none()));
+    let before = tree(&v.dir);
+    v.edit(|e, _, cx| e.topic_session(|s| s.loose = true, cx));
+    assert_eq!(v.places(), ["n:1 Alpha is late.", "n:3 ## About alpha", "n:7 - ask Alpha"]);
+
+    // Moved on while it is looked for: what was found of the older state is not shown.
+    std::fs::write(v.dir.join("p.md"), "Alpha one\n").unwrap();
+    v.store.list();
+    v.draw();
+    assert!(v.pane(|p| p.loose.reading()));
+    std::fs::write(v.dir.join("p.md"), "Alpha, the second time\n").unwrap();
+    v.store.list();
+    let (was, id) = (v.pane(|p| p.loose.of()), id_of(&mut v.store, "Alpha.md"));
+    let now = Some(v.store.moved(&id));
+    while v.cx.executor().tick() { let of = v.pane(|p| p.loose.of()); assert!(of == was || of == now, "an answer of an older state was shown"); }
+    v.settle();
+    assert_eq!(v.places().last().unwrap(), "p:1 Alpha, the second time");
+
+    // Shown, and nothing written; closed again.
+    assert_eq!(v.ask(1), Some(("## About alpha".into(), "## About [[Alpha|alpha]]".into())));
+    assert!(v.pane(|p| matches!(p.loose.asked().unwrap().1.role, fdl_core::sections::Role::Heading { .. })));
+    v.cx.simulate_keystrokes("escape");
+    v.settle();
+    assert_eq!((v.pane(|p| p.loose.asked().is_none()), v.file("n.md")), (true, NAMED.to_string()));
+
+    // Linked with Enter: the section is a card now.
+    v.ask(1);
+    let shown = v.pane(|p| p.loose.asked().unwrap().clone());
+    v.cx.simulate_keystrokes("enter");
+    v.settle();
+    assert_eq!(v.file("n.md"), NAMED.replace("About alpha", "About [[Alpha|alpha]]"));
+    assert_eq!((v.cards(), v.places().len()), (vec!["n: About alpha".to_string()], 3), "{:?}", v.places());
+    // Taken back: every byte as before.
+    let me = v.editor.downgrade();
+    v.cx.update(|_, cx| super::loose::take_back(me, shown.0, shown.1, cx));
+    v.settle();
+    let mut now = tree(&v.dir);
+    now.remove(&v.dir.join("p.md"));
+    assert_eq!((now == before, v.cards().len(), v.places().len()), (true, 0, 4));
+}
+
+/// What is typed in the note is saved before it is linked in; a line that changed since it was shown is not linked, and asked about anew.
+#[gpui::test]
+fn a_link_is_made_in_the_note_as_it_is(cx: &mut TestAppContext) {
+    let mut v = Shown::note("looseedited", "## [[T]] a\n\none\n\n## Other\n\nT is here.\n", cx);
+    v.edit(|e, _, cx| e.topic_session(|s| s.loose = true, cx));
+    assert_eq!(v.places(), ["n:7 T is here."]);
+    let (_, a) = v.begin("n: T a");
+    v.typed(&a, "one", " typed");
+    assert_eq!(v.ask(0), Some(("T is here.".into(), "[[T]] is here.".into())));
+    assert_eq!(v.file("n.md"), "## [[T]] a\n\none typed\n\n## Other\n\nT is here.\n");
+    v.typed(&a, "one typed", " more");
+    v.edit(|e, _, cx| e.apply_link(cx));
+    assert_eq!(v.file("n.md"), "## [[T]] a\n\none typed more\n\n## Other\n\n[[T]] is here.\n");
+    v.typed(&a, "one typed more", ", and on");
+    v.saved();
+    assert_eq!(v.file("n.md"), "## [[T]] a\n\none typed more, and on\n\n## Other\n\n[[T]] is here.\n");
+
+    // Another program is there first.
+    v.write("m.md", "So T it is\n");
+    assert_eq!(v.places(), ["m:1 So T it is"]);
+    assert!(v.ask(0).is_some());
+    v.write("m.md", "So T it was\n");
+    v.edit(|e, _, cx| e.apply_link(cx));
+    assert_eq!((v.file("m.md"), v.pane(|p| p.loose.asked().is_none()), v.places()), ("So T it was\n".into(), true, vec!["m:1 So T it was".to_string()]));
+}
+
+#[test]
+fn a_long_line_is_shown_round_the_name() {
+    let far = format!("  {}Alpha at last", "some words ".repeat(20));
+    let at = far.find("Alpha").unwrap();
+    let (s, r) = super::loose::excerpt(&far, &(at..at + 5));
+    assert!(s.starts_with("…") && s.len() < 90 && &s[r] == "Alpha", "{s}");
+    let wide = format!("{}　{}预算", "很".repeat(80), "长".repeat(50));
+    let at = wide.find("预算").unwrap();
+    let (s, r) = super::loose::excerpt(&wide, &(at..at + 6));
+    assert_eq!((&s[r], s.chars().count()), ("预算", 53));
+    assert_eq!(super::loose::excerpt("  - Alpha ", &(4..9)), ("- Alpha".to_string(), 2..7));
 }

@@ -3,8 +3,9 @@ topic page, in a made-up Obsidian vault of a few hundred linked notes; every fil
 (docs/design/obsidian-vault.md, 6.7 to 6.10).
 
 - Ctrl+P lists what applies, a command typed and Enter runs it; Esc leaves the page as it was.
+- A place that names a topic without a link is listed, linked after its preview, and Undo puts the note back.
 - The graph opens, is searched, dragged, zoomed, narrowed to a note, and a click opens a note.
-- After all of it no file of the vault has changed.
+- After all the rest no file of the vault has changed.
 
 Build with --features devtools (FDL_BIN, default target/quick/quiet_md); SHOTS_DIR keeps the screenshots.
 `CASES` picks some (`speed` only when named); `NOTES` how many notes. Runs on Linux under a display (Xvfb) as well as on macOS.
@@ -185,4 +186,21 @@ if case("speed"):
     print("\n".join(l for l in (v.parent / "log").read_text(errors="replace").splitlines() if "bench" in l))
     if cpu: print(f"idle: {min(b[1] - a[1] for a in cpu for b in cpu if 3.9 < b[0] - a[0] < 4.2):.2f} s of processor in 4 s")
     check("nor does all that change a file", changed(before, after), [])
+if case("loose"):
+    # Where a topic is named without a link: listed when asked for, one place linked after it was shown.
+    note = "# Allotment\n\nThe garden plan can wait: garden plan or not, it rains.\n\n## About the garden plan\n\nDig the south bed first.\n\n- Ask Kim for the garden plan\n    - before the frost\n"
+    files = {"topics/Garden plan.md": "", "pages/Allotment.md": note, "pages/Shed.md": "# Shed\n\nPaint it, says the Garden Plan.\n",
+             **{f"dailynotes/2026-01/2026-01-{d:02}.md": t for d, t in [(5, "# 2026-01-05\n\n## [[Garden plan]]\n\nSeeds are here.\n"), (6, "# 2026-01-06\n\nWalked by with the garden plan in hand.\n"), (7, "# 2026-01-07\n\nSee [[Garden plan]] for the rest.\n")]}}
+    for look in ("light", "dark"):
+        v = vault(f"loose-{look}", files)
+        before = tree(v)
+        opened = go("Garden plan") + "anchor topic-loose\nwait 1500\n"
+        ask = "anchor topic-link Allotment 5\nwait 900\n"
+        check(f"places named without a link are listed, and one asked about: nothing changed ({look})",
+              changed(before, run(v, opened + f"shot unlinked-{look}\n{ask}shot unlinked-preview-{look}\nkey escape\nwait 500", look)), [])
+        after = run(v, opened + ask + f"anchor link-yes\nwait 1500\nshot unlinked-linked-{look}", look)
+        check(f"one linked: its line and no other ({look})", (changed(before, after), after["pages/Allotment.md"].decode()), (["pages/Allotment.md"], note.replace("the garden plan\n\nDig", "the [[Garden plan|garden plan]]\n\nDig")))
+        (v / "pages/Allotment.md").write_text(note)
+        # (the button of the message at the bottom right)
+        check(f"and taken back with Undo ({look})", changed(before, run(v, opened + ask + "anchor link-yes\nwait 1200\nclick 1115 768\nwait 1500", look)), [])
 print("all good")

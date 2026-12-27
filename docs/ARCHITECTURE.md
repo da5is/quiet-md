@@ -281,7 +281,7 @@ Whiteboard and other modules in core:
 | `image.rs` / `file.rs` / `cover.rs` | Images, video and files, icons and covers |
 | `math.rs` | Formula layout from katex-rs HTML |
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |
-| `topic.rs` (with `topic/rows.rs`, `topic/edit.rs`) | An Obsidian vault's pages: the sections and list items sent to the page as cards under its text, edited in place, its mentions and its own links, in place of the references list |
+| `topic.rs` (with `topic/rows.rs`, `topic/edit.rs`, `topic/loose.rs`) | An Obsidian vault's pages: the sections and list items sent to the page as cards under its text, edited in place, its mentions, linked or not, and its own links, in place of the references list |
 | `days.rs` | The older daily notes under today's in a vault, one edited at a time |
 | `attach.rs` | Files put in a vault's page, and their cards |
 | `lint.rs` | Ctrl+S's lint of what was edited in a vault's page, and Lint This Note's preview (`fdl_core::lint`) |

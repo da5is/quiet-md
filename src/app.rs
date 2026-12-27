@@ -1880,6 +1880,7 @@ impl Workspace {
             merged: |id, m, cx| Self::for_linked(cx, |w, cx| w.show_outside_merge(id, m, cx)),
             bars: |id, cx| Self::for_linked(cx, |w, cx| w.refresh_conflict_bars(id, cx)),
             pick: |id, ed, record, keep, cx| Self::for_linked(cx, |w, cx| w.resolve_linked(id, ed, record, keep, cx)),
+            save: |id, cx| crate::app::workspaces(cx).into_iter().all(|h| h.update(cx, |ws, _, cx| !ws.current.as_deref().is_some_and(|c| ws.store.same_file(c, id)) || !ws.store.file_task_busy() && ws.flush_in_use(cx)).unwrap_or(true)),
             copies: |id, cx| Self::for_linked(cx, |w, cx| w.show_copy_of(id, cx)),
             kept: |copy, cx| Self::for_linked(cx, |w, cx| w.show_copy(copy, cx)),
         });

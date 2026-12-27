@@ -232,7 +232,7 @@ impl Tab {
             showing: |_, _| vec![], behind: |id, cx| it(id, cx),
             mirror: |id, c, cx| for e in it(id, cx) { e.update(cx, |e, cx| e.receive_document(c, cx)) },
             merged: |id, m, cx| if let Some(d) = &m.doc { for e in it(id, cx).into_iter().chain(linked::editors(id, None)) { e.update(cx, |e, cx| e.receive_external(d, cx)) } },
-            bars: |_, _| {}, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
+            bars: |_, _| {}, save: |_, _| true, pick: |_, _, _, _, _| {}, copies: |_, _| {}, kept: |_, _| {},
         };
         TAB.with(|t| *t.borrow_mut() = Some(tab.clone()));
         linked::TEST_HOST.set(Some(&HOST));

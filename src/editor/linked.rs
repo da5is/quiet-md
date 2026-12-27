@@ -22,6 +22,8 @@ pub struct Host {
     pub bars: fn(&str, &mut App),
     /// A pick on one of them in this editor.
     pub pick: fn(&str, &Entity<Editor>, std::path::PathBuf, crate::editor::conflict_bar::Keep, &mut App),
+    /// The edits the windows' pages have of it, written now. False when they can't be.
+    pub save: fn(&str, &mut App) -> bool,
     /// Recovery copies may just have been made of the page's text: told of.
     pub copies: fn(&str, &mut App),
     /// This one was, of a page that is gone.
@@ -484,6 +486,14 @@ fn save_any(id: &str, cx: &mut App) {
     // One that is gone left what was typed in it to the tab behind, which takes what was merged just now first (`take_merge`).
     if showing(id, cx).is_empty() && !behind(id, cx).is_empty() { later(id, cx, |h, id, cx| if changed(id) && let Some(e) = (h.behind)(id, cx).into_iter().next() { save(id, &e, cx); }); }
     else if typed(id, cx).is_empty() { saved_now(id); }
+}
+
+/// Page `id`'s edits are written now, wherever they are typed, for a change to its file. False when some are not. (Asked while no window is being updated.)
+pub(crate) fn save_now(id: &str, cx: &mut App) -> bool {
+    // (the windows first: a save of theirs on its way is waited for)
+    if !host().is_none_or(|h| (h.save)(id, cx)) { return false }
+    save_any(id, cx);
+    typed(id, cx).is_empty() && !changed(id)
 }
 
 /// What is typed in page `id`'s sections is in its file, or in no page but its own.
