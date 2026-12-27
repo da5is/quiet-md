@@ -62,7 +62,7 @@ fn now(w: &mut Workspace, cx: &mut Context<Workspace>) -> Now {
         writes: text && !locked,
         reading: w.reading(),
         vaulted: shown.as_ref().is_some_and(|s| s.vaulted),
-        vault: false,
+        vault: crate::app::graph::vault_page(w).is_some(),
         days: w.has_daily(),
         up: page.as_ref().is_some_and(|id| w.ancestors(id).last().is_some()),
         page: page.is_some(),

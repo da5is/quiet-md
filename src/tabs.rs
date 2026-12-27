@@ -119,6 +119,7 @@ pub(crate) fn target_of(view: View, current: &Option<String>, folder: &Option<St
         View::Folder => folder.clone(),
         View::Trash => Some(TRASH.into()),
         View::Settings => Some(SETTINGS.into()),
+        View::Graph => Some(GRAPH.into()),
         View::Default => None,
     }
 }
@@ -129,6 +130,7 @@ pub(crate) fn saved_target_of(view: View, settings_from: View, current: &Option<
 pub(crate) fn non_settings(target: Option<String>) -> Option<String> { target.filter(|t| t != SETTINGS) }
 pub(crate) const TRASH: &str = "view:trash";
 pub(crate) const SETTINGS: &str = "view:settings";
+pub(crate) const GRAPH: &str = "view:graph";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

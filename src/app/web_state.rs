@@ -13,7 +13,7 @@ impl Window {
         let mut expanded: Vec<String> = w.sidebar.read(cx).expanded.iter().cloned().collect();
         let mut folded_tops: Vec<String> = w.sidebar.read(cx).folded_tops.iter().cloned().collect();
         expanded.sort(); folded_tops.sort();
-        let name = |v: View| match v { View::Doc => "doc", View::Folder => "folder", View::Settings => "settings", View::Trash => "trash", View::Default => "" }.to_string();
+        let name = |v: View| match v { View::Doc => "doc", View::Folder => "folder", View::Settings => "settings", View::Trash => "trash", View::Graph => "graph", View::Default => "" }.to_string();
         let page = if w.view == View::Settings { format!("{:?}", w.settings.read(cx).settings_page) } else { String::new() };
         let from = if matches!(w.view, View::Settings | View::Trash) { name(w.settings_from) } else { String::new() };
         Window { expanded, folded_tops, folded: w.sidebar.read(cx).folded, sidebar_open: w.sidebar_open, view: name(w.view), page, from, current: w.current.clone(), folder: w.folder_current.clone() }
@@ -65,6 +65,7 @@ pub fn tick(cx: &mut App) {
                 match saved.view.as_str() {
                     "settings" => w.open_settings(PAGES.iter().copied().find(|p| format!("{p:?}") == saved.page).unwrap_or_default(), cx),
                     "trash" => w.show_view(View::Trash, cx),
+                    "graph" => w.show_view(View::Graph, cx),
                     _ => {}
                 }
                 cx.notify();

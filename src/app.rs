@@ -53,6 +53,7 @@ pub(crate) mod session;
 pub(crate) mod focus;
 pub(crate) mod regions;
 pub(crate) mod command_palette;
+pub(crate) mod graph;
 pub(crate) mod on_top;
 pub(crate) mod zoom;
 pub(crate) mod phone;
@@ -612,6 +613,8 @@ pub struct Workspace {
     pub trash: Vec<crate::store::TrashEntry>,
     /// 回收站's page, its menus with it.
     pub(crate) trash_page: Entity<crate::trash::TrashPage>,
+    /// The graph of a vault, one a window.
+    pub(crate) graph: Entity<crate::graph::GraphView>,
     /// 表格 (文件夹表): the folder pages' tables open.
     pub(crate) folder_tables: Entity<crate::folder_table::FolderTables>,
     pub move_dlg: Option<Layer<crate::move_dialog::MoveDialog>>,
@@ -830,6 +833,8 @@ impl Workspace {
         let folder_page = crate::folder_page::FolderPage::default();
         let (settings_view, settings_sub) = Self::settings_view(store.clone(), focus.clone(), folder_page.tracker(), window, cx);
         subs.push(settings_sub);
+        let (graph, graph_sub) = graph::view(store.clone(), window, cx);
+        subs.push(graph_sub);
         let (trash_page, trash_sub) = Self::trash_page(store.clone(), folder_page.anchors(), window, cx);
         subs.push(trash_sub);
         let (search_dlg, search_sub) = Self::search_dialog(search.clone(), store.clone(), window, cx);
@@ -913,6 +918,7 @@ impl Workspace {
             tab_pending: None,
             trash: vec![],
             trash_page,
+            graph,
             folder_tables,
             mode_menu: false,
             mode_btn_bounds: Rc::new(Cell::new(None)),
@@ -2974,6 +2980,7 @@ impl Workspace {
             View::Folder => self.render_folder(window, cx),
             View::Trash => self.render_trash(cx),
             View::Settings => self.settings.clone().into_any_element(),
+            View::Graph => graph::render(self, cx),
         }
     }
 
@@ -3110,6 +3117,7 @@ impl Workspace {
         let tabs_on = self.tabs_on();
         let create_menu = self.create.update(cx, |m, cx| m.render_menu(&self.entries, tabs_on, window, cx));
         let crumb_menu = self.render_crumb_menu(cx);
+        graph::follow(self, cx);
         let search = self.render_search(cx);
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.doc_info.as_ref().map(|l| l.view.clone());
@@ -3413,6 +3421,8 @@ impl Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }))
+            .on_action(cx.listener(|w, _: &crate::shell::OpenGraph, window, cx| graph::open(w, false, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::shell::OpenLocalGraph, window, cx| graph::open(w, true, window, cx)))
             .on_action(cx.listener(|w, _: &crate::command_palette::OpenCommands, window, cx| command_palette::toggle(w, window, cx)))
             .on_action(cx.listener(|w, _: &FocusSearch, window, cx| {
                 if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); }

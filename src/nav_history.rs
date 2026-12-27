@@ -45,7 +45,8 @@ pub fn menu() -> Menu {
     Menu {
         name: tr("前往", "Go").into(),
         items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward), MenuItem::action(tr("上层文件夹", "Enclosing Folder"), GoUp), MenuItem::separator(),
-            MenuItem::action(tr("今天的日记", "Today’s Note"), GoToday), MenuItem::action(tr("前一篇日记", "Previous Daily Note"), GoPrevDay), MenuItem::action(tr("后一篇日记", "Next Daily Note"), GoNextDay)],
+            MenuItem::action(tr("今天的日记", "Today’s Note"), GoToday), MenuItem::action(tr("前一篇日记", "Previous Daily Note"), GoPrevDay), MenuItem::action(tr("后一篇日记", "Next Daily Note"), GoNextDay), MenuItem::separator(),
+            MenuItem::action(tr("关系图", "Graph"), crate::shell::OpenGraph), MenuItem::action(tr("当前笔记的关系图", "Graph of This Note"), crate::shell::OpenLocalGraph)],
         disabled: false,
     }
 }

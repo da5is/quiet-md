@@ -47,6 +47,7 @@ mod assets;
 mod changelog;
 mod releases;
 mod guides;
+mod graph;
 mod clipboard;
 mod hotpatch;
 mod cloud;
@@ -386,6 +387,7 @@ pub(crate) fn init_app(cx: &mut App) {
     board::bind_late_keys(cx);
     regions::bind_keys(cx);
     command_palette::bind_keys(cx);
+    graph::bind_keys(cx);
     drop(keys);
     perf::timed("prefs", crate::prefs::load);
     settings::apply_appearance(&crate::prefs::prefs().appearance);

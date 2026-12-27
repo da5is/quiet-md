@@ -1,0 +1,2 @@
+<!-- 本项目绘制: three notes and the links between them (an Obsidian vault's graph). MIT. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none"><circle cx="5" cy="5" r="2.25" stroke="currentColor" stroke-width="1.5"/><circle cx="13.25" cy="7.25" r="2" stroke="currentColor" stroke-width="1.5"/><circle cx="7.5" cy="13.75" r="2" stroke="currentColor" stroke-width="1.5"/><path d="M7.2 5.6L11.3 6.7M5.6 7.2L6.95 11.8M12.1 8.9L8.8 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>

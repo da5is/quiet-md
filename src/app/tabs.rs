@@ -6,7 +6,7 @@ use crate::editor::view::Editor;
 use crate::theme::{self, Theme};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
-use crate::tabs::{Anchors, Axis, CARD_BAND, CLOSED_MAX, Closed, DIVIDER_GRAB, DividerDrag, DocAt, DocDrop, DraggedTab, EDGE, EDGE_STEP, FLARE, FOOT, Glyph, Landing, Layout, Node, OVERLAP, PANE_MIN_H, PANE_MIN_W, Pane, Places, SETTINGS, STRIP_H, STRIP_TOP, SavedNode, SavedTab, TAB_MAX_W, TAB_MIN_W, TITLE_W, TRASH, Tab, TabState, Zone, drop_bar, drop_shade, landing, non_settings, saved_target_of, scroll_by, strip_bar, tab_face, target_of, zone_at};
+use crate::tabs::{Anchors, Axis, CARD_BAND, CLOSED_MAX, Closed, DIVIDER_GRAB, DividerDrag, DocAt, DocDrop, DraggedTab, EDGE, EDGE_STEP, FLARE, FOOT, Glyph, Landing, Layout, Node, OVERLAP, PANE_MIN_H, PANE_MIN_W, Pane, Places, GRAPH, SETTINGS, STRIP_H, STRIP_TOP, SavedNode, SavedTab, TAB_MAX_W, TAB_MIN_W, TITLE_W, TRASH, Tab, TabState, Zone, drop_bar, drop_shade, landing, non_settings, saved_target_of, scroll_by, strip_bar, tab_face, target_of, zone_at};
 
 impl Workspace {
     fn swap_tab(&mut self, t: &mut TabState, cx: &mut App) {
@@ -41,6 +41,7 @@ impl Workspace {
         match target {
             TRASH => self.show_view(View::Trash, cx),
             SETTINGS => self.show_view(View::Settings, cx),
+            GRAPH => self.show_view(View::Graph, cx),
             id if self.entries.iter().any(|e| e.id == id) => { self.try_open(id, window, cx); }
             _ => {}
         }
@@ -428,7 +429,7 @@ impl Workspace {
     fn restored_node(&mut self, n: SavedNode, panes: &mut Vec<Pane>, focus: &mut Option<u64>, cx: &mut Context<Self>) -> Option<Node> {
         match n {
             SavedNode::Pane { tabs, active, focus: f } => {
-                let known = |w: &Self, t: &Option<String>| t.as_deref().is_none_or(|t| t == TRASH || w.entries.iter().any(|e| e.id == t));
+                let known = |w: &Self, t: &Option<String>| t.as_deref().is_none_or(|t| t == TRASH || t == GRAPH || w.entries.iter().any(|e| e.id == t));
                 let tabs: Vec<SavedTab> = tabs.into_iter().map(|mut t| { t.target = non_settings(t.target); t }).collect();
                 let active_target = tabs.get(active).map(|t| t.target.clone());
                 let tabs: Vec<SavedTab> = tabs.into_iter().filter(|t| known(self, &t.target)).collect();
@@ -494,6 +495,7 @@ impl Workspace {
         match (view, pending.as_deref()) {
             (View::Default, Some(TRASH)) | (View::Trash, _) => (tr("回收站", "Trash").into(), Glyph::Icon("bin")),
             (View::Default, Some(SETTINGS)) | (View::Settings, _) => (tr("设置", "Settings").into(), Glyph::Icon("settings-gear")),
+            (View::Default, Some(GRAPH)) | (View::Graph, _) => (tr("关系图", "Graph").into(), Glyph::Icon("graph")),
             (View::Default, Some(id)) => page(id),
             (View::Doc, _) => current.as_deref().map(page).unwrap_or_else(|| (tr("正在打开…", "Opening…").into(), Glyph::Icon("doc"))),
             (View::Folder, _) => folder.as_deref().map(page).unwrap_or_else(|| (tr("新标签页", "New Tab").into(), Glyph::Icon("folder"))),

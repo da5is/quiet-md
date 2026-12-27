@@ -462,6 +462,8 @@ pub(crate) fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "GoPrevDay" => (0, "前一篇日记", "Previous daily note"),
         "GoNextDay" => (0, "后一篇日记", "Next daily note"),
         "FocusSearch" => (0, "搜索文档", "Search documents"),
+        "OpenGraph" => (0, "关系图", "Graph"),
+        "OpenLocalGraph" => (0, "当前笔记的关系图", "Graph of this note"),
         "OpenCommands" => (0, "命令面板", "Command palette"),
         "ToggleShortcuts" => (0, "查看快捷键", "Show shortcuts"),
         "FocusNextPart" => (0, "焦点移到下一个区域", "Focus next part"),

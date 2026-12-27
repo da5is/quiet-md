@@ -10,6 +10,8 @@ actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, Impo
 actions!(nav_history, [GoBack, GoForward, GoUp]);
 // 前往 › 今天 / 前一篇日记 / 后一篇日记, of an Obsidian vault with daily notes (`app::session::create`).
 actions!(daily, [GoToday, GoPrevDay, GoNextDay]);
+// 前往 › 关系图, 当前笔记的关系图, of an Obsidian vault (`graph`).
+actions!(graph, [OpenGraph, OpenLocalGraph]);
 actions!(workspace, [ZoomInText, ZoomOutText, ResetTextZoom, EditMode, ReadMode, ToggleShortcuts]);
 // 复制路径 / 复制相对路径 of the page in front (`copy_path`).
 actions!(workspace, [CopyPath, CopyRelativePath]);
@@ -54,6 +56,8 @@ pub enum View {
     Folder,
     Trash,
     Settings,
+    /// The graph of an Obsidian vault (`graph`).
+    Graph,
 }
 
 /// What a feature's entity asks the window it is drawn in (`Workspace::ask`): the window's own
