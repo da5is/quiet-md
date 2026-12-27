@@ -10,7 +10,7 @@
 
 use super::core::{Core, EditKind, Pos, Selection, Snapshot, TITLE, Unit};
 use crate::model::{Block, BlockId, BlockKind, Document, each_block};
-use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope, heading}};
+use crate::sections::{self, Found, Part, Place, ScopeKey, filed::{Filed, Next, Scope, heading, own_end, rest_from}};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -289,7 +289,12 @@ impl Core {
             // (what followed it in the file is no more its own to take out)
             let n = w.beyond.and_then(|b| whole.blocks.get(from..from + n)?.iter().position(|x| x.id == b)).filter(|_| up.is_empty()).unwrap_or(n);
             let stay = if lost.get(i) == Some(&true) || w.part == Part::Item || c.cut_off() > 0 { 0 } else { w.hidden.min(n).min(filed.was.len()) };
-            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) { l.splice(from..from + n - stay, filed.was[..filed.was.len() - stay].iter().cloned()); }
+            // (nor does what another view of it that is out too has of that part)
+            let stay = out.iter().filter(|o| head(o) == head(c)).map(|o| o.scope_hidden()).fold(stay, usize::min);
+            if let Some(l) = list_mut(&mut whole, &up).filter(|l| from + n <= l.len()) {
+                let k = if stay == 0 { filed.was.len() } else { rest_from(&filed.was, &l[from..from + n - stay], &l[from + n - stay..from + n]) };
+                l.splice(from..from + n - stay, filed.was[..k].iter().cloned());
+            }
         }
         for s in keep {
             let Ok(p) = s.filed.place(&whole) else { continue };
@@ -338,6 +343,13 @@ impl Core {
         (w.apart, w.typed) = (None, false);
         self.follow(Arc::new(whole), None);
         self.filed();
+    }
+
+    /// What the page last followed has where this scope's blocks go (`whole`), those not shown here too.
+    pub fn scope_replaces(&self) -> Vec<Block> {
+        let Some(w) = &self.within else { return vec![] };
+        let more = if w.part == Part::Item { 0 } else { w.hidden };
+        list(&w.whole, &w.at.up).and_then(|l| l.get(w.at.from as usize..w.at.to as usize + more)).unwrap_or_default().to_vec()
     }
 
     /// Whether `o` is an editor of something in this scope, or of the same.
@@ -527,18 +539,24 @@ impl Core {
         let after = &w.whole.blocks[(w.at.to as usize + w.hidden).min(w.whole.blocks.len())..];
         // (made a line of text in another view, it ends nothing any more)
         let by_id = after.first().and_then(|n| (from..whole.blocks.len()).find(|&k| whole.blocks[k].id == n.id)).filter(|&k| heading(&whole.blocks[k]).is_some());
-        let stop = by_id.or_else(|| Next::after(&self.scope_all(), after).find(&whole.blocks[from..]).ok().map(|k| from + k));
+        let stop = by_id.or_else(|| Next::after(&self.scope_all(), after).find(&whole.blocks[from..]).ok().map(|k| from + k))
+            .or_else(|| if self.in_step() { None } else { w.filed.as_ref()?.next.find(&whole.blocks[from..]).ok().map(|k| from + k) });
         let end = match stop {
             Some(k) if split => k,
             Some(k) => end.min(k),
             None if split => { let mine = self.scope_all(); if whole.blocks.get(from..from + mine.len()).is_some_and(|b| alike(b, &mine)) { from + mine.len() } else { end } }
             None => end,
         };
-        // A heading typed in another view ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
+        // A heading typed in another view, or here where what follows it is not to be told by any more, ends it before what is typed here: that stays this one's until it is saved, or it would be no one's.
         // (out of step it takes nothing of the page: sections written between its blocks meanwhile would go with them)
-        let end = if w.typed && !split && self.in_step() {
+        let end = if w.typed && self.in_step() {
             let mine = ids(&self.scope_all());
             (end..stop.unwrap_or(whole.blocks.len())).rev().find(|&k| mine.contains(&whole.blocks[k].id)).map_or(end, |k| stop.unwrap_or(k + 1))
+        } else { end };
+        // Out of step, what is typed here is to take the place of all that is found. Not of sections of others that a comment open in it hides,
+        // what followed it being called otherwise by now: no more than its file had, or it is not to be told.
+        let end = if let Some(f) = w.filed.as_ref().filter(|f| !self.in_step() && !f.split) {
+            from + own_end(Some(b), &whole.blocks[from..end], &f.was)?
         } else { end };
         let hidden = w.hidden.min(end - from);
         let to = end - hidden;

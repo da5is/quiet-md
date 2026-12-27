@@ -152,3 +152,23 @@ fn a_scope_is_the_same_whether_its_pictures_are_there() {
     let walk = Walk::over(&doc, None, &Hides::default());
     assert_eq!(walk.hash(&walk.units[0]), key.hash);
 }
+
+/// A comment left open in a section hides the headings after it: what they have is not the section's, whatever they are called by now.
+#[test]
+fn an_open_comment_takes_no_section_of_others() {
+    use super::filed::{Filed, rest_from};
+    let doc = |t: &str| crate::markdown::parse_file(t, "", None);
+    let text = "## A [[T]]\n\nx\n\n%% y\n\n## B\n\nz %% w\n";
+    let (page, key) = (doc(text), read("## A [[T]]\n\nx\n")[0].scope.clone());
+    let filed = Filed::of(&page, key, &Place { up: vec![], from: 1, to: 3 });
+    let end = |t: &str| filed.place(&doc(t)).map(|p| (p.from, p.to));
+    assert_eq!(end(text), Ok((1, 3)));
+    // what follows it renamed: no more than it had, and where that is another by now, not to be told
+    assert_eq!(end(&text.replace("## B", "## C")), Ok((1, 3)));
+    assert_eq!(end(&text.replace("## B", "## C").replace("x\n", "x2\n")), Err(Found::NotUnique));
+    // What a card doesn't show is told by what it says, not counted from the end.
+    let of = |t: &str| doc(t).blocks;
+    let was = of("a\n\nb\n");
+    let k = |shown: &str, rest: &str| rest_from(&was, &if shown.is_empty() { vec![] } else { of(shown) }, &of(rest));
+    assert_eq!((k("a\n", "b\n"), k("a2\n", "b2\n"), k("a\n\nb\n", "new\n"), k("", "a\n")), (1, 1, 2, 0));
+}

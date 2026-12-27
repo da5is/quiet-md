@@ -3799,6 +3799,14 @@ impl Store {
         Ok(())
     }
 
+    /// `keep_unsaved` though the file has it now: an older text is still to be saved over that.
+    pub fn keep_whatever(&self, id: &str, doc: &Document) -> Result<()> {
+        let text = self.serialize_doc(id, doc, crate::vfs::read_to_string(self.path(id)).ok().as_deref());
+        let (copy, _) = crate::recovery::keep_once(&self.copies_dir(), &self.copy_name(id), text.as_bytes())?;
+        self.tell(id, copy);
+        Ok(())
+    }
+
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         let _lock = self.begin_write()?;
         self.save_now(id, doc)

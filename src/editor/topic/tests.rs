@@ -120,7 +120,7 @@ fn an_empty_topic_shows_its_sections_and_stays_empty(cx: &mut TestAppContext) {
 #[gpui::test]
 fn conflict_copies_left_out_are_told_of(cx: &mut TestAppContext) {
     let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md";
-    let mut v = open("copies", |d| copy_all(d), "topics/Alpha.md", cx);
+    let mut v = open("copies", copy_all, "topics/Alpha.md", cx);
     assert!(v.pane(|p| p.rows.iter().any(|r| r.kind == Kind::Say(Say::Copies))));
     let id = id_of(&mut v.store, copy);
     assert_eq!(v.pane(|p| { let l = p.s.links.as_ref().unwrap(); (l.topic.left_out.clone(), l.ids.get(copy).cloned(), l.copies.clone()) }), (vec![copy.to_string()], Some(id.clone()), vec![]));
@@ -135,7 +135,7 @@ fn conflict_copies_left_out_are_told_of(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_note_says_it_has_a_conflict_copy(cx: &mut TestAppContext) {
     let copy = "dailynotes/2026-01/2026-01-05-LAPTOP.md";
-    let mut v = open("copy-of", |d| copy_all(d), "dailynotes/2026-01/2026-01-05.md", cx);
+    let mut v = open("copy-of", copy_all, "dailynotes/2026-01/2026-01-05.md", cx);
     let id = id_of(&mut v.store, copy);
     v.edit(|e, _, _| assert!(e.page_copies() == [(copy.to_string(), Some(id.clone()))] && e.copies_key() != 0));
     // its button opens it

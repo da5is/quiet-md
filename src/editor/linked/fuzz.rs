@@ -1,7 +1,8 @@
 //! Cards of one note, a tab that has all of it (in front or behind) and another program, all at one file of a real
 //! library: random edits, saves, looks, closings and openings, in any order. Whatever happens, a text typed or written is in the file, a
 //! conflict record or a recovery copy; a save of a card changes no byte outside the sections typed in; and once all is
-//! quiet every view shows what the file has. Every piece of text has a word of its own to be found by.
+//! quiet every view shows what the file has. What is found wrong is noted and the run goes on: whether a word is nowhere is looked for in every run, at each quiet
+//! moment and at its end, whatever was found before. Every piece of text has a word of its own to be found by.
 
 use super::{CHANGED, Core, Editor, Host, ScopeKey, SharedStore, TEST_HOST, UNSAVED, before_saving, close, editors, look, made, mirror, open_scope, page_saved, page_saved_as, open_beside, peer, save, save_open, store, unsaved};
 use gpui::{Context, Entity, IntoElement, Render, Window, div};
@@ -63,7 +64,9 @@ fn chunks(t: &str) -> Vec<String> {
 fn doc_text(d: &fdl_core::model::Document) -> String { let mut t = String::new(); d.for_each_block(|b| { t.push_str(&b.text.text); t.push('\n') }); t.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 #[derive(Default, Debug)]
-struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, guarded: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, day: u64, jobs: u64, wholes: u64, afresh: u64, linted: u64, lint_refused: u64, records: u64, copies: u64, compared: u64, unsaid: u64 }
+struct Counts { steps: u64, saves: u64, written: u64, merged_with_the_tabs: u64, guarded: u64, held: u64, lost: u64, outside: u64, opened: u64, not_opened: u64, tab: u64, day: u64, jobs: u64, wholes: u64, afresh: u64, linted: u64, lint_refused: u64, records: u64, copies: u64, compared: u64, unsaid: u64,
+    /// The runs whose words were all looked for at the end, and those with some nowhere.
+    looked: u64, nowhere: u64 }
 
 struct World<'a> {
     cx: &'a mut gpui::TestAppContext, window: gpui::WindowHandle<Nothing>, _dir: vfs::TestDir, file: std::path::PathBuf, store: SharedStore, id: String,
@@ -81,6 +84,8 @@ struct World<'a> {
     job: Option<(fdl_core::store::Written, u64, fdl_core::model::Document)>,
     /// The words of the cards let go of while that was on its way: they are saved after it.
     late: BTreeSet<String>,
+    /// What was found wrong so far.
+    faults: Vec<String>,
 }
 
 impl World<'_> {
@@ -226,15 +231,19 @@ impl World<'_> {
                 let Some(i) = as_was else {
                     // (what a page says that can't be written line by line is written as any page is)
                     if afresh { self.counts.afresh += 1; return Ok(()) }
-                    return Err(format!("not as it was: {c:?}\nrecords {records} to {} outside {outside} read {}\nwords {typed:?}\n---- was\n{was}\n---- now\n{now}", self.records(), read.unwrap_or_default()))
+                    return self.fault(format!("not as it was: {c:?}\nrecords {records} to {} outside {outside} read {}\nwords {typed:?}\n---- was\n{was}\n---- now\n{now}", self.records(), read.unwrap_or_default()))
                 };
                 at += i + c.trim_end().len();
             } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { if whole && outside && lines.iter().any(|n| plain(n) == plain(l)) { continue }
                 if afresh { self.counts.afresh += 1; return Ok(()) }
-                return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
+                return self.fault(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
         }
         Ok(())
     }
+
+    /// Something wrong that is no reason to stop: the words are looked for all the same.
+    fn fault(&mut self, e: String) -> Result<(), String> { self.log.push(format!("WRONG: {}", e.lines().next().unwrap_or_default())); self.faults.push(e); Ok(()) }
+    fn note(&mut self, r: Result<(), String>) { if let Err(e) = r { let _ = self.fault(e); } }
 
     fn records(&self) -> usize { let mut n = 0; self.store.each(|s| n += fdl_core::remote::cloud::conflict::load(&fdl_core::app_dirs::local_data_dir(), s.key(), "n.md").len()); n }
 
@@ -553,7 +562,7 @@ impl World<'_> {
     }
 
     /// Every word that nobody took out is in the file, a view, a recovery copy or a conflict record.
-    fn somewhere(&mut self) -> Result<(), String> {
+    fn somewhere(&mut self) -> Result<(u64, u64), String> {
         let mut has = marks(&self.text());
         let views: Vec<Entity<Editor>> = any_tab().into_iter().chain(self.day.iter().chain(&self.cards).map(|c| c.0.clone())).collect();
         self.cx.update(|cx| for e in views { let c = &e.read(cx).core; has.extend(marks(&if c.in_step() { doc_text(&c.whole()) } else { doc_text(&c.doc) })); });
@@ -563,21 +572,26 @@ impl World<'_> {
             for (_, c) in fdl_core::remote::cloud::conflict::load(&fdl_core::app_dirs::local_data_dir(), s.key(), "n.md") { records += 1; has.extend(marks(&String::from_utf8_lossy(&c.theirs))); }
         });
         has.extend(marks(&copies));
-        (self.counts.copies, self.counts.records) = (self.counts.copies + n, self.counts.records + records);
         let missing: Vec<&String> = self.all.iter().filter(|w| !self.gone.contains(*w) && !has.contains(*w)).collect();
-        if missing.is_empty() { Ok(()) } else { Err(format!("nowhere: {missing:?}\n---- file\n{}\n---- copies\n{copies}", self.text())) }
+        if missing.is_empty() { Ok((n, records)) } else { Err(format!("nowhere: {missing:?}\n---- file\n{}\n---- copies\n{copies}", self.text())) }
     }
 
+    /// All is saved and closed, and the words are looked for: Err only of those that are nowhere.
     fn end(&mut self) -> Result<(), String> {
-        self.quiet()?;
-        self.save(|w| w.cx.update(|cx| save_open(cx).unwrap()))?;
+        let r = self.quiet();
+        self.note(r);
+        let r = self.save(|w| w.cx.update(|cx| save_open(cx).unwrap()));
+        self.note(r);
         let id = self.id.clone();
         for (e, _) in std::mem::take(&mut self.cards) { if self.rng.chance(50) { self.cx.update(|cx| close(&id, &e, cx)); } drop(e); self.settle(); }
-        self.save_tab()?;
+        let r = self.save_tab();
+        self.note(r);
         if let Some((e, _)) = self.day.take() { self.cx.update(|cx| close(&id, &e, cx)); drop(e); self.settle(); }
         TAB.with(|t| t.borrow_mut().take());
         self.settle();
-        self.somewhere()?;
+        self.counts.looked += 1;
+        let (n, records) = self.somewhere()?;
+        (self.counts.copies, self.counts.records) = (self.counts.copies + n, self.counts.records + records);
         Ok(())
     }
 }
@@ -595,7 +609,7 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     UNSAVED.with(|c| c.borrow_mut().clear());
     TEST_HOST.set(Some(&TABS));
     let window = cx.add_window(|_, _| Nothing);
-    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx, day: None, job: None, late: BTreeSet::new() };
+    let mut w = World { window, _dir: dir, file, store: SharedStore::with_top_folders(TopFolders::transient()), id: String::new(), cards: vec![], rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), n: 0, gone: Default::default(), all: Default::default(), cut: Default::default(), bin: vec![], log: vec![], counts, cx, day: None, job: None, late: BTreeSet::new(), faults: vec![] };
     let page = w.page();
     vfs::write(&w.file, &page).unwrap();
     w.gone = w.all.difference(&marks(&page)).cloned().collect();
@@ -607,9 +621,20 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
     w.cx.update(|cx| cx.set_global(store));
     // (looked at after each step where one seed is run, to see which it was)
     let one = std::env::var_os("FDL_FUZZ_SEED").is_some();
-    let mut r = Ok(());
-    for n in 0..steps { r = w.step().and_then(|_| if one { w.somewhere() } else { Ok(()) }).and_then(|_| if n % 15 == 14 { w.log.push("quiet".into()); w.quiet() } else { Ok(()) }); if r.is_err() { break } }
-    if r.is_ok() { w.log.push("the end".into()); r = w.end(); }
+    let mut lost = Ok(());
+    for n in 0..steps {
+        let r = w.step();
+        w.note(r);
+        if n % 15 == 14 { w.log.push("quiet".into()); let r = w.quiet(); w.note(r); }
+        if one || n % 15 == 14 { lost = w.somewhere().map(|_| ()); if lost.is_err() { w.log.push(format!("^ after step {n}")); break } }
+    }
+    if lost.is_ok() { w.log.push("the end".into()); lost = w.end(); }
+    if lost.is_err() { w.counts.nowhere += 1; }
+    let r = match (lost, std::mem::take(&mut w.faults)) {
+        (Ok(()), f) if f.is_empty() => Ok(()),
+        (Ok(()), f) => Err(format!("(no word is nowhere) {}", f.join("\n-- and\n"))),
+        (Err(e), f) => Err(format!("{e}\n-- before that\n{}", f.join("\n-- and\n"))),
+    };
     let views = w.cx.update(|cx| any_tab().iter().chain(w.cards.iter().map(|c| &c.0)).map(|e| { let c = &e.read(cx).core; format!("lost {:?} apart {} typed {}: {}", c.scope_lost(), c.scope_apart(), c.scope_typed(), doc_text(&c.doc)) }).collect::<Vec<_>>().join("\n  "));
     let r = r.map_err(|e| format!("seed {seed}: {e}\nviews:\n  {views}\nlast steps:\n  {}\n---- first\n{page}", w.log.iter().rev().take(if one { 500 } else { 12 }).rev().cloned().collect::<Vec<_>>().join("\n  ")));
     w.cards.clear();
@@ -637,7 +662,7 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(seed, steps, cx, &mut counts)));
         match r { Ok(Ok(())) => {} Ok(Err(e)) => fails.push(e), Err(e) => { fails.push(format!("seed {seed}: {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())); break } }
     }
-    println!("{n} seeds, {counts:?}");
+    println!("{n} seeds, {counts:?}\nof {n} runs {} had their words looked for at the end; some were nowhere in {}", counts.looked, counts.nowhere);
     let which = fails.iter().map(|f| f.lines().next().unwrap_or_default().chars().take(80).collect::<String>()).collect::<Vec<_>>().join("\n  ");
     assert!(fails.is_empty(), "{} of {n} seeds fail:\n  {which}\n{}", fails.len(), fails.iter().take(4).cloned().collect::<Vec<_>>().join("\n========\n"));
 }
@@ -645,8 +670,17 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
 /// Runs that failed once: a heading typed in one of two views of a section that were both refused, both saved after, the section changed
 /// outside meanwhile (the views lost what is under the heading, so a tab's save would have taken it out of the file); a card closed while
 /// the tab's save was on its way; a heading typed in another view, taken out of the page with a refused card; a refused card of one of two alike,
-/// which the file and the page took for different ones.
+/// which the file and the page took for different ones; a tab's save that took a card for gone by an old record of the file, and wrote what was there
+/// before it (201330); one of two cards of an item closed, its words saved with the other's and taken out again by the tab (301134);
+/// a card closed while the tab's save was on its way, all of it saved by the tab after that, and taken out of the tab's page as not to be placed (500139, 500578);
+/// a card with a `%%` open in it, refused, that took the place of every section after it in the others' page once saved, as what followed it
+/// was called otherwise by then (300206); an item said to be saved with the section around it, which had an older one of it (704710);
+/// the same `%%` taking the sections after it out of the file (902262); a heading's part taken out with a refused card, where another view of it does not
+/// show its end (1007201); a card closed after a tab that had its page, saved over what was written outside meanwhile (1005301);
+/// what is under a heading typed in a card, no one's once another card of the section was typed in (1009980); two refused
+/// cards of a section saved, the views left with less than the file has (1101134); a heading under a line that was a list item, written once more with each
+/// save (1104992).
 #[gpui::test]
 fn runs_that_failed_once(cx: &mut gpui::TestAppContext) {
-    for seed in [70935, 72339, 200343, 202370, 202445] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
+    for seed in [70935, 72339, 200343, 201330, 202370, 202445, 300206, 301134, 500139, 500578, 704710, 902262, 904641, 1005301, 1007201, 1009980, 1101134, 1104992] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
 }

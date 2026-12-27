@@ -159,10 +159,29 @@ fn shown(id: &str, editor: &Entity<Editor>, cx: &mut App) {
     copies_soon(id, cx);
 }
 
+/// Every line of `blocks` is a line of `page` too, as often.
+fn says_all(page: &fdl_core::model::Document, blocks: &[fdl_core::model::Block]) -> bool {
+    let mut has: std::collections::HashMap<String, usize> = Default::default();
+    page.for_each_block(|b| *has.entry(b.text.text.trim().to_string()).or_default() += 1);
+    let mut all = true;
+    fdl_core::model::each_block(blocks, &mut |b| { let t = b.text.text.trim(); if !t.is_empty() { match has.get_mut(t) { Some(n @ 1..) => *n -= 1, _ => all = false } } });
+    all
+}
+
+/// The page `core` has is the one its file has: a tab's save wrote it, what is typed here too, while this was not told.
+fn is_filed(id: &str, core: &Core, store: &SharedStore) -> bool {
+    if !core.in_step() || store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(true) { return false }
+    let Some(file) = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten() else { return false };
+    let page = core.whole();
+    page.blocks.len() == file.blocks.len() && page.blocks.iter().zip(&file.blocks).all(|(a, b)| fdl_core::model::same_but_ids(a, b))
+}
+
 /// A recovery copy of `doc`, which is not to be written to page `id`; of one gone from its library, in what this computer has of that.
-fn keep(id: &str, doc: &fdl_core::model::Document, cx: &mut App) -> anyhow::Result<()> {
+/// None is made of what the file has as it is, but where another view's page (`all`, of all of it, and those here) is without some of it: that is older, and saved next it takes it out of the file.
+fn keep(id: &str, doc: &fdl_core::model::Document, all: &[Entity<Editor>], cx: &mut App) -> anyhow::Result<()> {
     let store = store(cx).ok_or_else(|| anyhow::anyhow!("no library"))?;
-    if store.with(Some(id), |s| { anyhow::ensure!(s.file_name(id).is_some(), "{id}"); s.keep_unsaved(id, doc) }).is_ok() { copies_soon(id, cx); return Ok(()) }
+    let older = all.iter().cloned().chain(editors(id, None)).any(|e| { let c = &e.read(cx).core; c.in_step() && !says_all(&c.whole(), &doc.blocks) });
+    if store.with(Some(id), |s| { anyhow::ensure!(s.file_name(id).is_some(), "{id}"); if older { s.keep_whatever(id, doc) } else { s.keep_unsaved(id, doc) } }).is_ok() { copies_soon(id, cx); return Ok(()) }
     let of = OF.with(|o| o.borrow().get(id).cloned()).ok_or_else(|| anyhow::anyhow!("{id}"))?;
     let mut kept = None;
     store.each(|s| if s.key() == of.0 && kept.is_none() { kept = Some(s.keep_gone(&of.1, doc)) });
@@ -178,6 +197,16 @@ pub(crate) fn before_saving(id: &str, all: &[Entity<Editor>], cx: &mut App) {
     if views.is_empty() || !store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(false) { return }
     let Ok(now) = store.with(Some(id), |s| s.load(id)) else { return };
     use crate::store::NotWithin::Lost;
+    // One whose record of the file is older than the file it was last read or saved as is told by that; one whose words the file has all is
+    // in it, whatever it is called there: taken out of the page, it would be taken out of the file by what is saved now.
+    let read = store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten();
+    let views: Vec<_> = views.into_iter().filter(|e| {
+        let there = |c: &Core| c.scope_filed().is_none_or(|f| f.place(&now).is_ok());
+        if there(&e.read(cx).core) { return true }
+        if let Some(read) = &read { let mut c = e.read(cx).core.clone(); if c.filed_in(read) && there(&c) { e.update(cx, |e, _| { e.core.filed_in(read); }); return true } }
+        !says_all(&now, &e.read(cx).core.scope_blocks())
+    }).collect();
+    if views.is_empty() { return }
     let mut out: Vec<Out> = views.iter().filter_map(|e| { let found = e.read(cx).core.scope_filed()?.place(&now).err()?; Some((e.clone(), Lost(found), None)) }).collect();
     // (what is typed inside one of them would bring it back too)
     let inside: Vec<Out> = views.into_iter().filter(|e| !out.iter().any(|o| o.0 == *e) && out.iter().any(|o| o.0.read(cx).core.scope_holds(&e.read(cx).core))).map(|e| (e, Lost(fdl_core::sections::Found::Missing), None)).collect();
@@ -234,20 +263,32 @@ fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all
         });
     }
     // (typed in another view, where the card shows nothing of it, and taken out with the rest: a copy, as it is in no view then)
-    for (c, lost) in &were { if (*lost || c.scope_item().is_some() || c.takes_along()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), cx) { log::error!("恢复副本 {id}: {e:#}"); } }
+    for (c, lost) in &were { if (*lost || c.scope_item().is_some() || c.takes_along()) && c.hidden_changed() && let Err(e) = keep(id, &c.whole(), all, cx) { log::error!("恢复副本 {id}: {e:#}"); } }
     were.sort_by_key(|c| c.0.scope_item().is_some());
     let (cores, lost): (Vec<&Core>, Vec<bool>) = were.iter().map(|w| (&w.0, w.1)).unzip();
     if let Some(page) = Core::page_without(&cores, &lost, &stay) { give(id, page, all, cx); }
 }
 
-/// A section that was out of step is saved, and takes the place of what the others' `page` has there: a copy of that where it is not what the
+/// `core`, a section that was out of step, is saved, and takes the place of what the others' `page`, which it follows now, has there: a copy of that where it is not what the
 /// file `had`, as it is in no other view then, nor in the file.
-fn keep_other(id: &str, filed: &fdl_core::sections::filed::Filed, page: &fdl_core::model::Document, had: &fdl_core::model::Document, cx: &mut App) {
-    let Ok(p) = filed.place(had) else { return };
-    let other = filed.place(page).ok().and_then(|q| Some(q.blocks(page)?.to_vec())).unwrap_or_default();
+fn keep_other(id: &str, core: &Core, page: &fdl_core::model::Document, had: &fdl_core::model::Document, all: &[Entity<Editor>], cx: &mut App) {
+    let Some(Ok(p)) = core.scope_filed().map(|f| f.place(had)) else { return };
+    let other = core.scope_replaces();
     let mine = p.blocks(had).unwrap_or_default();
     let same = other.len() == mine.len() && other.iter().zip(mine).all(|(a, b)| fdl_core::model::same_but_ids(a, b));
-    if !same && let Err(e) = keep(id, page, cx) { log::error!("恢复副本 {id}: {e:#}"); }
+    if !same && let Err(e) = keep(id, page, all, cx) { log::error!("恢复副本 {id}: {e:#}"); }
+}
+
+/// Sections that were in no page but their own were saved. What the file has of them may be more than one view of one had (two refused, both saved): a page
+/// without some of it is older than the file, and saved next it takes it out again. One that has nothing more takes the file's; one that has is
+/// not to be told of, and what the file has is copied.
+fn level(id: &str, all: &[Entity<Editor>], store: &SharedStore, cx: &mut App) {
+    if store.with(Some(id), |s| Ok(s.changed_outside(id))).unwrap_or(true) { return }
+    let (Some(page), Some(file)) = (live_page(id, all, cx), store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten()) else { return };
+    if says_all(&page, &file.blocks) { return }
+    if !says_all(&file, &page.blocks) { if let Err(e) = keep(id, &file, all, cx) { log::error!("恢复副本 {id}: {e:#}"); } return }
+    give(id, std::sync::Arc::new(file), all, cx);
+    for e in editors(id, None) { let c = &e.read(cx).core; if c.is_within() && c.in_step() { e.update(cx, |e, _| e.core.filed()); } }
 }
 
 /// The sections typed in here, and `gone`, one whose view is gone already, in page `id`'s file, each on its own. The page's
@@ -285,9 +326,14 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         #[cfg(test)]
         fuzz::told(&scopes, &not, saved.meta.is_some(), outside);
         let left = if not.len() > views.len() && let Some((why, _)) = not.pop().flatten() { refused = Some(why); gone.take() } else { None };
+        // (its words are in the file, saved by a tab or as part of another view's: taken out of the page as lost, the next save of a tab would take them out of the file)
+        let left = left.filter(|c| !(saved.meta.is_some() && views.iter().zip(&not).any(|(o, n)| n.is_none() && o.read(cx).core.scope_has_all(c)))
+            && !(c.in_step() && !outside && store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().is_some_and(|f| says_all(&f, &c.scope_blocks()) && says_all(&c.whole(), &f.blocks))));
         // First those that are not in the file: what they are inside of is as it was still.
         let out: Vec<Out> = views.iter().zip(&not).filter_map(|(e, n)| { let (why, base) = n.clone()?; Some((e.clone(), why, base)) }).collect();
         let any = left.is_some() || !out.is_empty();
+        let (filed, out): (Vec<Out>, Vec<Out>) = out.into_iter().partition(|(e, ..)| is_filed(id, &e.read(cx).core, store));
+        for (e, ..) in filed { e.update(cx, |e, cx| { e.held = None; e.core.filed(); cx.notify(); }); }
         // One not to be found any more whose words are in the file all the same, as part of another that was saved: its heading was taken into the text.
         let (there, out): (Vec<Out>, Vec<Out>) = out.into_iter().partition(|(e, ..)| saved.meta.is_some() && views.iter().zip(&not).any(|(o, n)| n.is_none() && o.read(cx).core.scope_has_all(&e.read(cx).core)));
         for (e, why, _) in there { if let crate::store::NotWithin::Lost(found) = why { e.update(cx, |e, cx| { e.core.scope_kept(); e.core.lose_scope(found, None); e.follow_lost(cx); cx.notify(); }); } }
@@ -297,13 +343,14 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         if let Some(c) = gone.filter(|c| !c.in_step() && !outside) {
             let mut core = c.clone();
             let page = live_page(id, &all, cx);
-            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = core.scope_filed() { keep_other(id, f, page, had, cx); }
-            if page.is_none_or(|p| core.follow(p, None)) {
+            if page.clone().is_none_or(|p| core.follow(p, None)) {
+                if let Some((page, had)) = page.as_ref().zip(had.as_ref()) { keep_other(id, &core, page, had, &all, cx); }
                 match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b, store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().as_ref()), None => core.filed() }
                 give(id, core.whole_shared(), &all, cx);
             }
         }
         let mut ours = vec![];
+        let apart = scopes.iter().zip(&not).any(|(s, n)| s.base.is_some() && n.is_none()) || had.is_some();
         // (those not in the others' page after the rest, each given to them before the next is one of them)
         let mut done: Vec<(usize, bool)> = (0..views.len()).filter(|&i| not[i].is_none()).map(|i| (i, !views[i].read(cx).core.in_step())).collect();
         done.sort_by_key(|d| d.1);
@@ -312,8 +359,11 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             let merged = saved.merged.get(i).cloned().flatten();
             // (its page may be an old one: what was not saved did not hold up the others')
             let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
-            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed().cloned() { keep_other(id, &f, page, had, cx); }
-            if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
+            if let Some(page) = page {
+                e.update(cx, |e, _| e.core.follow(page.clone(), None));
+                if e.read(cx).core.scope_lost().is_some() { continue }
+                if let Some(had) = &had { let core = e.read(cx).core.clone(); keep_other(id, &core, &page, had, &all, cx); }
+            }
             let file = merged.as_ref().filter(|_| was_apart).and_then(|_| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten());
             e.update(cx, |e, cx| {
                 e.held = None;
@@ -324,6 +374,7 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             if was_apart { let page = e.read(cx).core.whole_shared(); give(id, page, &all, cx); }
             ours.push(e.read(cx).core.clone());
         }
+        if apart { level(id, &all, store, cx); }
         // The others that show what was saved now find it as the file has it.
         let rest: Vec<_> = editors(id, None).into_iter().filter(|e| { let c = &e.read(cx).core; c.is_within() && c.in_step() && !c.scope_typed() && !views.contains(e) }).collect();
         if all.is_empty() { for e in rest { e.update(cx, |e, _| e.core.filed()); } }
@@ -531,7 +582,7 @@ pub(crate) fn save_open(cx: &mut App) -> anyhow::Result<()> {
     for id in ids {
         save_any(&id, cx);
         // (a section's page is not written another way than its save would. Still unsaved: should the app go on, it is tried again)
-        if let Some(e) = typed(&id, cx).first() { let doc = e.read(cx).core.whole().into_owned(); if let Err(e) = keep(&id, &doc, cx) { said(&id, e) } }
+        if let Some(e) = typed(&id, cx).first() { let doc = e.read(cx).core.whole().into_owned(); let all = wholes(&id, cx); if let Err(e) = keep(&id, &doc, &all, cx) { said(&id, e) } }
         else if changed(&id) && let Some(e) = editors(&id, None).into_iter().find(|e| !e.read(cx).core.is_within()) {
             let doc = e.read(cx).core.doc.clone();
             if let Err(e) = write_or_keep(&id, &doc, &store, cx) { said(&id, e) }
@@ -541,7 +592,8 @@ pub(crate) fn save_open(cx: &mut App) -> anyhow::Result<()> {
     for (id, ed) in open {
         if !ed.read(cx).core.only_here() { continue }
         let doc = ed.read(cx).core.whole().into_owned();
-        match keep(&id, &doc, cx) { Ok(()) => ed.update(cx, |e, _| if e.core.scope_lost().is_some() { e.core.scope_kept() }), Err(e) => said(&id, e) }
+        let all = wholes(&id, cx);
+        match keep(&id, &doc, &all, cx) { Ok(()) => ed.update(cx, |e, _| if e.core.scope_lost().is_some() { e.core.scope_kept() }), Err(e) => said(&id, e) }
     }
     LEAVING.set(false);
     failed.map_or(Ok(()), Err)
@@ -560,9 +612,13 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
                 cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
                 cx.update(|cx| {
                     let all = wholes(&id, cx);
-                    if let Some(p) = live_page(&id, &all, cx) { core.follow(p, None); }
                     // (that save had what is typed in it, as those still shown are told by `page_saved_as`)
-                    if core.in_step() && let Some(file) = store.with(Some(&id), |s| Ok(s.as_read(&id))).ok().flatten() { core.filed_in(&file); }
+                    let live = live_page(&id, &all, cx);
+                    let with = live.is_some();
+                    if let Some(p) = live { core.follow(p, None); }
+                    // (no other view has it any more, and what was written in the file since is not in it: an edit of what that had then)
+                    else if let Some(was) = core.scope_filed().map(|f| f.was.to_vec()) { core.set_apart(was); }
+                    if with && core.in_step() && let Some(file) = store.with(Some(&id), |s| Ok(s.as_read(&id))).ok().flatten() { core.filed_in(&file); }
                     let_go(&id, &core, cx)
                 });
             }).detach();
@@ -570,10 +626,11 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
         }
         only = true;
     }
-    let whole = !wholes(id, cx).is_empty();
+    let all = wholes(id, cx);
+    let whole = !all.is_empty();
     let kept = if core.is_within() {
-        if !core.scope_typed() { Ok(()) }
-        else if only || core.scope_lost().is_some() { keep(id, &core.whole(), cx) }
+        if !core.scope_typed() || core.scope_lost().is_none() && is_filed(id, core, &store) { Ok(()) }
+        else if only || core.scope_lost().is_some() { keep(id, &core.whole(), &all, cx) }
         else {
             let done = write_sections(id, Some(core), &store, cx);
             page_saved(id, false, cx);
@@ -582,7 +639,7 @@ fn let_go(id: &str, core: &Core, cx: &mut App) {
                 log::warn!("{id}: {e:#}");
                 // (a window's page has it too, and saves it, unless it is one that can't be: `set_out`)
                 if !e.is::<crate::store::NotWithin>() && core.in_step() && !showing(id, cx).is_empty() { return Ok(()) }
-                keep(id, &core.whole(), cx)
+                keep(id, &core.whole(), &all, cx)
             })
         }
     } else if changed(id) && !whole { write_or_keep(id, &core.doc, &store, cx).map(|_| ()) } else { Ok(()) };
@@ -665,5 +722,31 @@ mod tests {
         cx.update(|_| {});
         cx.run_until_parked();
         assert!(copies().iter().any(|c| c.contains("typed as its tab closed")));
+    }
+
+    /// What the file has already needs no copy, but where a view of the page is without it: that one's save takes it out again.
+    #[gpui::test]
+    fn what_an_older_view_would_write_over_is_copied(cx: &mut TestAppContext) {
+        let d = fdl_core::vfs::TestDir::new("quiet-linked-older");
+        fdl_core::vfs::create_dir_all(&d).unwrap();
+        fdl_core::vfs::write(d.join("Note.md"), "one\n\ntyped and saved\n").unwrap();
+        let mut tops = TopFolders::transient();
+        tops.add(&d).unwrap();
+        let mut store = SharedStore::with_top_folders(tops);
+        let id = store.list().iter().find(|e| e.title == "Note").unwrap().id.clone();
+        cx.update(|cx| cx.set_global(store.clone()));
+        let window = cx.add_window(|_, _| Nothing);
+        let editor = window.update(cx, |_, window, cx| open(&id, window, cx).unwrap()).unwrap();
+        let copies = || { let mut v = vec![]; store.each(|s| v.extend(fdl_core::vfs::read_dir(s.copies_folder()).into_iter().flatten().flatten().map(|e| fdl_core::vfs::read_to_string(e.path()).unwrap()))); v };
+        cx.update(|cx| {
+            let doc = editor.read(cx).core.doc.clone();
+            super::keep(&id, &doc, &[], cx).unwrap();
+            assert!(copies().is_empty());
+            let mut core = editor.read(cx).core.clone();
+            core.doc.blocks[1].text = crate::model::RichText::plain("before that");
+            editor.update(cx, |e, cx| e.receive_document(&core, cx));
+            super::keep(&id, &doc, &[], cx).unwrap();
+            assert!(copies().iter().any(|c| c.contains("typed and saved")), "{:?}", copies());
+        });
     }
 }

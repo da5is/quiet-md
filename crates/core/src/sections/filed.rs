@@ -89,9 +89,44 @@ impl Filed {
             let level = doc.blocks.get(from - 1).and_then(heading).map_or(0, |h| h.0);
             let ends = |bs: &[Block]| bs.iter().filter_map(heading).filter(|h| h.0 <= level).collect::<Vec<_>>();
             if ends(doc.blocks.get(from..at.to as usize).unwrap_or_default()) != ends(&self.was) { return Err(Found::NotUnique) }
-        } else if self.next == Next::Other { at.to = next?; } else if let Ok(i) = next { at.to = at.to.min(i); }
+        } else if self.next == Next::Other { at.to = next?; } else {
+            // (a heading under what is no list any more is written set in, and read as one that ends the section: what follows is its own still, or
+            // each save would put it there once more)
+            if let Ok(i) = next.clone().map(|i| i as usize) && i > at.to as usize && doc.blocks.get(from..i).is_some_and(|b| lines(b) == lines(&self.was)) { at.to = i as u32; return Ok(at) }
+            if let Ok(i) = next { at.to = at.to.min(i); }
+            at.to = from as u32 + own_end(doc.blocks.get(from - 1), doc.blocks.get(from..at.to as usize).unwrap_or_default(), &self.was).ok_or(Found::NotUnique)? as u32;
+        }
         Ok(at)
     }
 }
+/// What `bs` say, block by block, whatever is under what.
+fn lines(bs: &[Block]) -> Vec<String> {
+    let mut out = vec![];
+    crate::model::each_block(bs, &mut |b| if !b.text.text.trim().is_empty() { out.push(b.text.text.trim().to_string()) });
+    out
+}
+
+/// So many of `blocks`, what a section under `head` goes to by the rules, are its own, when it was `was`. A comment left open in it hides the headings
+/// after it: what followed it may be called otherwise by now, and the sections of others would be taken for a part of it, and be written over
+/// with it. Then no more than it had, or None: not to be told.
+pub(crate) fn own_end(head: Option<&Block>, blocks: &[Block], was: &[Block]) -> Option<usize> {
+    let level = head.and_then(heading).map_or(0, |h| h.0);
+    let ends = |bs: &[Block]| bs.iter().filter_map(heading).filter(|h| h.0 <= level).count();
+    if ends(blocks) <= ends(was) { return Some(blocks.len()) }
+    blocks.get(..was.len()).filter(|b| b.iter().zip(was).all(|(a, b)| crate::model::same_but_ids(a, b))).map(|b| b.len())
+}
+
+/// Where what a card doesn't show starts in `was`, the scope as its file had it, when the page has `shown` and then `rest` of it now. Counted from
+/// the end it would be another place where a view that shows all of it has put a block at its end, or taken one from there: one of
+/// `shown` would be taken for one of `rest`, and be in the page twice or not at all.
+pub(crate) fn rest_from(was: &[Block], shown: &[Block], rest: &[Block]) -> usize {
+    let said = |b: &Block| b.kind != BlockKind::Text || !b.text.is_empty() || !b.children.is_empty();
+    let of = |bs: &[Block], b: &Block| said(b) && bs.iter().any(|x| crate::model::same_but_ids(x, b));
+    let mut k = was.len().saturating_sub(rest.len());
+    while k > 0 && of(rest, &was[k - 1]) && !of(shown, &was[k - 1]) { k -= 1; }
+    while k < was.len() && of(shown, &was[k]) && !of(rest, &was[k]) { k += 1; }
+    k
+}
+
 fn is_heading(b: &Block, h: &(u8, String)) -> bool { matches!(b.kind, BlockKind::Heading { level, .. } if level == h.0) && b.text.text.trim() == h.1 }
 pub(crate) fn heading(b: &Block) -> Option<(u8, String)> { if let BlockKind::Heading { level, .. } = b.kind { Some((level, b.text.text.trim().to_string())) } else { None } }

@@ -265,7 +265,7 @@ fn merged_with(whole: &Document, there: &Document, was: &Document, of: &[Scope])
         let Ok((p, mut now)) = all_of(was, of, *i, &all) else { continue };
         // (what a card doesn't show is not its own, whoever typed there)
         let (n, had) = (of[*i].hidden, p.blocks(was).unwrap_or_default());
-        if n > 0 && n <= had.len().min(now.len()) { now.truncate(now.len() - n); now.extend_from_slice(&had[had.len() - n..]); }
+        if n > 0 && n <= had.len().min(now.len()) { let rest = now.split_off(now.len() - n); let k = crate::sections::filed::rest_from(had, &now, &rest); now.extend_from_slice(&had[k..]); }
         let mut list = &mut own.blocks;
         for &u in &p.up { list = &mut list[u as usize].children; }
         list.splice(p.from as usize..p.to as usize, now);
@@ -305,9 +305,9 @@ fn span(s: &Scope, p: &Place) -> Place { Place { from: p.from - u32::from(s.file
 /// Whether what is at `b` starts in what is at `a`, or is the same (both as `span` gives them).
 fn starts_in(a: &Place, b: &Place) -> bool { if a.up == b.up { (a.from..a.to).contains(&b.from) } else { a.holds(b) } }
 /// `inner`, a scope in `outer` or the same one, in `blocks`, which are to be `outer`'s: the two are one page's, so all it can have that is not
-/// there is at its end. False: it is not there.
+/// there is at its end. False: it is not there, or is not what it is to be (a step of another card's history put an older one back beside it).
 fn take_in(blocks: &mut Vec<Block>, outer: &Scope, inner: &Scope) -> bool {
-    if inner.filed.key.part == Part::Item { let mut found = false; crate::model::each_block(blocks, &mut |b| found |= b.id == inner.head); return found }
+    if inner.filed.key.part == Part::Item { let mut found = false; crate::model::each_block(blocks, &mut |b| found |= b.id == inner.head && alike(std::slice::from_ref(b), &inner.now)); return found }
     let from = if inner.head == outer.head { 0 } else { match blocks.iter().position(|b| b.id == inner.head) { Some(i) => i + 1, None => return false } };
     let n = blocks[from..].iter().zip(&inner.now).take_while(|(a, b)| a.id == b.id).count();
     if n < inner.now.len() { blocks.splice(from..from + n, inner.now.iter().cloned()); }
