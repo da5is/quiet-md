@@ -490,7 +490,8 @@ impl Core {
         let from = i as usize + 1;
         let end = sections::section_end(whole, i as usize);
         // Longer here than the rules say while a heading typed in it waits for the caret to leave: as far as what followed it.
-        let split = self.doc.blocks.iter().any(|b| w.ends(b));
+        // (out of step, the page has it as its file did: what was written after it is no part of it)
+        let split = if self.in_step() { self.doc.blocks.iter().any(|b| w.ends(b)) } else { w.filed.as_ref().is_some_and(|f| f.split) };
         let after = &w.whole.blocks[(w.at.to as usize + w.hidden).min(w.whole.blocks.len())..];
         // (made a line of text in another view, it ends nothing any more)
         let by_id = after.first().and_then(|n| (from..whole.blocks.len()).find(|&k| whole.blocks[k].id == n.id)).filter(|&k| heading(&whole.blocks[k]).is_some());

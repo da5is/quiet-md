@@ -238,6 +238,16 @@ fn set_out(id: &str, out: Vec<Out>, gone: Option<&Core>, stamp: Option<u64>, all
     if let Some(page) = Core::page_without(&cores, &lost, &stay) { give(id, page, all, cx); }
 }
 
+/// A section that was out of step is saved, and takes the place of what the others' `page` has there: a copy of that where it is not what the
+/// file `had`, as it is in no other view then, nor in the file.
+fn keep_other(id: &str, filed: &fdl_core::sections::filed::Filed, page: &fdl_core::model::Document, had: &fdl_core::model::Document, cx: &mut App) {
+    let Ok(p) = filed.place(had) else { return };
+    let other = filed.place(page).ok().and_then(|q| Some(q.blocks(page)?.to_vec())).unwrap_or_default();
+    let mine = p.blocks(had).unwrap_or_default();
+    let same = other.len() == mine.len() && other.iter().zip(mine).all(|(a, b)| fdl_core::model::same_but_ids(a, b));
+    if !same && let Err(e) = keep(id, page, cx) { log::error!("恢复副本 {id}: {e:#}"); }
+}
+
 /// The sections typed in here, and `gone`, one whose view is gone already, in page `id`'s file, each on its own. The page's
 /// row: None where nothing was written.
 fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &mut App) -> anyhow::Result<Option<fdl_core::store::Meta>> {
@@ -277,6 +287,7 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
         if let Some(c) = gone.filter(|c| !c.in_step() && !outside) {
             let mut core = c.clone();
             let page = live_page(id, &all, cx);
+            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = core.scope_filed() { keep_other(id, f, page, had, cx); }
             if page.is_none_or(|p| core.follow(p, None)) {
                 match saved.merged.last().cloned().flatten() { Some(b) => core.take_saved(&b), None => core.filed() }
                 give(id, core.whole_shared(), &all, cx);
@@ -291,12 +302,7 @@ fn write_sections(id: &str, mut gone: Option<&Core>, store: &SharedStore, cx: &m
             let merged = saved.merged.get(i).cloned().flatten();
             // (its page may be an old one: what was not saved did not hold up the others')
             let page = if was_apart { live_page(id, &all, cx).or_else(|| store.with(Some(id), |s| Ok(s.as_read(id))).ok().flatten().map(std::sync::Arc::new)) } else { None };
-            // (typed there in the same place: that is in no other view, nor in the file)
-            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed() && let Ok(p) = f.place(had) {
-                let other = f.place(page).ok().and_then(|q| Some(q.blocks(page)?.to_vec())).unwrap_or_default();
-                let mine = p.blocks(had).unwrap_or_default();
-                if other.len() != mine.len() || !other.iter().zip(mine).all(|(a, b)| fdl_core::model::same_but_ids(a, b)) { let page = page.clone(); if let Err(e) = keep(id, &page, cx) { log::error!("恢复副本 {id}: {e:#}"); } }
-            }
+            if let Some((page, had)) = page.as_ref().zip(had.as_ref()) && let Some(f) = e.read(cx).core.scope_filed().cloned() { keep_other(id, &f, page, had, cx); }
             if let Some(page) = page { e.update(cx, |e, _| e.core.follow(page, None)); if e.read(cx).core.scope_lost().is_some() { continue } }
             e.update(cx, |e, cx| {
                 e.held = None;
@@ -526,10 +532,29 @@ pub(crate) fn save_open(cx: &mut App) -> anyhow::Result<()> {
 /// recovery copy, as in `save_open`; the library forgets the page unless a window, a tab behind or another view still shows it.
 fn let_go(id: &str, core: &Core, cx: &mut App) {
     let Some(store) = store(cx) else { return };
+    // (as in `save`: after the window's own save on its way. What is only here is not left to wait: should the app quit, nothing else has it)
+    let mut only = false;
+    if core.is_within() && core.scope_typed() && core.scope_lost().is_none() && !LEAVING.get() && store.with(Some(id), |s| Ok(s.saving(id))).unwrap_or(false) {
+        if core.in_step() {
+            let (id, mut core, store) = (id.to_string(), core.clone(), store.clone());
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
+                cx.update(|cx| {
+                    let all = wholes(&id, cx);
+                    if let Some(p) = live_page(&id, &all, cx) { core.follow(p, None); }
+                    // (that save had what is typed in it, as those still shown are told by `page_saved_as`)
+                    if core.in_step() && let Some(file) = store.with(Some(&id), |s| Ok(s.as_read(&id))).ok().flatten() { core.filed_in(&file); }
+                    let_go(&id, &core, cx)
+                });
+            }).detach();
+            return
+        }
+        only = true;
+    }
     let whole = !wholes(id, cx).is_empty();
     let kept = if core.is_within() {
         if !core.scope_typed() { Ok(()) }
-        else if core.scope_lost().is_some() { keep(id, &core.whole(), cx) }
+        else if only || core.scope_lost().is_some() { keep(id, &core.whole(), cx) }
         else {
             let done = write_sections(id, Some(core), &store, cx);
             page_saved(id, false, cx);

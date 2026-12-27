@@ -285,3 +285,25 @@ fn two_of_one_section_are_told_after_the_page_was_read_anew() {
     assert!(a.follow(page.clone(), None) && b.follow(page, None));
     assert!(a.scope_holds(&b) && b.scope_holds(&a));
 }
+
+/// Set apart with a heading typed at its end, the last section of its page: one written after it meanwhile is not taken for its own.
+#[test]
+fn a_section_set_apart_takes_no_new_one_after_it() {
+    let doc = parse_file("# Day\n\n## [[Alpha]]\n\none\n", "n", None);
+    let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 0).unwrap();
+    a.filed();
+    let base = a.scope_blocks();
+    a.checkpoint(EditKind::Other);
+    a.sel = Selection::caret(Pos::new(a.doc.blocks[0].id, 3));
+    a.enter();
+    a.insert_text("## ");
+    a.markdown_block_shortcut();
+    a.insert_text("New");
+    a.scope_edited();
+    a.set_apart(base);
+    let mut page = doc;
+    page.blocks.extend(parse_file("## Theirs\n\nwords\n", "n", None).blocks);
+    assert!(a.follow(Arc::new(page), None));
+    let t = a.whole().plain_text();
+    assert!(t.contains("New") && t.contains("Theirs") && t.contains("words"), "{t}");
+}

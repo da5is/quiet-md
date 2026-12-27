@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub struct Filed {
     pub key: ScopeKey,
     /// The section holds a heading that ends it: it goes on to what follows it.
-    split: bool,
+    pub(crate) split: bool,
     pub(crate) next: Next,
     /// All its blocks as they were then, a section's without its heading.
     pub was: Arc<Vec<Block>>,

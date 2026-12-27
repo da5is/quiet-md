@@ -52,6 +52,8 @@ pub(super) fn told_out(were: &[(Core, bool)], why: &[String]) {
     if std::env::var_os("FDL_FUZZ_TRACE").is_none() { return }
     for (c, _) in were { println!("  out {why:?}: {}\n      as {}", doc_text(&c.doc), c.scope_filed().map(|f| doc_text(&fdl_core::model::Document { blocks: f.was.to_vec(), ..Default::default() })).unwrap_or_default()); }
 }
+/// A line but for its escapes and the spaces at its end, which a page merged with what was written outside may write another way.
+fn plain(l: &str) -> String { l.trim_end().replace('\\', "") }
 /// The file from heading to heading.
 fn chunks(t: &str) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -213,7 +215,7 @@ impl World<'_> {
                     return Err(format!("not as it was: {c:?}\nrecords {records} to {} outside {outside} read {}\nwords {typed:?}\n---- was\n{was}\n---- now\n{now}", self.records(), read.unwrap_or_default()))
                 };
                 at += i + c.trim_end().len();
-            } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { if afresh { self.counts.afresh += 1; return Ok(()) } return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
+            } else { for l in c.lines().filter(|l| { let m = marks(l); !m.is_empty() && m.is_disjoint(&typed) }) { if !lines.contains(l) { if whole && outside && lines.iter().any(|n| plain(n) == plain(l)) { continue } if afresh { self.counts.afresh += 1; return Ok(()) } return Err(format!("line not as it was: {l:?}\n---- was\n{was}\n---- now\n{now}")) } } }
         }
         Ok(())
     }
@@ -488,7 +490,8 @@ impl World<'_> {
         // (`FDL_FUZZ_TRACE`: a word to say after each step where it is)
         if let Ok(w) = std::env::var("FDL_FUZZ_TRACE") {
             let views = self.cx.update(|cx| self.cards.iter().map(|(e, _)| { let c = &e.read(cx).core; format!("{}{}{}", if marks(&doc_text(&c.doc)).contains(&w) { "doc " } else if marks(&doc_text(&c.whole())).contains(&w) { "page " } else { "- " }, if c.scope_typed() { "typed " } else { "" }, if c.in_step() { "" } else { "out" }) }).collect::<Vec<_>>());
-            println!("{what}\n      {w}: file {}, cards {views:?}", marks(&self.text()).contains(&w));
+            let whole = self.cx.update(|cx| any_tab().into_iter().chain(self.day.iter().map(|d| d.0.clone())).map(|e| marks(&doc_text(&e.read(cx).core.doc)).contains(&w)).collect::<Vec<_>>());
+            println!("{what}\n      {w}: file {}, cards {views:?}, tab and day {whole:?} (front {}, unsaved {})", marks(&self.text()).contains(&w), !tab(true).is_empty(), UNSAVED_TAB.get());
         }
         self.log.push(what);
         Ok(())
@@ -604,7 +607,7 @@ fn run(seed: u64, steps: usize, cx: &mut gpui::TestAppContext, counts: &mut Coun
 #[gpui::test]
 fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
     let num = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok());
-    let seeds = match num("FDL_FUZZ_SEED") { Some(s) => s..s + 1, None => 0..num("FDL_FUZZ_SEEDS").unwrap_or(60) };
+    let seeds = match num("FDL_FUZZ_SEED") { Some(s) => s..s + 1, None => { let from = num("FDL_FUZZ_FROM").unwrap_or(0); from..from + num("FDL_FUZZ_SEEDS").unwrap_or(60) } };
     let steps = num("FDL_FUZZ_STEPS").unwrap_or(45) as usize;
     let (mut counts, mut fails) = (Counts::default(), vec![]);
     let n = seeds.end - seeds.start;
