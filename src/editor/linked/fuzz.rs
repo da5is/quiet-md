@@ -679,8 +679,9 @@ fn cards_a_tab_and_another_program_lose_nothing(cx: &mut gpui::TestAppContext) {
 /// show its end (1007201); a card closed after a tab that had its page, saved over what was written outside meanwhile (1005301);
 /// what is under a heading typed in a card, no one's once another card of the section was typed in (1009980); two refused
 /// cards of a section saved, the views left with less than the file has (1101134); a heading under a line that was a list item, written once more with each
-/// save (1104992); a lost card with a `%%` opened in it, taking the sections after it out of the page with it (5005493, 6006255).
+/// save (1104992); a lost card with a `%%` opened in it, taking the sections after it out of the page with it (5005493, 6006255);
+/// a refused card that does not show the section's last block, another written after that one: its save had the new one in the place of the old (20004472).
 #[gpui::test]
 fn runs_that_failed_once(cx: &mut gpui::TestAppContext) {
-    for seed in [70935, 72339, 200343, 201330, 202370, 202445, 300206, 301134, 500139, 500578, 704710, 902262, 904641, 1005301, 1007201, 1009980, 1101134, 1104992, 5005004, 5005493, 6006255] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
+    for seed in [70935, 72339, 200343, 201330, 202370, 202445, 300206, 301134, 500139, 500578, 704710, 902262, 904641, 1005301, 1007201, 1009980, 1101134, 1104992, 5005004, 5005493, 6006255, 20004472] { if let Err(e) = run(seed, 110, cx, &mut Counts::default()) { panic!("{e}") } }
 }

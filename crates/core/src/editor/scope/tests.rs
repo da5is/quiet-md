@@ -345,3 +345,30 @@ fn a_section_set_apart_takes_none_written_into_it() {
     let t = a.whole().plain_text();
     assert!(t.contains("one typed") && t.contains("Theirs") && t.contains("words"), "{t}");
 }
+
+/// Set apart with its last block not shown, and another written after that one meanwhile: both are there still, whether the page was read anew or not.
+#[test]
+fn what_a_scope_set_apart_does_not_show_stays_when_more_comes_after_it() {
+    for (was, now) in [("## [[Alpha]]\n\none\n\ntwo\n\nrest\n", "## [[Alpha]]\n\none\n\ntwo\n\nrest\n\nmore\n"), ("- on [[Alpha]]\n    - one\n    - two\n    - rest\n", "- on [[Alpha]]\n    - one\n    - two\n    - rest\n    - more\n")] {
+        let read = |t: &str| parse_file(&format!("# Day\n\n{t}\n## After\n\nend\n"), "n", None);
+        let (doc, mut same) = (read(was), read(was));
+        same.blocks.clone_from(&doc.blocks);
+        let more = read(now);
+        if was.starts_with('#') { same.blocks.insert(5, more.blocks[5].clone()); } else { let kids = &more.blocks[1].children; same.blocks[1].children.push(kids[3].clone()); }
+        for page in [more, same] {
+            let mut a = Core::within(doc.clone(), &crate::sections::scope_at(&doc, &[], 1).unwrap().0, 1).unwrap();
+            a.filed();
+            let base = a.scope_filed().unwrap().was.to_vec();
+            let u = a.units().into_iter().find(|u| a.text_of(u.id).is_some_and(|t| t.text == "one")).unwrap();
+            a.checkpoint(EditKind::Other);
+            a.sel = Selection::caret(Pos::new(u.id, 3));
+            a.insert_text(" typed");
+            a.scope_edited();
+            a.set_apart(base);
+            assert!(a.follow(Arc::new(page), None));
+            let t = a.whole().plain_text();
+            assert!(["one typed", "two", "rest", "more", "end"].iter().all(|w| t.matches(w).count() == 1), "{t}");
+            assert_eq!(a.scope_hidden(), 2);
+        }
+    }
+}

@@ -445,6 +445,10 @@ impl Core {
         if w.apart.is_some() || w.lost.is_some() && w.typed {
             let all = Place { to: at.to + if w.part == Part::Item { 0 } else { hidden as u32 }, ..at.clone() };
             if w.lost.is_some() && !w.apart.as_ref().is_some_and(|b| alike(b, all.blocks(&whole).unwrap_or_default())) { return false }
+            // (what isn't shown starts where it did: something put at the end since is not in the place of what was there)
+            let bs = all.blocks(&whole).unwrap_or_default();
+            let hidden = w.rest_in(if w.part == Part::Item { bs.first().map_or(&[][..], |b| &b.children[..]) } else { bs });
+            let at = if w.part == Part::Item { at } else { Place { to: all.to - hidden as u32, ..at } };
             let w = self.within.as_mut().unwrap();
             // (read anew, the heading has another id)
             if w.part != Part::Item && let Some(h) = whole.blocks.get((at.from as usize).wrapping_sub(1)) { w.head = h.id; }
@@ -689,6 +693,19 @@ impl Within {
         if self.part != Part::Item { return self.whole.blocks.get(self.at.to as usize..self.at.to as usize + self.hidden).unwrap_or_default() }
         let kids = self.at.blocks(&self.whole).and_then(|b| b.first()).map_or(&[][..], |b| &b.children[..]);
         &kids[kids.len().saturating_sub(self.hidden)..]
+    }
+
+    /// How many at the end of `now`, what the page has of the scope by now (of an item, under it), are what `doc` has not: from the first of those it had
+    /// not until now, or after the last of the others.
+    fn rest_in(&self, now: &[Block]) -> usize {
+        if self.hidden == 0 { return 0 }
+        let rest = self.left_out();
+        let all = if self.part != Part::Item { self.whole.blocks.get(self.at.from as usize..self.at.to as usize + rest.len()) } else { self.at.blocks(&self.whole).and_then(|b| b.first()).map(|b| &b.children[..]) }.unwrap_or_default();
+        let shown = &all[..all.len().saturating_sub(rest.len())];
+        // (read anew no block has its id: by its words then, of several the nearest to where it was)
+        let find = |b: &Block, i: usize| now.iter().position(|x| x.id == b.id).or_else(|| (0..now.len()).filter(|&k| !blank(b) && crate::model::same_but_ids(&now[k], b)).min_by_key(|k| k.abs_diff(i)));
+        let from = rest.iter().enumerate().find_map(|(j, b)| find(b, shown.len() + j)).or_else(|| shown.iter().enumerate().rev().find_map(|(i, b)| find(b, i)).map(|k| k + 1));
+        from.map_or(self.hidden.min(now.len()), |k| now.len() - k)
     }
 
     /// Whether `b`, typed in the section, is a heading that ends it.
