@@ -352,6 +352,8 @@ impl Run {
         let find = |marker: &'static str| move |w: &mut Workspace| w.entries.iter().find(|e| e.body.contains(marker)).map(|e| e.id.clone());
         self.ws(|w, window, cx| w.import_paths(std::slice::from_ref(&file), None, false, window, cx))?;
         self.until("the imported file", 15, move |w, _, _| find("importedfilemarker")(w).is_some()).await?;
+        // (a listing already under way may show the file before its import is over, and a second one is not taken till then)
+        self.until("the first import to be over", 15, |w, _, _| !w.store.file_task_busy() && !w.tree_writes_pending()).await?;
         self.ws(|w, window, cx| w.import_folder(&folder, None, false, window, cx))?;
         self.until("the imported folder", 15, move |w, _, _| find("importedfoldermarkerA")(w).is_some() && find("importedfoldermarkerB")(w).is_some()).await?;
         let (one, a, b, dir) = self.ws(move |w, _, _| (

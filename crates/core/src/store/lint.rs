@@ -12,6 +12,9 @@ use crate::model::Block;
 use crate::sections::{Part, filed::Filed};
 use std::collections::BTreeSet;
 
+/// A file as `Lints::made` has it: the same whichever separators its path was put together with.
+fn by_file(path: &Path) -> String { path.components().collect::<PathBuf>().to_string_lossy().into_owned() }
+
 #[derive(Default)]
 pub(super) struct Lints {
     /// Lines (from 1) of a page's file, as last read or saved here, that saves here changed.
@@ -130,7 +133,7 @@ impl Store {
     /// topic: a page in the folder new notes go in, or that something is sent to.
     fn new_name(&mut self, id: &str) -> Option<String> {
         let path = self.path(id);
-        if !{ let m = self.lints.made.borrow(); m.contains(id) || m.contains(&*path.to_string_lossy()) } { return None }
+        if !{ let m = self.lints.made.borrow(); m.contains(id) || m.contains(&by_file(&path)) } { return None }
         let v = VaultProfile::find(path.parent()?)?;
         let rel = path.strip_prefix(&v.root).ok()?.to_string_lossy().replace('\\', "/");
         if let Some(day) = v.days().day_of(&rel) { return Some(day.to_string()) }
@@ -147,6 +150,7 @@ impl Store {
     /// Page `id` was linted: what is edited from now on is what the next lint is of.
     pub fn linted(&self, id: &str) { self.lints.edited.borrow_mut().remove(id); }
 
+    pub(super) fn made_here_at(&self, path: &Path) { self.made_here(&by_file(path)); }
     pub(super) fn made_here(&self, what: &str) { self.lints.made.borrow_mut().insert(what.to_string()); }
 
     pub(super) fn lints_forget(&self, id: &str) { self.linted(id); self.spelled_out(id); }

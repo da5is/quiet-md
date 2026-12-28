@@ -21,17 +21,20 @@ pub enum BadName { /// Windows takes no such name, or takes it for a device's.
     Hidden, /// OneDrive's name for a conflict copy of a page that is there: what is sent to it would never be shown.
     Copy }
 
-/// The file in `dir` called `name` in any case, as it is written there.
+/// The file in `dir` called `name` in any case, as it is written there; the one of that very name before others.
 fn same_name(dir: &Path, name: &str) -> Option<PathBuf> {
     let low = name.to_lowercase();
-    crate::vfs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == low).map(|e| e.path())
+    let mut like: Vec<_> = crate::vfs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().to_lowercase() == low).collect();
+    let at = like.iter().position(|e| e.file_name() == *name).unwrap_or(0);
+    (at < like.len()).then(|| like.swap_remove(at).path())
 }
 
 /// The file at `path`, by its name in any case, one only in the cloud too; what can't be looked at counts as there.
 pub fn there(path: &Path) -> Option<PathBuf> {
     match path.fs_symlink_metadata() {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidInput) => same_name(path.parent()?, &path.file_name()?.to_string_lossy()).or_else(|| crate::disk::placeholder(path).filter(|p| p.fs_exists()).map(|_| path.to_path_buf())),
-        _ => Some(path.to_path_buf()),
+        // (Windows finds it by a name in another case: the one it has is what the library knows it by)
+        _ => path.parent().zip(path.file_name()).and_then(|(d, n)| same_name(d, &n.to_string_lossy())).or_else(|| Some(path.to_path_buf())),
     }
 }
 
@@ -251,7 +254,7 @@ impl Store {
         self.writes.set(self.writes.get() + 1);
         let made = make_new(path, text.as_bytes())?;
         // (one made empty is a topic)
-        if matches!(made, Made::New(_)) && !text.is_empty() { self.made_here(&path.to_string_lossy()); }
+        if matches!(made, Made::New(_)) && !text.is_empty() { self.made_here_at(path); }
         if let (Made::New(p), Some(dir)) = (&made, path.parent()) {
             for (src, rel) in files { let to = crate::paths::resolve(&rel, dir); if let Err(e) = crate::vfs::create_dir_all(to.parent().unwrap_or(dir)).and_then(|_| crate::vfs::copy(&src, &to).map(|_| ())) { self.warnings.push(format!("{}: {e}", p.display())); } }
         }
@@ -297,7 +300,9 @@ impl Store {
             out = of(f.seen());
             if out.is_empty() { out = of(f.hidden()); }
         }
-        for d in [dir.to_path_buf(), v.attachments(dir), v.root.clone()] { let p = crate::paths::resolve(name, &d); if !out.contains(&p) && p.fs_is_file() { out.push(p) } }
+        // (one listed is not found again by a name in another case, as Windows would)
+        let listed: Vec<String> = out.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+        for d in [dir.to_path_buf(), v.attachments(dir), v.root.clone()] { let p = crate::paths::resolve(name, &d); if !out.contains(&p) && !listed.contains(&p.to_string_lossy().to_lowercase()) && p.fs_is_file() { out.push(p) } }
         out.retain(|p| p.fs_exists());
         out.sort();
         out

@@ -10238,7 +10238,7 @@ mod tests {
         assert!(new.meta.markdown);
         assert_eq!(folders_of(&list, &new.id), ["外部", "更深"]);
         let cloud = list.iter().find(|e| e.title == "云端").expect("an iCloud placeholder is listed");
-        assert!(s.load(&cloud.id).unwrap_err().to_string().contains("iCloud"));
+        assert_eq!(s.load(&cloud.id).unwrap_err().to_string(), NOT_DOWNLOADED);
         assert_eq!(list.len(), 7, "{:?}", list.iter().map(|e| &e.title).collect::<Vec<_>>());
         let new_id = new.id.clone();
         assert_eq!(s.list().iter().find(|e| e.title == "新").unwrap().id, new_id, "ids stay");

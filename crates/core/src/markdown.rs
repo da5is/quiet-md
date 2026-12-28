@@ -3035,7 +3035,7 @@ mod tests {
             { let mut b = Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, crop: None, share: None }, RichText::default()); b.align = Align::Center; b },
         ];
         let md = clipboard(Some("T"), &blocks, &root, None);
-        let img = root.join(".assets/a b.png").to_string_lossy().replace(' ', "%20");
+        let img = root.join(".assets").join("a b.png").to_string_lossy().replace(' ', "%20");
         assert!(md.starts_with("# T\n\n## 小节\n\n- [x] done\n\ne: $X_t$\n\n![]("), "{md}");
         assert!(md.contains(&img), "{md}");
         assert!(!clipboard(None, &blocks[..1], &root, None).contains("# T"));
